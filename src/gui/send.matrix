@@ -163,12 +163,15 @@ fn run_send(ctx: map, tid: string, addr: string, ca: string, ticket: string, fil
     let opts = map("timeout_ms", 30000, "after_ack", hook);
     let r = bulk.send_bulk(addr, ca, tid, ticket, files, "", opts);
     let state = string(r["state"]);
+    // send_bulk's success map has no "error" key; normalise once here.
+    let send_err = null;
+    if r.has("error") { send_err = r["error"]; }
     let llock = ctx["local_lock"];
     llock.lock();
     if ctx["local_sends"].has(tid) {
         let cur = ctx["local_sends"][tid];
         cur["state"] = state;
-        if r.has("error") { cur["error"] = r["error"]; }
+        cur["error"] = send_err;
         if r.has("bytes_sent") { cur["bytes_sent"] = r["bytes_sent"]; }
         cur["updated_at"] = unix_time();
     }
@@ -182,7 +185,7 @@ fn run_send(ctx: map, tid: string, addr: string, ca: string, ticket: string, fil
         if plan != null {
             if plan["state"] != "done" and plan["state"] != "cancelled" and plan["state"] != "failed" {
                 plan["state"] = "failed";
-                plan["error"] = r["error"];
+                plan["error"] = send_err;
                 mark = true;
             }
         }
@@ -191,7 +194,7 @@ fn run_send(ctx: map, tid: string, addr: string, ca: string, ticket: string, fil
     }
     if ctx.has("on_local_done") and ctx["on_local_done"] != null {
         let cb = ctx["on_local_done"];
-        try { cb(map("id", tid, "state", state, "error", r["error"])); } catch (_e) { }
+        try { cb(map("id", tid, "state", state, "error", send_err)); } catch (_e) { }
     }
     return null;
 }

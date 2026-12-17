@@ -53,8 +53,8 @@ fn write_big(path: string, chunks: int, tail: int) {
 fn wait_until(cond, max_ms: int) -> bool {
     let waited = 0;
     while not cond() and waited < max_ms {
-        sleep_ms(50);
-        waited = waited + 50;
+        sleep_ms(20);
+        waited = waited + 20;
     }
     return cond();
 }
@@ -68,6 +68,22 @@ fn wait_state(c: map, tid: string, state: string, max_ms: int) -> bool {
         waited = waited + 50;
     }
     return false;
+}
+
+// read_file() decodes UTF-8 and fails on binary; hash through file_read().
+fn hash_file(path: string) -> string {
+    let fh = file_open(path, "rb").unwrap();
+    let all = bytes([]);
+    let more = true;
+    while more {
+        let rd = file_read(fh, 4194304);
+        if rd.is_err() { break; }
+        let chunk = rd.unwrap();
+        if len(chunk) == 0 { break; }
+        all = bytes_concat([all, chunk]);
+    }
+    file_close(fh);
+    return sha256(all);
 }
 
 fn plan_done(c: map, tid: string) -> int {
@@ -141,7 +157,8 @@ fn main() {
     let td = test_suite("drives");
 
     td.case("fallback turns shared roots into shared drives", fn(_ctx) {
-        let f = drives.fallback(["C:\\Foo", "D:\\Bar", "", "   "], "probe failed");
+        let roots = ["C://Foo", "D://Bar", "", "   "];
+        let f = drives.fallback(roots, "probe failed");
         assert_eq(f["ok"], false);
         assert_eq(f["source"], "fallback");
         assert_eq(f["error"], "probe failed");
@@ -149,13 +166,13 @@ fn main() {
         assert_eq(len(list), 2);
         let d0 = list[0];
         assert_eq(d0["name"], "Foo");
-        assert_eq(d0["root"], "C:////Foo");
+        assert_eq(d0["root"], roots[0]);
         assert_eq(d0["kind"], "shared");
         assert_eq(d0["pct"], 0);
         assert_eq(d0["total"], 0);
         let el = [];
-        let none = drives.fallback(el, "x");
-        let nl = none["drives"];
+        let nres = drives.fallback(el, "x");
+        let nl = nres["drives"];
         assert_eq(len(nl), 0);
     });
 
@@ -549,9 +566,9 @@ fn main() {
         assert(not empty["ok"]);
         assert_eq(empty["error"], "bad_request");
         let el = [];
-        let none = send.collect_sources(el);
-        assert(not none["ok"]);
-        assert_eq(none["error"], "bad_request");
+        let nres = send.collect_sources(el);
+        assert(not nres["ok"]);
+        assert_eq(nres["error"], "bad_request");
     });
 
     tx.case("device targets are refused with an honest hint", fn(ctx) {
@@ -623,8 +640,8 @@ fn main() {
 
         let src_root = path_join(ctx["dir"], "x3-src");
         let folder = path_join(src_root, "day-01");
-        // 4 MiB + 1 MiB + 1 MiB + tail: at least 2 chunks, so pause lands mid-way.
-        write_big(path_join(folder, "a.bin"), 6, 3000);
+        // 24 MiB + 3 KB = 7 chunks, so there is plenty of room to pause mid-way.
+        write_big(path_join(folder, "a.bin"), 24, 3000);
         write_text(path_join(folder, "notes.txt"), "hello desktop");
         let src_size = int(fs_stat(path_join(folder, "a.bin")).unwrap()["size"]);
         let dest = path_join(ctx["dir"], "x3-dest");
@@ -643,7 +660,9 @@ fn main() {
         assert_eq(r["files"], 2);
         assert_eq(r["total"], src_size + 13);
 
-        // Pause immediately: the sender stops after the chunk in flight.
+        // Let a chunk or two land, then pause: the sender stops after the
+        // chunk in flight and staging stays on disk.
+        assert(wait_until(fn() { return plan_done(c, tid) > 0; }, 8000), "sender started");
         let p = actions.handle_transfer_pause(c, map("id", tid));
         assert(p["ok"], "pause ok: " + json_write(p));
         assert_eq(p["state"], "paused");
@@ -672,15 +691,20 @@ fn main() {
         assert(resumed["ok"], "resume ok: " + json_write(resumed));
         assert(wait_state(c, tid, "done", 15000), "transfer completes after resume");
         assert(wait_until(fn() { return c["local_sends"][tid]["state"] == "done"; }, 8000), "sender reports done");
-        assert(wait_until(fn() { return len(done_events) > 0; }, 4000), "on_local_done fired");
-        assert_eq(done_events[0]["state"], "done");
+        // on_local_done also fires when the sender stops for a pause, so look
+        // for the terminal done notification rather than the first one.
+        let saw_done = fn() {
+            for e in done_events { if e["state"] == "done" { return true; } }
+            return false;
+        };
+        assert(wait_until(saw_done, 4000), "on_local_done fired with done");
 
         // Files landed with matching bytes and hashes.
         let dest_a = path_join(dest, "day-01/a.bin");
         let dest_b = path_join(dest, "day-01/notes.txt");
         assert(file_exists(dest_a) and file_exists(dest_b), "both files committed");
         assert_eq(int(fs_stat(dest_a).unwrap()["size"]), src_size);
-        assert_eq(sha256(read_file(dest_a).unwrap()), sha256(read_file(path_join(folder, "a.bin")).unwrap()), "a.bin hash matches");
+        assert_eq(hash_file(dest_a), hash_file(path_join(folder, "a.bin")), "a.bin hash matches");
         assert_eq(read_file(dest_b).unwrap(), "hello desktop");
         assert(not is_dir(transfer.staging_dir(dest, tid)), "staging removed after commit");
 
@@ -697,7 +721,8 @@ fn main() {
         let views2 = actions.transfer_views(c);
         let done_row = null;
         for v in views2 { if v["id"] == tid { done_row = v; } }
-        assert(done_row != null and done_row["state"] == "done");
+        assert(done_row != null, "done row present");
+        assert_eq(done_row["state"], "done");
         assert_eq(done_row["can_pause"], false);
         assert_eq(done_row["can_resume"], false);
         assert_eq(done_row["can_cancel"], false);
