@@ -612,7 +612,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
         <div class="hero-meta">
           <div class="hm"><b>0</b><span>Cloud accounts, relays or telemetry</span></div>
           <div class="hm"><b>5</b><span>LAN ports, private firewall profile only</span></div>
-          <div class="hm"><b>26.6 MB</b><span>Single exe, Spid3r runtime bundled</span></div>
+          <div class="hm"><b>27.6 MB</b><span>Single exe, Spid3r runtime bundled</span></div>
           <div class="hm"><b>41 / 41</b><span>Security checklist items verified OK</span></div>
         </div>
       </div>
@@ -1191,21 +1191,27 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
     <div class="sec-head rv">
       <span class="sec-tag"><b>13</b>Install</span>
       <h2 id="install-title">Running in under a minute. No admin needed.</h2>
-      <p class="sec-lede">Three ways to get it: the portable zip with a per-user installer, the single executable, or the source. Everything is checksummed in <code>dist\SHA256SUMS.txt</code>.</p>
+      <p class="sec-lede">Four ways to get it: the Windows installer (NSIS), the portable zip, the single executable, or the source. Everything is checksummed in <code>dist\SHA256SUMS.txt</code> and attached to the <a href="https://github.com/needyamin/YConnect/releases" target="_blank" rel="noopener">v0.1.0 GitHub release</a>.</p>
     </div>
 
     <div class="dl-grid" id="download">
+      <article class="dl rv" style="grid-column:1/-1">
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></span><div><h3>Windows installer (NSIS)</h3><div class="dl-meta">YConnect-0.1.0-setup-win-x64.exe · 21.6 MB · per-user, no admin</div></div></div>
+        <p>Double-click, pick <b>Install</b>, done. Installs to <code>%LOCALAPPDATA%\Programs\YConnect</code>, adds the Start Menu shortcut and an <b>Apps &amp; Features</b> entry, and offers optional desktop shortcut, Start with Windows and firewall rules (one UAC prompt). Uninstall from Settings → Apps. Silent: <code>/S</code>.</p>
+        <div class="hash"><code>9494a54ce2e4002da39545bd254c045ec1b317ed0abe98e4f289b8f830cabdf8</code><button type="button" class="copy" data-copy="9494a54ce2e4002da39545bd254c045ec1b317ed0abe98e4f289b8f830cabdf8">Copy</button></div>
+        <a class="dl-link" href="https://github.com/needyamin/YConnect/releases/download/v0.1.0/YConnect-0.1.0-setup-win-x64.exe" target="_blank" rel="noopener">Download the installer <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </article>
       <article class="dl rv">
-        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></span><div><h3>Portable zip</h3><div class="dl-meta">YConnect-0.1.0-portable-win-x64.zip · 24.0 MB</div></div></div>
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg></span><div><h3>Portable zip</h3><div class="dl-meta">YConnect-0.1.0-portable-win-x64.zip · 28.3 MB</div></div></div>
         <p>Extract anywhere, then run <code>install.ps1</code> for the per-user install or launch <code>YConnect.exe</code> straight from the folder.</p>
-        <div class="hash"><code>dc1a007080fa6232140a63b61f9b3c74ef203e1044a99a8f9ca1f0ba6924cbd1</code><button type="button" class="copy" data-copy="dc1a007080fa6232140a63b61f9b3c74ef203e1044a99a8f9ca1f0ba6924cbd1">Copy</button></div>
-        <a class="dl-link" href="https://github.com/needyamin/YConnect/releases" target="_blank" rel="noopener">Download from GitHub <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <div class="hash"><code>3d4c3b498bd27698ddb4a8a6901cf1066d4f32fa4946deb8b26eb95fcf7f2cdd</code><button type="button" class="copy" data-copy="3d4c3b498bd27698ddb4a8a6901cf1066d4f32fa4946deb8b26eb95fcf7f2cdd">Copy</button></div>
+        <a class="dl-link" href="https://github.com/needyamin/YConnect/releases/download/v0.1.0/YConnect-0.1.0-portable-win-x64.zip" target="_blank" rel="noopener">Download the zip <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </article>
       <article class="dl rv d1">
-        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-cpu"/></svg></span><div><h3>Single executable</h3><div class="dl-meta">YConnect-0.1.0-win-x64/YConnect.exe · 26.6 MB</div></div></div>
-        <p>One file with the Spid3r 1.7.2 runtime bundled and the UI payload embedded. Data lives in <code>.\data</code> next to it.</p>
-        <div class="hash"><code>5c5c5ea6fc90188e50c013cd84fa42d73cdb8508917aeb313bf4f188790643df</code><button type="button" class="copy" data-copy="5c5c5ea6fc90188e50c013cd84fa42d73cdb8508917aeb313bf4f188790643df">Copy</button></div>
-        <a class="dl-link" href="https://github.com/needyamin/YConnect/releases" target="_blank" rel="noopener">Download from GitHub <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-cpu"/></svg></span><div><h3>Single executable</h3><div class="dl-meta">YConnect-0.1.0-win-x64/YConnect.exe · 27.6 MB</div></div></div>
+        <p>One file with the Spid3r 1.7.2 runtime bundled, the UI payload embedded and the app icon in its resources. Data lives in <code>.\data</code> next to it.</p>
+        <div class="hash"><code>283a686e2e59921bdd796d548d352c14493e5a50990b2b407058686e4f1f26f3</code><button type="button" class="copy" data-copy="283a686e2e59921bdd796d548d352c14493e5a50990b2b407058686e4f1f26f3">Copy</button></div>
+        <a class="dl-link" href="https://github.com/needyamin/YConnect/releases/download/v0.1.0/YConnect-0.1.0-portable-win-x64.zip" target="_blank" rel="noopener">Inside the portable zip <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </article>
       <article class="dl rv d2">
         <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg></span><div><h3>Source · MIT</h3><div class="dl-meta">github.com/needyamin/YConnect · tag v0.1.0</div></div></div>
@@ -1216,25 +1222,25 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
     </div>
     <div class="verify rv">
       <span>Verify before you run:</span>
-      <code>certutil -hashfile YConnect-0.1.0-portable-win-x64.zip SHA256</code>
-      <span>and compare with <code>dist\SHA256SUMS.txt</code>.</span>
+      <code>certutil -hashfile YConnect-0.1.0-setup-win-x64.exe SHA256</code>
+      <span>and compare with <code>SHA256SUMS.txt</code> on the release page.</span>
     </div>
 
     <div class="opt-grid">
       <div class="opt rv">
-        <div class="opt-head"><span class="opt-badge">Recommended</span><h3>Option A — installer</h3></div>
-        <p>Per-user install to <code>%LOCALAPPDATA%\Programs\YConnect</code> with an install marker, a Start Menu shortcut and data in <code>%LOCALAPPDATA%\YConnect</code>. <b>No administrator rights are needed.</b></p>
+        <div class="opt-head"><span class="opt-badge">Recommended</span><h3>Option A — NSIS installer</h3></div>
+        <p>Per-user install to <code>%LOCALAPPDATA%\Programs\YConnect</code> with an install marker, a Start Menu shortcut, an <b>Apps &amp; Features</b> entry and data in <code>%LOCALAPPDATA%\YConnect</code>. <b>No administrator rights are needed.</b></p>
         <ol>
-          <li>Download the portable zip and verify it against <code>SHA256SUMS.txt</code>.</li>
-          <li>Extract the zip anywhere and run:</li>
+          <li>Download <code>YConnect-0.1.0-setup-win-x64.exe</code> and verify it against <code>SHA256SUMS.txt</code>.</li>
+          <li>Run it: tick the optional desktop shortcut, Start with Windows or firewall rules, then <b>Install</b>. Silent install: <code>setup.exe /S</code>.</li>
+          <li>Firewall rules (private profile only) need elevation — tick the component for one UAC prompt, or add them later in <b>Settings → Windows Firewall → Add rules</b>.</li>
+          <li>Uninstall from <b>Settings → Apps</b> (the uninstaller stops the app, offers to remove the firewall rules and asks whether to keep your data).</li>
         </ol>
+        <p style="margin-top:12px">Prefer a script? The portable zip ships <code>install.ps1</code> with the same layout:</p>
         <div class="code"><code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code><button type="button" class="copy" data-copy="powershell -ExecutionPolicy Bypass -File .\install.ps1">Copy</button></div>
-        <ol start="3">
-          <li>Firewall rules (private profile only) need elevation. The installer tries and, if the prompt is not elevated, tells you what to run — or open <b>Settings → Windows Firewall → Add rules</b> later.</li>
-        </ol>
         <div class="table-wrap" style="margin-top:16px;border:1px solid var(--line);border-radius:14px">
           <table class="switches">
-            <thead><tr><th scope="col">Switch</th><th scope="col">What it does</th></tr></thead>
+            <thead><tr><th scope="col">Switch (install.ps1)</th><th scope="col">What it does</th></tr></thead>
             <tbody>
               <tr><td>-Autostart</td><td>Start with Windows, minimized (writes the per-user Run entry).</td></tr>
               <tr><td>-TrustedLan</td><td>Also add the 47802 plain-WebSocket firewall rule.</td></tr>
@@ -1334,7 +1340,7 @@ YConnect.exe --minimized   :: start in the taskbar</code></div>
               <tr>
                 <td><b>Windows 10/11 x64</b></td>
                 <td><span class="pill ok">Yes — bundled exe</span></td>
-                <td><code>install.ps1</code></td>
+                <td><span class="pill ok">NSIS setup</span> + <code>install.ps1</code></td>
                 <td><span class="pill ok">Yes — HTTP :47880</span></td>
                 <td><code>bin/yconnect-input.exe</code></td>
                 <td><code>tools/capture_worker.ps1</code></td>
@@ -1342,7 +1348,7 @@ YConnect.exe --minimized   :: start in the taskbar</code></div>
               <tr>
                 <td><b>Linux</b></td>
                 <td>Source only — <code>spid3r run</code></td>
-                <td>No</td>
+                <td>Scripts: <code>package_linux.sh</code> → AppImage / .deb</td>
                 <td><span class="pill ok">Yes</span></td>
                 <td><code>xdotool</code></td>
                 <td><code>ffmpeg x11grab</code></td>
@@ -1350,7 +1356,7 @@ YConnect.exe --minimized   :: start in the taskbar</code></div>
               <tr>
                 <td><b>macOS</b></td>
                 <td>Source only — <code>spid3r run</code></td>
-                <td>No</td>
+                <td>Script: <code>package_macos.sh</code> → .app / .dmg</td>
                 <td><span class="pill ok">Yes</span></td>
                 <td><span class="pill warn">Hidden in 0.1.0</span></td>
                 <td><span class="pill warn">Hidden in 0.1.0</span></td>
@@ -1358,7 +1364,7 @@ YConnect.exe --minimized   :: start in the taskbar</code></div>
             </tbody>
           </table>
         </div>
-        <p class="table-note"><b>Release artifacts:</b> Windows x64 only — <code>YConnect-0.1.0-win-x64\YConnect.exe</code> and <code>YConnect-0.1.0-portable-win-x64.zip</code>.</p>
+        <p class="table-note"><b>Release artifacts (built on Windows x64):</b> <code>YConnect-0.1.0-setup-win-x64.exe</code> (NSIS installer), <code>YConnect-0.1.0-portable-win-x64.zip</code> and <code>YConnect-0.1.0-win-x64\YConnect.exe</code>. The Linux and macOS packaging scripts are written for those hosts and have not been run on them yet — pick <b>AppImage</b> on Linux (single file, no root, no store sandbox that would block LAN ports) and a <b>.dmg</b> with a <code>.app</code> bundle on macOS.</p>
       </div>
       <div class="limits rv d1">
         <h3><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>Known limitations (v0.1.0)</h3>

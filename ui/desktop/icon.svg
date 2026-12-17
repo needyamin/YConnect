@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>YConnect</title>
+  <rect x="0" y="0" width="512" height="512" rx="100" fill="#10120D"/>
+  <path d="M146 139 L256 255 L366 139 M256 255 L256 383" fill="none" stroke="#C7F24D" stroke-width="43" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

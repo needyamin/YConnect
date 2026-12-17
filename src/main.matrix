@@ -152,6 +152,11 @@ fn main() {
     let ctx = boot_ctx();
 
     gui_title("YConnect");
+    // Window/taskbar icon (title bar + Alt-Tab + taskbar button). The exe's
+    // own icon resource is embedded at build time (spid3r build --icon); this
+    // call sets the icon of the WebView2 host window. Guarded because the
+    // --dry-run sandbox denies the file read and must stay clean.
+    try { gui_icon(config.resolve_asset("ui/desktop/icon.ico")); } catch (_e) { }
     gui_size(1180, 780);
     gui_min_size(960, 640);
     gui_bg_color("#F2EFE6");

@@ -1,15 +1,17 @@
-# YConnect release build (Phase 10, steps 02, 03, 09).
+# YConnect release build (Phase 10, steps 02, 03, 09 + NSIS installer).
 # Produces:
 #   dist/YConnect-<version>-win-x64/            portable folder (run YConnect.exe)
 #   dist/YConnect-<version>-portable-win-x64.zip
+#   dist/YConnect-<version>-setup-win-x64.exe   NSIS installer (when makensis is found)
 #   dist/SHA256SUMS.txt
 #
-# Usage:  powershell -ExecutionPolicy Bypass -File tools\build.ps1 [-Version 0.1.0] [-SkipTests]
+# Usage:  powershell -ExecutionPolicy Bypass -File tools\build.ps1 [-Version 0.1.0] [-SkipTests] [-NoInstaller]
 param(
   [string]$Version = "",
   [string]$OutDir = "",
   [switch]$SkipTests,
-  [switch]$NoZip
+  [switch]$NoZip,
+  [switch]$NoInstaller
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,6 +50,31 @@ function Invoke-Step([string]$Label, [scriptblock]$Body) {
   }
 }
 
+# Removes a directory tree even when the app hardened its cert files (make-cert.ps1
+# strips delete rights from pass.txt/server.p12) or OneDrive adds a DENY(DC) ACE.
+# A running copy must be stopped first (tools\nsis\stop_app.ps1 -Root <dir>).
+function Remove-Tree([string]$Path) {
+  if (-not (Test-Path $Path)) { return }
+  $who = ($env:USERDOMAIN + "\" + $env:USERNAME)
+  try { & icacls $Path /grant ($who + ":(OI)(CI)F") /T /C /Q | Out-Null } catch { }
+  Remove-Item -Recurse -Force $Path -ErrorAction SilentlyContinue
+  if (Test-Path $Path) { & cmd /c ("rmdir /s /q `"" + $Path + "`"") 2>$null | Out-Null }
+  if (Test-Path $Path) {
+    throw ("Could not remove " + $Path + " - stop a running copy first: powershell -File tools\nsis\stop_app.ps1 -Root `"" + $Path + "`"")
+  }
+}
+
+function Find-MakeNsis {  $cands = @()
+  $c = Get-Command makensis.exe -ErrorAction SilentlyContinue
+  if ($c) { $cands += $c.Source }
+  $cands += (Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe")
+  $cands += (Join-Path $env:ProgramFiles "NSIS\makensis.exe")
+  foreach ($p in $cands) {
+    if ($p -and (Test-Path $p)) { return $p }
+  }
+  return $null
+}
+
 $spidr = Find-Spid3r
 Write-Host ("spid3r: " + $spidr)
 Write-Host ("version: " + $Version)
@@ -69,7 +96,7 @@ Invoke-Step "compile bytecode" { & $spidr compile src/main.matrix -o $matrixc | 
 
 # 3. Stage the window payload: the desktop UI flat at the payload root (the
 #    launcher loads index.html) and again under ui/desktop (explicit --html).
-if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+Remove-Tree $stage
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item (Join-Path $root "ui\desktop\index.html") (Join-Path $stage "index.html") -Force
 Copy-Item (Join-Path $root "ui\desktop\app.js") (Join-Path $stage "app.js") -Force
@@ -78,15 +105,24 @@ New-Item -ItemType Directory -Force (Join-Path $stage "ui\desktop") | Out-Null
 Copy-Item (Join-Path $root "ui\desktop\index.html") (Join-Path $stage "ui\desktop\index.html") -Force
 Copy-Item (Join-Path $root "ui\desktop\app.js") (Join-Path $stage "ui\desktop\app.js") -Force
 Copy-Item -Recurse -Force (Join-Path $root "ui\desktop\vendor") (Join-Path $stage "ui\desktop\vendor")
+foreach ($f in @("icon.ico", "icon.png", "icon.svg")) {
+  $src = Join-Path $root ("ui\desktop\" + $f)
+  if (Test-Path $src) {
+    Copy-Item $src (Join-Path $stage $f) -Force
+    Copy-Item $src (Join-Path $stage ("ui\desktop\" + $f)) -Force
+  }
+}
 
 # 4. Build the single-file launcher (runtime bundled, bytecode payload).
-if (Test-Path $appDir) { Remove-Item -Recurse -Force $appDir }
+Remove-Tree $appDir
 New-Item -ItemType Directory -Force $appDir | Out-Null
 $exe = Join-Path $appDir "YConnect.exe"
+$iconPath = Join-Path $root "ui\desktop\icon.ico"
+if (-not (Test-Path $iconPath)) { throw ("Missing app icon: " + $iconPath) }
 Invoke-Step "build YConnect.exe" {
   & $spidr build src/main.matrix -o $exe --release --allow-gui --subsystem windows `
     --bundle-runtime --bytecode $matrixc --staging $stage `
-    --product-name "YConnect" --version $Version | Out-Null
+    --icon $iconPath --product-name "YConnect" --version $Version | Out-Null
 }
 if (-not (Test-Path $exe)) { throw "Build did not produce $exe" }
 
@@ -106,6 +142,11 @@ if (Test-Path (Join-Path $root "SECURITY.md")) { Copy-Item (Join-Path $root "SEC
 if (Test-Path (Join-Path $root "TROUBLESHOOTING.md")) { Copy-Item (Join-Path $root "TROUBLESHOOTING.md") (Join-Path $appDir "TROUBLESHOOTING.md") -Force }
 if (Test-Path (Join-Path $root "CHANGELOG.md")) { Copy-Item (Join-Path $root "CHANGELOG.md") (Join-Path $appDir "CHANGELOG.md") -Force }
 if (Test-Path (Join-Path $root "docs")) { Copy-Item -Recurse -Force (Join-Path $root "docs") (Join-Path $appDir "docs") }
+# The product page hard-codes the SHA-256 of the setup exe and the zip, so it
+# cannot ship inside those very artifacts (the hash would change with it).
+# Keep the repo copy; drop it from the portable folder.
+$selfRef = Join-Path $appDir "docs\documents.html"
+if (Test-Path $selfRef) { Remove-Item -Force $selfRef }
 $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 Set-Content -Path (Join-Path $appDir "VERSION.txt") -Value ("YConnect " + $Version + "`nbuilt " + $builtAt + "`nportable: data stays in .\data next to YConnect.exe`ninstalled: run install.ps1 (data goes to %LOCALAPPDATA%\YConnect)") -Encoding ascii
 
@@ -118,6 +159,33 @@ if (-not $NoZip) {
   $hashLines += ($zh + "  " + (Split-Path -Leaf $zipPath))
   Write-Host ("zip: " + $zipPath + " (" + [math]::Round((Get-Item $zipPath).Length / 1MB, 1) + " MB)")
 }
+
+# 7. NSIS installer (per-user, no admin) when makensis.exe is available.
+$setupPath = Join-Path $OutDir ("YConnect-" + $Version + "-setup-win-x64.exe")
+$setupHash = ""
+if (-not $NoInstaller) {
+  $makensis = Find-MakeNsis
+  if ($makensis) {
+    Write-Host ("makensis: " + $makensis)
+    # Bitmaps are regenerated from the icon + version so the welcome page never drifts.
+    $branding = Join-Path $root "tools\nsis\make_branding.py"
+    if (Test-Path $branding) {
+      try { & python $branding | Out-Null } catch { Write-Host "  (branding bitmaps not regenerated: $_)" }
+    }
+    if (Test-Path $setupPath) { Remove-Item -Force $setupPath }
+    Invoke-Step "build NSIS installer" {
+      & $makensis /V2 ("/DVERSION=" + $Version) ("/DAPP_SRC=" + $appDir) ("/DOUT_FILE=" + $setupPath) (Join-Path $root "tools\installer.nsi") | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw ("makensis failed: exit " + $LASTEXITCODE) }
+    }
+    if (-not (Test-Path $setupPath)) { throw ("NSIS build did not produce " + $setupPath) }
+    $setupHash = (Get-FileHash -Algorithm SHA256 $setupPath).Hash.ToLower()
+    $hashLines += ($setupHash + "  " + (Split-Path -Leaf $setupPath))
+    Write-Host ("installer: " + $setupPath + " (" + [math]::Round((Get-Item $setupPath).Length / 1MB, 1) + " MB)")
+  } else {
+    Write-Host "makensis.exe not found - skipping the NSIS installer (install NSIS 3 or pass -NoInstaller)."
+  }
+}
+
 $eh = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
 $hashLines += ($eh + "  YConnect-" + $Version + "-win-x64/YConnect.exe")
 Set-Content -Path (Join-Path $OutDir "SHA256SUMS.txt") -Value ($hashLines -join "`n") -Encoding ascii
@@ -127,5 +195,8 @@ Write-Host ""
 Write-Host ("portable folder: " + $appDir)
 Write-Host ("YConnect.exe:    " + $exeMb + " MB")
 Write-Host ("SHA-256:         " + $eh)
+if ($setupHash) {
+  Write-Host ("setup SHA-256:   " + $setupHash)
+}
 Write-Host ("checksums:       " + (Join-Path $OutDir "SHA256SUMS.txt"))
 Write-Host "Done."

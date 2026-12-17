@@ -22,7 +22,9 @@ the installer fit together, built from the real screenshots in this folder.
 — features, an architecture diagram, the video with clickable chapters, a
 seven-page dashboard tour, install options, security model and test numbers in
 a single self-contained page. Open it in any browser straight from the repo;
-it loads the screenshots and video from `docs/`.
+it loads the screenshots and video from `docs/`. (It carries the release
+checksums, so it lives in the repository and on the release page, not inside
+the portable zip.)
 
 ## How it works (60-second tour)
 
@@ -119,28 +121,50 @@ you press **Allow this phone**.
 
 ## Install
 
-### Option A — installer (recommended)
+The [v0.1.0 GitHub release](https://github.com/needyamin/YConnect/releases/tag/v0.1.0)
+carries three Windows x64 files (checksums in `SHA256SUMS.txt`):
 
-1. Download `YConnect-0.1.0-portable-win-x64.zip` and verify it against
+| File | What it is |
+|------|------------|
+| `YConnect-0.1.0-setup-win-x64.exe` | NSIS installer — per-user, no admin (recommended) |
+| `YConnect-0.1.0-portable-win-x64.zip` | Portable folder + `install.ps1` / `uninstall.ps1` scripts |
+| `YConnect-0.1.0-win-x64\YConnect.exe` | Single executable (inside the portable zip) |
+
+### Option A — NSIS installer (recommended)
+
+1. Download `YConnect-0.1.0-setup-win-x64.exe` and verify it against
    `SHA256SUMS.txt` (`certutil -hashfile <file> SHA256`).
-2. Extract the zip anywhere and run:
+2. Run it. The welcome page explains the layout, then you can tick the
+   optional components:
+   - **Desktop shortcut**
+   - **Start YConnect when I sign in (minimized)** — writes the per-user
+     `HKCU\…\Run\YConnect` value
+   - **Add Windows Firewall rules now** — one UAC prompt; without it the app
+     still works and offers to add the rules in **Settings → Windows Firewall**
+3. **Install.** Files go to `%LOCALAPPDATA%\Programs\YConnect`, data stays in
+   `%LOCALAPPDATA%\YConnect`, the Start Menu gets **YConnect** and
+   **Uninstall YConnect**, and Windows **Settings → Apps** lists YConnect with
+   its icon. **No administrator rights are needed.**
+
+Silent install: `YConnect-0.1.0-setup-win-x64.exe /S` (add `/D=C:\path` last to
+pick the folder; silent mode installs the required files only and skips the
+optional components).
+
+### Option B — scripted install from the portable zip
+
+1. Download `YConnect-0.1.0-portable-win-x64.zip`, verify it, extract it.
+2. Run:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-   This copies the app to `%LOCALAPPDATA%\Programs\YConnect`, writes the
-   install marker, creates a Start Menu shortcut and keeps your data in
-   `%LOCALAPPDATA%\YConnect`. **No administrator rights are needed.**
+   Same layout as the NSIS installer (marker, Start Menu shortcut, data in
+   `%LOCALAPPDATA%\YConnect`). Optional switches: `-Autostart` (start with
+   Windows, minimized), `-TrustedLan` (also add the 47802 firewall rule),
+   `-NoFirewall`, `-NoStartMenu`, `-Dir <path>`.
 
-   Optional switches: `-Autostart` (start with Windows, minimized),
-   `-TrustedLan` (also add the 47802 firewall rule), `-NoFirewall`,
-   `-NoStartMenu`, `-Dir <path>`.
-3. Firewall rules (private profile only) need elevation. The installer tries
-   and, if the prompt is not elevated, tells you what to run. You can also
-   open **Settings → Windows Firewall → Add rules** inside the app later.
-
-### Option B — portable
+### Option C — portable
 
 Run `YConnect.exe` straight from the extracted folder (or double-click
 `start.bat` in the workspace root, which finds the built exe or the installed
@@ -154,11 +178,22 @@ add from Settings.
   (current user only, no admin) into `<data>\certs\`.
 - The dashboard opens. If you started with `--minimized` or enabled
   **Start with Windows**, the window starts in the taskbar.
+- The window, taskbar button and the exe itself carry the YConnect icon
+  (`ui/desktop/icon.ico`, embedded at build time with `spid3r build --icon`
+  and set on the window with `gui_icon`).
 - The close button minimizes to the taskbar by default
   (**Settings → Close button minimizes to the taskbar**). Use
   **Settings → Quit YConnect** to exit for real.
 
 ### Uninstall
+
+**From the NSIS installer:** **Settings → Apps → YConnect → Uninstall** (or
+`"%LOCALAPPDATA%\Programs\YConnect\Uninstall.exe"`). It stops a running copy,
+offers to remove the four firewall rules (one UAC prompt) and asks whether to
+keep `%LOCALAPPDATA%\YConnect`. Silent: `Uninstall.exe /S` — keeps data and
+firewall rules.
+
+**From the portable zip:** 
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\YConnect\uninstall.ps1"
@@ -169,6 +204,26 @@ the Start Menu shortcut, the install folder and `%LOCALAPPDATA%\YConnect`.
 Add `-KeepData` to keep devices and transfers. Firewall rules need an
 elevated prompt to be deleted; the script verifies each item and exits
 non-zero if anything is left behind.
+
+### macOS and Linux
+
+There is no native installer for macOS or Linux in 0.1.0 — those platforms run
+from source through Spid3r (see **OS support**). If you want packages, the
+recommended formats are:
+
+- **Linux — AppImage** (primary) and **.deb** (optional): one file, no root,
+  no repository, and no Flatpak/Snap sandbox (a sandbox would block the LAN
+  sockets and discovery beacons YConnect needs). `tools/package_linux.sh`
+  assembles the AppDir and runs `appimagetool` / `dpkg-deb` when they are on
+  the host.
+- **macOS — .dmg containing YConnect.app** (drag to Applications). A `.pkg`
+  would only add an installer wizard for files that are just copied.
+  `tools/package_macos.sh` builds the bundle, `AppIcon.icns`, ad-hoc signs it
+  and creates the disk image; set `CODESIGN_IDENTITY` to a Developer ID and
+  notarize for distribution without Gatekeeper warnings.
+
+Both scripts were written on Windows and are syntax-checked only — they have
+not been executed on a Linux or macOS host yet.
 
 ## Pairing a phone (details)
 
@@ -251,9 +306,13 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 ```
 
 `tools\build.ps1` type-checks, runs the test suites, compiles bytecode, builds
-the single-file `YConnect.exe` (runtime bundled, UI payload embedded), stages
-the files the node reads from disk (`ui/`, `tools/`, `bin/`), copies the docs
-and screenshots, zips the portable folder and writes `dist\SHA256SUMS.txt`.
+the single-file `YConnect.exe` (runtime bundled, UI payload embedded, app icon
+from `ui\desktop\icon.ico`), stages the files the node reads from disk (`ui/`,
+`tools/`, `bin/`), copies the docs and screenshots, zips the portable folder,
+writes `dist\SHA256SUMS.txt` and — when `makensis.exe` (NSIS 3) is installed —
+compiles `tools\installer.nsi` into `dist\YConnect-<ver>-setup-win-x64.exe`
+(skip with `-NoInstaller`). The installer's welcome/header bitmaps are
+regenerated from the icon by `tools\nsis\make_branding.py`.
 
 Dev run without building: `spid3r gui src/main.matrix --html ui/desktop/index.html`
 (or add `--dry-run` for the sandboxed preview context, which needs no disk,

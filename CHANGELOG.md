@@ -21,13 +21,30 @@ power between a Windows PC and a phone on the same network.
 - **Desktop dashboard**: devices, transfers, remote, power, activity,
   settings; minimize to taskbar; Start with Windows (per-user, off by
   default); Quit button.
-- **Install / uninstall**: per-user installer (`install.ps1`, no admin),
-  portable folder, single-file `YConnect.exe` with the Spid3r runtime
-  bundled, first-run certificate bootstrap, private-profile firewall rules
-  (add/remove from Settings or `tools\firewall.ps1`), clean uninstall with
-  verification and `-KeepData`.
+- **Install / uninstall**: **NSIS setup** (`YConnect-0.1.0-setup-win-x64.exe`,
+  per-user, no admin, optional desktop shortcut / autostart / firewall rules,
+  Apps & Features entry, uninstaller with keep-data prompt and silent `/S`),
+  per-user script installer (`install.ps1`), portable folder, single-file
+  `YConnect.exe` with the Spid3r runtime bundled, first-run certificate
+  bootstrap, private-profile firewall rules (add/remove from Settings or
+  `tools\firewall.ps1`), clean uninstall with verification and `-KeepData`.
+- **App icon**: `ui/desktop/icon.ico` (16–256 px, from the brand mark in
+  `icon.svg`) is embedded in `YConnect.exe` and the installer, and set on the
+  dashboard window with `gui_icon`.
 - **Docs**: README (with screenshots and a how-it-works tour), SECURITY
-  (review checklist), TROUBLESHOOTING.
+  (review checklist), TROUBLESHOOTING, a 100-second narrated overview video
+  and a one-page HTML product tour (`docs/documents.html`).
+
+### Packaging
+
+- `tools\build.ps1` also builds the NSIS installer (`tools\installer.nsi`,
+  helpers in `tools\nsis\`) when `makensis.exe` is on the machine, and adds it
+  to `SHA256SUMS.txt`.
+- GitHub release `v0.1.0` carries the setup exe, the portable zip and
+  `SHA256SUMS.txt`.
+- `tools/package_linux.sh` (AppImage + .deb) and `tools/package_macos.sh`
+  (.app + .dmg) are provided for Linux/macOS hosts; syntax-checked only, not
+  executed on those platforms yet.
 
 ### Fixes
 
@@ -52,6 +69,11 @@ power between a Windows PC and a phone on the same network.
   `pwa_api_test`, `remote_guard_test`, `screen_guard_test`, and more.
 - Live clean-room run on Windows: install → first-run cert → serve PWA →
   uninstall while running → verified no leftovers.
+- NSIS installer walked silently on Windows: `/S` install to a temp folder
+  (files, marker, Start Menu shortcuts, uninstall registry entry, estimated
+  size), launch and `/api/ping`, upgrade over a running copy, silent
+  uninstall with no leftovers; the embedded exe icon and the live window icon
+  (WM_GETICON) were read back and match `ui/desktop/icon.ico`.
 - Desktop dashboard verified in Chromium (181 checks) and the phone PWA e2e
   harness (170 checks).
 
@@ -61,7 +83,8 @@ power between a Windows PC and a phone on the same network.
 - No access from outside the LAN; no relay or port forwarding.
 - Windows x64 release artifacts only; Linux/macOS run from source.
 - macOS remote control and screen view are hidden.
-- Executable is not code-signed; firewall rules need an elevated prompt.
+- Executable and NSIS installer are not code-signed; SmartScreen may warn on
+  first run. Firewall rules need an elevated prompt.
 - The "24 h idle expiry" soak was not run as a literal 24-hour wall-clock
   test; idle expiry is covered at the configured TTLs (15 min control
   session, 10 min remote, 60 s pairing window and screen consent).
