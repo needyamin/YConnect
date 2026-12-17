@@ -1,0 +1,312 @@
+// Wake-on-LAN + relay helpers (Phase 7, steps 04-05).
+//
+// A magic packet is 6 bytes of 0xFF followed by the target MAC repeated 16
+// times (102 bytes), broadcast over UDP to ports 9 and 7. The node that sends
+// it is the "relay": any online YConnect PC on the same network can do it.
+// Each node advertises its primary NIC MAC in its signed discovery beacon, and
+// peers remember the MAC of every node they have seen, so a relay can still
+// wake a PC after it has gone to sleep and stopped beaconing.
+
+import "src/adapters/power.matrix" as adapters;
+import "src/node/discovery.matrix" as discovery;
+import "src/node/store.matrix" as store;
+
+public const WOL_PORTS = [9, 7];
+public const BROADCAST = "255.255.255.255";
+
+// "aa:bb:cc:dd:ee:ff" / "AA-BB-CC-DD-EE-FF" / "aabbccddeeff" -> "AA:BB:CC:DD:EE:FF".
+// Returns "" for anything that is not exactly 6 bytes of hex.
+public fn normalize_mac(raw: string) -> string {
+    let hex = "";
+    for ch in raw.trim().chars() {
+        let lc = ch.lower();
+        if "0123456789abcdef".contains(lc) { hex = hex + lc; }
+    }
+    if len(hex) != 12 { return ""; }
+    let parts = [];
+    let cur = "";
+    for ch in hex.chars() {
+        cur = cur + ch;
+        if len(cur) == 2 {
+            parts.push(cur);
+            cur = "";
+        }
+    }
+    return parts.join(":").upper();
+}
+
+public fn is_valid_mac(raw: string) -> bool {
+    return normalize_mac(raw) != "";
+}
+
+// 6 raw MAC bytes, or empty bytes for an invalid address.
+public fn mac_bytes(mac: string) -> bytes {
+    let norm = normalize_mac(mac);
+    if norm == "" { return bytes([]); }
+    let hex = norm.replace(":", "").lower();
+    return hex_decode(hex);
+}
+
+// 102 bytes: 6 x 0xFF followed by the target MAC repeated 16 times.
+// Empty bytes when the MAC is invalid.
+public fn magic_packet(mac: string) -> bytes {
+    let m = mac_bytes(mac);
+    if len(m) != 6 { return bytes([]); }
+    let hex = "ffffffffffff";
+    let mhex = hex_encode(m);
+    for _i in 0..16 { hex = hex + mhex; }
+    return hex_decode(hex);
+}
+
+// Sends one magic packet to an explicit "host:port" target (tests, directed
+// broadcast, unicast). Returns {ok, bytes, target, error?}.
+public fn send_wol_to(mac: string, target: string) -> map {
+    let pkt = magic_packet(mac);
+    if len(pkt) != 102 {
+        return map("ok", false, "error", "bad_request", "hint", "Invalid MAC address", "bytes", 0, "target", target);
+    }
+    let sr = udp_bind("0.0.0.0:0");
+    if sr.is_err() {
+        return map("ok", false, "error", "io_error", "hint", string(sr.unwrap_err()), "bytes", 102, "target", target);
+    }
+    let sock = sr.unwrap();
+    udp_set_broadcast(sock, true);
+    let r = udp_send_to(sock, target, pkt);
+    try { udp_close(sock); } catch (_e) { }
+    if r.is_err() {
+        return map("ok", false, "error", "io_error", "hint", string(r.unwrap_err()), "bytes", 102, "target", target);
+    }
+    return map("ok", true, "bytes", 102, "target", target, "mac", normalize_mac(mac));
+}
+
+// Broadcasts the magic packet to 255.255.255.255 on UDP 9 and 7.
+// Returns {ok, mac, bytes, ports, failed, error?, hint?}.
+public fn send_wol(mac: string) -> map {
+    let norm = normalize_mac(mac);
+    let pkt = magic_packet(norm);
+    if len(pkt) != 102 {
+        return map("ok", false, "error", "bad_request", "hint", "Invalid MAC address", "mac", "", "bytes", 0, "ports", [], "failed", []);
+    }
+    let sr = udp_bind("0.0.0.0:0");
+    if sr.is_err() {
+        return map("ok", false, "error", "io_error", "hint", string(sr.unwrap_err()), "mac", norm, "bytes", 102, "ports", [], "failed", WOL_PORTS);
+    }
+    let sock = sr.unwrap();
+    udp_set_broadcast(sock, true);
+    let sent = [];
+    let failed = [];
+    let last_err = "";
+    for port in WOL_PORTS {
+        let r = udp_send_to(sock, BROADCAST + ":" + string(port), pkt);
+        if r.is_err() {
+            failed.push(port);
+            last_err = string(r.unwrap_err());
+        } else {
+            sent.push(port);
+        }
+    }
+    try { udp_close(sock); } catch (_e) { }
+    if len(sent) == 0 {
+        return map("ok", false, "error", "io_error", "hint", last_err, "mac", norm, "bytes", 102, "ports", sent, "failed", failed);
+    }
+    return map("ok", true, "mac", norm, "bytes", 102, "ports", sent, "failed", failed);
+}
+
+// ---- this node's MAC + the peer cache --------------------------------------
+
+public fn own_mac(ctx: map) -> string {
+    if ctx.has("mac") and ctx["mac"] != null and string(ctx["mac"]) != "" {
+        return normalize_mac(string(ctx["mac"]));
+    }
+    if ctx.has("db") and ctx["db"] != null {
+        let saved = store.get_setting(ctx["db"], "mac", "");
+        if saved != "" { return normalize_mac(saved); }
+    }
+    return "";
+}
+
+// Loads the saved MAC or probes the primary NIC once and stores it. Only the
+// real boot calls this (tests and preview set ctx["mac"] directly).
+public fn init(ctx: map) -> string {
+    let mac = own_mac(ctx);
+    if mac == "" and (not ctx.has("probe_mac") or ctx["probe_mac"] != false) {
+        mac = normalize_mac(adapters.primary_mac());
+    }
+    if mac != "" {
+        ctx["mac"] = mac;
+        if ctx.has("db") and ctx["db"] != null {
+            try { store.set_setting(ctx["db"], "mac", mac); } catch (_e) { }
+        }
+    }
+    return mac;
+}
+
+// Resolves the MAC to target for a wake request. target_id may be a peer node
+// id (public key), a paired device id, or "" / "self" for this PC.
+public fn lookup_mac(ctx: map, target_id: string) -> string {
+    let tid = target_id;
+    if tid == "" or tid == "self" { return own_mac(ctx); }
+    if ctx.has("identity") and ctx["identity"] != null and string(ctx["identity"]["pub"]) == tid {
+        return own_mac(ctx);
+    }
+    if ctx.has("peers") and ctx["peers"] != null and ctx["peers"].has(tid) {
+        let p = ctx["peers"][tid];
+        if p.has("mac") and p["mac"] != null and string(p["mac"]) != "" {
+            let m = normalize_mac(string(p["mac"]));
+            if m != "" { return m; }
+        }
+    }
+    if ctx.has("db") and ctx["db"] != null {
+        let d = store.get_device(ctx["db"], tid);
+        if d != null and d["mac"] != null and string(d["mac"]) != "" {
+            let m1 = normalize_mac(string(d["mac"]));
+            if m1 != "" { return m1; }
+        }
+        let d2 = store.get_device_by_pub(ctx["db"], tid);
+        if d2 != null and d2["mac"] != null and string(d2["mac"]) != "" {
+            let m2 = normalize_mac(string(d2["mac"]));
+            if m2 != "" { return m2; }
+        }
+        let cached = store.get_setting(ctx["db"], "peer_mac:" + tid, "");
+        if cached != "" {
+            let m3 = normalize_mac(cached);
+            if m3 != "" { return m3; }
+        }
+    }
+    return "";
+}
+
+public fn target_name(ctx: map, target_id: string) -> string {
+    let tid = target_id;
+    if tid == "" or tid == "self" { return "This PC"; }
+    if ctx.has("identity") and ctx["identity"] != null and string(ctx["identity"]["pub"]) == tid {
+        return "This PC";
+    }
+    if ctx.has("peers") and ctx["peers"] != null and ctx["peers"].has(tid) {
+        let p = ctx["peers"][tid];
+        if p.has("name") and p["name"] != null and string(p["name"]) != "" { return string(p["name"]); }
+    }
+    if ctx.has("db") and ctx["db"] != null {
+        let d = store.get_device(ctx["db"], tid);
+        if d != null { return string(d["name"]); }
+        let d2 = store.get_device_by_pub(ctx["db"], tid);
+        if d2 != null { return string(d2["name"]); }
+        let nm = store.get_setting(ctx["db"], "peer_name:" + tid, "");
+        if nm != "" { return nm; }
+    }
+    return tid;
+}
+
+// PCs this node can wake right now: online peers that advertise a MAC, paired
+// devices with a recorded MAC, and peers remembered in the settings cache.
+// Each entry: {id, name, mac, online, kind}.
+public fn targets(ctx: map, now_ms: int) -> list {
+    let out = [];
+    let seen = [];
+    let online_peers = [];
+    if ctx.has("peers") and ctx["peers"] != null {
+        online_peers = discovery.list_peers(ctx["peers"], now_ms);
+    }
+    for p in online_peers {
+        let id = string(p["node"]);
+        let mac = "";
+        if p.has("mac") and p["mac"] != null { mac = normalize_mac(string(p["mac"])); }
+        if mac == "" { mac = lookup_mac(ctx, id); }
+        if mac != "" and not seen.contains(id) {
+            seen.push(id);
+            out.push(map("id", id, "name", string(p["name"]), "mac", mac, "online", true, "kind", "peer"));
+        }
+    }
+    if ctx.has("db") and ctx["db"] != null {
+        for d in store.list_devices(ctx["db"]) {
+            if d["revoked"] == 1 { continue; }
+            let id = string(d["id"]);
+            let pub = string(d["pubkey"]);
+            if seen.contains(id) or seen.contains(pub) { continue; }
+            let mac = "";
+            if d["mac"] != null { mac = normalize_mac(string(d["mac"])); }
+            if mac == "" { continue; }
+            let online = false;
+            if ctx.has("peers") and ctx["peers"] != null and ctx["peers"].has(pub) {
+                online = discovery.peer_online(ctx["peers"][pub], now_ms);
+            }
+            seen.push(id);
+            seen.push(pub);
+            out.push(map("id", id, "name", string(d["name"]), "mac", mac, "online", online, "kind", "device"));
+        }
+        let cached = store.settings_with_prefix(ctx["db"], "peer_mac:");
+        for row in cached {
+            let key = string(row["key"]);
+            let id = key.slice(len("peer_mac:"), len(key));
+            if seen.contains(id) { continue; }
+            let mac = normalize_mac(string(row["value"]));
+            if mac == "" { continue; }
+            let nm = store.get_setting(ctx["db"], "peer_name:" + id, "");
+            if nm == "" { nm = "PC " + id.slice(0, 6); }
+            seen.push(id);
+            out.push(map("id", id, "name", nm, "mac", mac, "online", false, "kind", "cached"));
+        }
+    }
+    return out;
+}
+
+// Honest relay state for this node:
+//   online  - this PC's MAC is known AND at least one online peer (another
+//             YConnect PC on this network) can send the magic packet for it.
+//   reason  - plain-language explanation when online is false.
+public fn status(ctx: map, now_ms: int) -> map {
+    let own = own_mac(ctx);
+    let peers = [];
+    if ctx.has("peers") and ctx["peers"] != null {
+        peers = discovery.list_peers(ctx["peers"], now_ms);
+    }
+    let relay = null;
+    if len(peers) > 0 {
+        let p = peers[0];
+        let pm = "";
+        if p.has("mac") and p["mac"] != null { pm = normalize_mac(string(p["mac"])); }
+        relay = map("node", string(p["node"]), "name", string(p["name"]), "os", string(p["os"]), "mac", pm);
+    }
+    let online = own != "" and len(peers) > 0;
+    let reason = "";
+    if own == "" {
+        reason = "This PC's MAC address is unknown — it cannot be woken until one is recorded.";
+    } elif len(peers) == 0 {
+        reason = "Needs another online YConnect PC on this network.";
+    }
+    let tg = targets(ctx, now_ms);
+    let sleeping = 0;
+    for t in tg { if t["online"] == false { sleeping = sleeping + 1; } }
+    return map(
+        "online", online, "relay", relay, "own_mac", own, "mac_known", own != "",
+        "peers_online", len(peers), "targets", tg, "sleeping_targets", sleeping, "reason", reason
+    );
+}
+
+// power.wol {target_id?} -> broadcasts a magic packet for the target.
+// Shared by the RPC handler (phone) and the desktop bridge action.
+public fn wol(ctx: map, actor: string, args) -> map {
+    if not ctx.has("db") or ctx["db"] == null {
+        return map("ok", false, "error", "internal", "hint", "Wake is unavailable in preview mode");
+    }
+    let target = "";
+    if args != null and type_of(args) == "map" and args.has("target_id") and args["target_id"] != null {
+        target = string(args["target_id"]);
+    }
+    let mac = lookup_mac(ctx, target);
+    if mac == "" {
+        return map("ok", false, "error", "not_found", "hint", "No MAC address on file for that PC. Wake it once while YConnect is running so its MAC can be recorded.");
+    }
+    let tid = target;
+    if tid == "" or tid == "self" { tid = string(ctx["identity"]["pub"]); }
+    let name = target_name(ctx, tid);
+    let r = send_wol(mac);
+    if r["ok"] != true {
+        return map("ok", false, "error", "io_error", "hint", "Could not send the magic packet: " + string(r["hint"]), "target_id", tid, "mac", mac);
+    }
+    try { store.log_audit(ctx["db"], actor, "power.wol", "target=" + tid + " mac=" + mac, unix_time()); } catch (_e) { }
+    return map(
+        "ok", true, "target_id", tid, "name", name, "mac", mac,
+        "bytes", r["bytes"], "ports", r["ports"], "sent_at", unix_time()
+    );
+}

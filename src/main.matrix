@@ -11,6 +11,7 @@ import "src/node/bulk.matrix" as bulk;
 import "src/node/discovery.matrix" as discovery;
 import "src/node/gateway.matrix" as gateway;
 import "src/node/pwa_api.matrix" as pwa;
+import "src/node/relay.matrix" as relay;
 
 fn boot_ctx() -> map {
     try {
@@ -52,6 +53,9 @@ fn boot_ctx() -> map {
         bridge.attach_ui(ctx);
 
         spawn fn() {
+            // Probe and remember this PC's primary NIC MAC first so the very
+            // first signed beacon already carries it for relays on the LAN.
+            relay.init(ctx);
             discovery.discovery_loop(ctx, ctx["identity"]);
             return null;
         };

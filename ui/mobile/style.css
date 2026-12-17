@@ -328,6 +328,17 @@ a { color: inherit; }
 .wake-head small { display: block; font-size: 11px; color: var(--muted); line-height: 1.35; }
 .wakebtn { margin-top: 9px; width: 100%; border: 1px solid var(--line-strong); background: #fff; border-radius: 11px; padding: 10px; font-size: 13px; font-weight: 700; color: var(--ink); }
 .wakebtn:disabled { opacity: .5; }
+.wakestatus { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 8px 10px; font-size: 11.5px; line-height: 1.45; color: var(--ink); }
+.wakestatus.warn { background: #FFF6E4; border-color: rgba(245, 185, 59, .55); color: #6B4A05; }
+.wakestatus .ic { width: 14px; height: 14px; flex: none; margin-top: 1px; }
+.wake-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--ink); animation: wakespin .8s linear infinite; flex: none; margin-top: 2px; }
+@keyframes wakespin { to { transform: rotate(360deg); } }
+.wake-target { display: flex; align-items: center; gap: 9px; margin-top: 8px; padding: 7px 9px; background: #fff; border: 1px solid var(--line); border-radius: 11px; }
+.wake-target > div { min-width: 0; flex: 1; }
+.wake-target b { display: block; font-size: 12px; line-height: 1.3; }
+.wake-target small { display: block; font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+.wake-alt { border: 1px solid var(--line-strong); background: #F1EFE6; border-radius: 9px; padding: 6px 10px; font-size: 11.5px; font-weight: 700; color: var(--ink); flex: none; }
+.wake-alt:disabled { opacity: .45; }
 .actnote { display: flex; align-items: flex-start; gap: 7px; font-size: 11.5px; color: var(--muted); padding: 0 2px; line-height: 1.45; }
 .actnote .ic { width: 13px; height: 13px; margin-top: 2px; }
 

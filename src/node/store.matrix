@@ -100,6 +100,24 @@ public fn set_scopes(db, id, scopes) -> map {
     return get_device(db, id);
 }
 
+// Records the primary NIC MAC learned for a paired device (or the node's own
+// entry). Accepts null/"" to clear it.
+public fn set_device_mac(db, id, mac) -> map {
+    let val = null;
+    if mac != null and string(mac) != "" { val = string(mac); }
+    let r = db.run("UPDATE devices SET mac = ? WHERE id = ?", [val, id]);
+    if r["changes"] == 0 { return null; }
+    return get_device(db, id);
+}
+
+// Same by public key: discovery beacons carry the sender's MAC, and the peer
+// may be a paired device in this store.
+public fn set_device_mac_by_pub(db, pub, mac) -> bool {
+    if mac == null or string(mac) == "" { return false; }
+    let r = db.run("UPDATE devices SET mac = ? WHERE pubkey = ? AND revoked = 0", [string(mac), pub]);
+    return r["changes"] > 0;
+}
+
 public fn touch_device(db, id, now) -> bool {
     let r = db.run("UPDATE devices SET last_seen = ? WHERE id = ? AND revoked = 0", [now, id]);
     return r["changes"] > 0;
@@ -222,5 +240,24 @@ public fn get_setting(db, key, fallback) -> string {
 
 public fn set_setting(db, key, value) -> bool {
     db.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value]);
+    return true;
+}
+
+public fn delete_setting(db, key) -> bool {
+    db.run("DELETE FROM settings WHERE key = ?", [key]);
+    return true;
+}
+
+// Rows whose key starts with prefix (e.g. "peer_mac:"), ordered by key.
+public fn settings_with_prefix(db, prefix: string) -> list {
+    return db.query("SELECT key, value FROM settings WHERE key LIKE ? ORDER BY key ASC", [prefix + "%"]);
+}
+
+// Remembers a LAN peer's MAC/name in settings so the relay can still wake it
+// after its beacons stop (a sleeping PC disappears from discovery in 15 s).
+public fn remember_peer(db, node_id, name, mac) -> bool {
+    if node_id == "" or mac == null or string(mac) == "" { return false; }
+    set_setting(db, "peer_mac:" + node_id, string(mac));
+    if name != null and string(name) != "" { set_setting(db, "peer_name:" + node_id, string(name)); }
     return true;
 }

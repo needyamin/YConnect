@@ -1,0 +1,48 @@
+// Fixed-argv OS power adapters for Windows (Phase 7, step 01).
+// One named function per action, one fixed argv array. Never a shell string,
+// never user input. The cancel window lives in src/gui/power.matrix: nothing
+// here is scheduled in advance; it only runs when the 10 seconds expire.
+
+public const OS_NAME = "windows";
+
+// Fixed command table (also asserted by tests/power_guard_test.matrix).
+public fn commands() -> map {
+    return map(
+        "lock", map("prog", "rundll32.exe", "args", ["user32.dll,LockWorkStation"]),
+        "sleep", map("prog", "rundll32.exe", "args", ["powrprof.dll,SetSuspendState", "0,1,0"]),
+        "restart", map("prog", "shutdown.exe", "args", ["/r", "/t", "0"]),
+        "shutdown", map("prog", "shutdown.exe", "args", ["/s", "/t", "0"])
+    );
+}
+
+public fn lock() -> result {
+    return spawn_process("rundll32.exe", ["user32.dll,LockWorkStation"], map("hidden", true));
+}
+
+public fn sleep() -> result {
+    return spawn_process("rundll32.exe", ["powrprof.dll,SetSuspendState", "0,1,0"], map("hidden", true));
+}
+
+public fn restart() -> result {
+    return spawn_process("shutdown.exe", ["/r", "/t", "0"], map("hidden", true));
+}
+
+public fn shutdown() -> result {
+    return spawn_process("shutdown.exe", ["/s", "/t", "0"], map("hidden", true));
+}
+
+// Primary physical NIC MAC address ("AA:BB:CC:DD:EE:FF") or "" when unknown.
+// Fixed argv; the probe is best-effort and never blocks the caller for long.
+public fn primary_mac() -> string {
+    let r = exec_capture("powershell.exe", ["-NoProfile", "-Command", "Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Select-Object -First 1 -ExpandProperty MacAddress"], null);
+    if r.is_err() { return ""; }
+    try {
+        let out = string(r.unwrap()["stdout"]).trim();
+        if out == "" { return ""; }
+        for line in out.split("\n") {
+            let s = line.trim();
+            if s != "" { return s; }
+        }
+    } catch (_e) { return ""; }
+    return "";
+}

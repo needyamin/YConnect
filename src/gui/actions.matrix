@@ -12,6 +12,7 @@ import "src/node/discovery.matrix" as discovery;
 import "src/node/gateway.matrix" as gateway;
 import "src/node/identity.matrix" as identity;
 import "src/node/pairing.matrix" as pairing;
+import "src/node/relay.matrix" as relay;
 import "src/node/store.matrix" as store;
 import "src/node/transfer.matrix" as transfer;
 
@@ -72,6 +73,8 @@ public fn make_ctx(home: string) -> map {
         "power", null,
         "power_lock", mutex(1),
         "power_exec", false,
+        "mac", "",
+        "probe_mac", true,
         "drives_cache", null,
         "plain_listener", null,
         "plain_stop", false,
@@ -122,6 +125,8 @@ public fn preview_ctx() -> map {
         "power", null,
         "power_lock", mutex(1),
         "power_exec", false,
+        "mac", "",
+        "probe_mac", false,
         "drives_cache", null,
         "plain_listener", null,
         "plain_stop", false,
@@ -418,15 +423,21 @@ public fn handle_power_request(ctx: map, args) -> map {
 }
 
 // power.cancel -> stops the pending countdown before it fires.
-public fn handle_power_cancel(ctx: map, _args) -> map {
+public fn handle_power_cancel(ctx: map, args) -> map {
     if ctx["db"] == null { return fail("internal", "Power is unavailable in preview mode"); }
-    return power.cancel(ctx, null);
+    return power.cancel(ctx, args);
 }
 
 // power.confirm -> runs the pending action now instead of waiting out the timer.
-public fn handle_power_confirm(ctx: map, _args) -> map {
+public fn handle_power_confirm(ctx: map, args) -> map {
     if ctx["db"] == null { return fail("internal", "Power is unavailable in preview mode"); }
-    return power.confirm(ctx, null);
+    return power.confirm(ctx, args);
+}
+
+// power.wol {target_id?} -> broadcast a Wake-on-LAN magic packet (desktop).
+public fn handle_power_wol(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Wake is unavailable in preview mode"); }
+    return relay.wol(ctx, "desktop", args);
 }
 
 // ---- transfers -------------------------------------------------------------
@@ -702,6 +713,8 @@ public fn app_state(ctx: map) -> map {
         "drives", drv,
         "audit", audit,
         "power", power.view(ctx),
+        "relay", relay.status(ctx, unix_ms()),
+        "mac", relay.own_mac(ctx),
         "active_transfers", active
     );
 }

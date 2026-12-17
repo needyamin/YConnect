@@ -1,0 +1,46 @@
+// Fixed-argv OS power adapters for Linux (Phase 7, step 01).
+// loginctl / systemctl may need polkit; a denial comes back as a non-zero
+// exit code and the dispatcher turns stderr into the error hint.
+
+public const OS_NAME = "linux";
+
+public fn commands() -> map {
+    return map(
+        "lock", map("prog", "loginctl", "args", ["lock-session"]),
+        "sleep", map("prog", "systemctl", "args", ["suspend"]),
+        "restart", map("prog", "systemctl", "args", ["reboot"]),
+        "shutdown", map("prog", "systemctl", "args", ["poweroff"])
+    );
+}
+
+public fn lock() -> result {
+    return spawn_process("loginctl", ["lock-session"], map("hidden", true));
+}
+
+public fn sleep() -> result {
+    return spawn_process("systemctl", ["suspend"], map("hidden", true));
+}
+
+public fn restart() -> result {
+    return spawn_process("systemctl", ["reboot"], map("hidden", true));
+}
+
+public fn shutdown() -> result {
+    return spawn_process("systemctl", ["poweroff"], map("hidden", true));
+}
+
+// First "link/ether aa:bb:cc:dd:ee:ff" from `ip -o link show`; "" when unknown.
+public fn primary_mac() -> string {
+    let r = exec_capture("ip", ["-o", "link", "show"], null);
+    if r.is_err() { return ""; }
+    try {
+        let out = string(r.unwrap()["stdout"]);
+        for line in out.split("\n") {
+            let parts = line.trim().split(" ");
+            for i in 0..len(parts) {
+                if parts[i] == "link/ether" and i + 1 < len(parts) { return parts[i + 1]; }
+            }
+        }
+    } catch (_e) { return ""; }
+    return "";
+}

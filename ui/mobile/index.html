@@ -106,10 +106,10 @@
         <div id="homeRecent"></div>
       </div>
 
-      <div class="relayrow" id="homeRelay">
+      <div class="relayrow" id="homeRelay" data-goto="power" role="button" tabindex="0">
         <span class="relayico"><svg class="ic"><use href="#i-wake"/></svg></span>
-        <div><b>Wake relay</b><small>No relay online — wake from off arrives in Phase 7</small></div>
-        <span class="relay-tag off">OFFLINE</span>
+        <div><b>Wake relay</b><small id="homeRelayWhy">Not connected — wake needs a relay online.</small></div>
+        <span class="relay-tag off" id="homeRelayTag">OFFLINE</span>
       </div>
     </section>
 
@@ -176,13 +176,15 @@
         <button class="pact" type="button" data-power="restart"><span class="pico"><svg class="ic"><use href="#i-restart"/></svg></span><span><b>Restart</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
         <button class="pact danger" type="button" data-power="shutdown"><span class="pico"><svg class="ic"><use href="#i-power"/></svg></span><span><b>Shut down</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
       </div>
-      <div class="wake">
+      <div class="wake" id="wakeCard">
         <div class="wake-head">
           <span class="wico"><svg class="ic"><use href="#i-wake"/></svg></span>
-          <div><b>Wake from off</b><small id="wakeWhy">No wake relay online — relays arrive in Phase 7</small></div>
-          <span class="relay-tag off">NO RELAY</span>
+          <div><b>Wake from off</b><small id="wakeWhy">Not connected — wake needs a relay online.</small></div>
+          <span class="relay-tag off" id="wakeTag">NO RELAY</span>
         </div>
-        <button class="wakebtn" type="button" disabled>Wake unavailable</button>
+        <div id="wakeTargets"></div>
+        <button class="wakebtn" type="button" id="wakeBtn" disabled>Wake unavailable</button>
+        <div class="wakestatus" id="wakeStatus" hidden></div>
       </div>
       <div class="actnote"><svg class="ic"><use href="#i-clock"/></svg><span id="powerNote">Power actions run on the PC after a 10-second cancelable window.</span></div>
     </section>

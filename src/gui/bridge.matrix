@@ -353,6 +353,16 @@ public fn register_bridge(ctx: map) {
         return null;
     });
 
+    gui_ipc_handle_async("power.wol", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_power_wol(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("power.wol"); }
+            return null;
+        };
+        return null;
+    });
+
     // ---- settings ----------------------------------------------------------
     gui_ipc_handle_async("settings.get", fn(req_id, args) {
         spawn fn() {

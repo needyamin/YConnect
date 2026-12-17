@@ -8,6 +8,8 @@ import "src/core/ids.matrix" as ids;
 import "src/gui/power.matrix" as power;
 import "src/core/paths.matrix" as paths;
 import "src/core/protocol.matrix" as proto;
+import "src/node/discovery.matrix" as discovery;
+import "src/node/relay.matrix" as relay;
 import "src/node/sessions.matrix" as sessions;
 import "src/node/store.matrix" as store;
 import "src/node/transfer.matrix" as transfer;
@@ -44,16 +46,28 @@ fn h_system_hello(_sess, _params, env) {
 
 fn h_system_info(sess, _params, env) {
     let pairing_open = false;
+    let relay_state = map(
+        "online", false, "relay", null, "own_mac", "", "mac_known", false,
+        "peers_online", 0, "targets", [], "sleeping_targets", 0,
+        "reason", "This node has no runtime context."
+    );
+    let peers = [];
     if env.has("ctx") and env["ctx"] != null {
         let c = env["ctx"];
         if c.has("window") { pairing_open = c["window"] != null; }
+        let now = unix_ms();
+        relay_state = relay.status(c, now);
+        if c.has("peers") and c["peers"] != null { peers = discovery.list_peers(c["peers"], now); }
     }
     return map(
         "name", env["name"], "version", env["version"], "os", os_name(), "proto", 1,
         "device_id", sess["device_id"],
         "scopes", store.scopes_from_list(sess["scopes"]),
         "pairing_open", pairing_open,
-        "now", unix_time()
+        "now", unix_time(),
+        "relay", relay_state,
+        "peers", peers,
+        "wol_targets", relay_state["targets"]
     );
 }
 
@@ -289,6 +303,15 @@ fn h_power_confirm(_sess, params, env) {
     return r;
 }
 
+// power.wol {target_id?} — broadcast a Wake-on-LAN magic packet for a PC this
+// node knows the MAC of. The router already required the power scope, so only
+// a paired device with power on this relay can ask.
+fn h_power_wol(sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null or ctx["db"] == null { return map("ok", false, "error", "internal", "hint", "Wake is unavailable"); }
+    return relay.wol(ctx, sess["device_id"], params);
+}
+
 // ---- dispatch --------------------------------------------------------------
 
 public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
@@ -328,6 +351,7 @@ public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
         if method == "power.request" { return proto.ok_res(id, h_power_request(sess, params, env)); }
         if method == "power.cancel" { return proto.ok_res(id, h_power_cancel(sess, params, env)); }
         if method == "power.confirm" { return proto.ok_res(id, h_power_confirm(sess, params, env)); }
+        if method == "power.wol" { return proto.ok_res(id, h_power_wol(sess, params, env)); }
         if method == "fs.list" { return proto.ok_res(id, h_fs_list(sess, params, env)); }
         if method == "fs.mkdir" { return proto.ok_res(id, h_fs_mkdir(sess, params, env)); }
     } catch (_e) {

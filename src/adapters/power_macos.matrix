@@ -1,0 +1,49 @@
+// Fixed-argv OS power adapters for macOS (Phase 7, step 01).
+// osascript may sit on an Automation permission prompt; the dispatcher in
+// src/adapters/power.matrix runs it with a timeout and returns a hint instead
+// of blocking forever.
+
+public const OS_NAME = "macos";
+
+public fn commands() -> map {
+    return map(
+        "lock", map("prog", "pmset", "args", ["displaysleepnow"]),
+        "sleep", map("prog", "pmset", "args", ["sleepnow"]),
+        "restart", map("prog", "osascript", "args", ["-e", "tell application \"System Events\" to restart"]),
+        "shutdown", map("prog", "osascript", "args", ["-e", "tell application \"System Events\" to shut down"])
+    );
+}
+
+public fn lock() -> result {
+    return spawn_process("pmset", ["displaysleepnow"], map("hidden", true));
+}
+
+public fn sleep() -> result {
+    return spawn_process("pmset", ["sleepnow"], map("hidden", true));
+}
+
+public fn restart() -> result {
+    return spawn_process("osascript", ["-e", "tell application \"System Events\" to restart"], map("hidden", true));
+}
+
+public fn shutdown() -> result {
+    return spawn_process("osascript", ["-e", "tell application \"System Events\" to shut down"], map("hidden", true));
+}
+
+// First "ether aa:bb:cc:dd:ee:ff" line from ifconfig (en0 is listed first on
+// most Macs); "" when unknown.
+public fn primary_mac() -> string {
+    let r = exec_capture("ifconfig", [], null);
+    if r.is_err() { return ""; }
+    try {
+        let out = string(r.unwrap()["stdout"]);
+        for line in out.split("\n") {
+            let s = line.trim();
+            if s.starts_with("ether ") {
+                let parts = s.split(" ");
+                if len(parts) >= 2 { return parts[1]; }
+            }
+        }
+    } catch (_e) { return ""; }
+    return "";
+}

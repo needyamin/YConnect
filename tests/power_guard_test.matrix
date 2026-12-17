@@ -1,0 +1,697 @@
+// Power guard + wake relay tests (Phase 7, steps 01-09).
+// Run: spid3r run tests/power_guard_test.matrix
+//
+// Covers: fixed-argv OS adapter tables (Windows/macOS/Linux), the cancelable
+// 10-second countdown (replace, ticket-scoped cancel, deadline fires once,
+// active-transfer guard, audit trail, scope guard), magic packet layout,
+// relay status/targets, MAC lookup + peer cache, power.wol over RPC, and the
+// signed discovery beacon carrying the sender's MAC.
+
+import "testkit";
+import "src/adapters/power.matrix" as adapters;
+import "src/gui/actions.matrix" as actions;
+import "src/gui/contract.matrix" as contract;
+import "src/gui/power.matrix" as power;
+import "src/node/discovery.matrix" as discovery;
+import "src/node/relay.matrix" as relay;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+
+fn new_kp() -> map {
+    return ed25519_keypair(hex_encode(random_bytes(32).unwrap()));
+}
+
+fn rand_pub() -> string {
+    return hex_encode(random_bytes(32).unwrap());
+}
+
+fn wait_until(cond, max_ms: int) -> bool {
+    let waited = 0;
+    while not cond() and waited < max_ms {
+        sleep_ms(20);
+        waited = waited + 20;
+    }
+    return cond();
+}
+
+fn rpc_call(sess: map, env: map, id: string, method: string, params) -> map {
+    let raw = rpc.dispatch(sess, map("id", id, "method", method, "params", params), env, unix_ms());
+    let msg = json_parse(raw);
+    if msg.has("error") { return map("envelope_error", msg["error"]); }
+    return map("result", msg["result"]);
+}
+
+// Inserts a live discovery peer into ctx["peers"] from a real signed beacon.
+fn add_peer(c: map, kp: map, name: string, mac: string, now_ms: int) -> map {
+    let pkt = discovery.make_beacon_full(kp["public"], name, kp["secret"], mac);
+    let b = discovery.verify_beacon(pkt, kp["public"]);
+    let peer = discovery.peer_from_beacon(b, kp["public"], "127.0.0.1:47810", now_ms);
+    c["peers"][kp["public"]] = peer;
+    return peer;
+}
+
+fn seed_device(c: map, id: string, name: string, scopes: list) -> string {
+    let pub = rand_pub();
+    store.add_device(c["db"], id, name, "android", pub, scopes, null, 1000);
+    return pub;
+}
+
+fn audit_pairs(c: map, n: int) -> list {
+    let out = [];
+    for r in store.recent_audit(c["db"], n) {
+        out.push(r["action"] + ":" + r["detail"]);
+    }
+    return out;
+}
+
+fn main() {
+    // ---- adapters ----------------------------------------------------------
+
+    let ta = test_suite("adapters");
+
+    ta.case("platform names map to the three fixed-argv tables", fn(_ctx) {
+        assert_eq(adapters.platform_of("Windows"), "windows");
+        assert_eq(adapters.platform_of("macOS"), "macos");
+        assert_eq(adapters.platform_of("darwin"), "macos");
+        assert_eq(adapters.platform_of("osx"), "macos");
+        assert_eq(adapters.platform_of("linux"), "linux");
+        assert_eq(adapters.platform_of("plan9"), "");
+        assert_eq(len(adapters.commands_for("plan9")), 0);
+        assert(power.ACTIONS.contains("lock") and power.ACTIONS.contains("shutdown"));
+        assert(contract.is_invoke("power.wol"), "power.wol is in the contract");
+        assert_eq(rpc.required_scope("power.wol"), "power");
+    });
+
+    ta.case("Windows table uses fixed argv, never a shell string", fn(_ctx) {
+        let w = adapters.commands_for("windows");
+        for a in power.ACTIONS { assert(w.has(a), "windows has " + a); }
+        assert_eq(w["lock"]["prog"], "rundll32.exe");
+        assert_eq(json_write(w["lock"]["args"]), json_write(["user32.dll,LockWorkStation"]));
+        assert_eq(w["sleep"]["prog"], "rundll32.exe");
+        assert_eq(json_write(w["sleep"]["args"]), json_write(["powrprof.dll,SetSuspendState", "0,1,0"]));
+        assert_eq(w["restart"]["prog"], "shutdown.exe");
+        assert_eq(json_write(w["restart"]["args"]), json_write(["/r", "/t", "0"]));
+        assert_eq(w["shutdown"]["prog"], "shutdown.exe");
+        assert_eq(json_write(w["shutdown"]["args"]), json_write(["/s", "/t", "0"]));
+        for a in power.ACTIONS {
+            assert(type_of(w[a]["args"]) == "list", "argv is a list for " + a);
+            assert(not json_write(w[a]).contains("cmd.exe"), "no cmd shell for " + a);
+            assert(not json_write(w[a]).contains("powershell"), "no powershell for " + a);
+        }
+    });
+
+    ta.case("macOS and Linux tables are fixed argv with native tools", fn(_ctx) {
+        let m = adapters.commands_for("macos");
+        assert_eq(m["lock"]["prog"], "pmset");
+        assert_eq(json_write(m["lock"]["args"]), json_write(["displaysleepnow"]));
+        assert_eq(m["sleep"]["prog"], "pmset");
+        assert_eq(json_write(m["sleep"]["args"]), json_write(["sleepnow"]));
+        assert_eq(m["restart"]["prog"], "osascript");
+        assert(m["restart"]["args"].contains("-e"));
+        assert(m["shutdown"]["args"].contains("-e"));
+
+        let l = adapters.commands_for("linux");
+        assert_eq(l["lock"]["prog"], "loginctl");
+        assert_eq(json_write(l["lock"]["args"]), json_write(["lock-session"]));
+        assert_eq(l["sleep"]["prog"], "systemctl");
+        assert_eq(json_write(l["sleep"]["args"]), json_write(["suspend"]));
+        assert_eq(l["restart"]["prog"], "systemctl");
+        assert_eq(json_write(l["restart"]["args"]), json_write(["reboot"]));
+        assert_eq(l["shutdown"]["prog"], "systemctl");
+        assert_eq(json_write(l["shutdown"]["args"]), json_write(["poweroff"]));
+        for a in power.ACTIONS {
+            assert(m[a]["args"].contains("-e") or len(m[a]["args"]) >= 1, "macos argv " + a);
+            assert(not json_write(l[a]).contains("sh -c"), "no shell for linux " + a);
+        }
+    });
+
+    ta.case("current platform table matches the running OS", fn(_ctx) {
+        let cur = adapters.current();
+        assert(cur == "windows" or cur == "macos" or cur == "linux", "known OS: " + os_name());
+        let t = adapters.commands();
+        for a in power.ACTIONS { assert(t.has(a), "current table has " + a); }
+        // Unknown action is refused without touching the machine.
+        let bad = adapters.run("explode");
+        assert_eq(bad["executed"], false);
+        assert_eq(bad["simulated"], false);
+        assert(bad["detail"].contains("unsupported action"), "detail: " + bad["detail"]);
+        // Preview ctx is always simulated: never executes an OS command.
+        let c = actions.preview_ctx();
+        let sim = power.execute(c, "lock");
+        assert_eq(sim["executed"], false);
+        assert_eq(sim["simulated"], true);
+        assert(sim["detail"].contains("simulated"));
+    });
+
+    // ---- power guard -------------------------------------------------------
+
+    let tp = test_suite("power guard");
+
+    tp.case("request returns a ticket and needs_force alias; view reports state", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "g1"));
+        c["power_ttl_ms"] = 5000;
+        let r = actions.handle_power_request(c, map("action", "sleep"));
+        assert(r["ok"], "request ok: " + json_write(r));
+        assert(r["ticket"].starts_with("pw_"));
+        assert_eq(r["ticket"], r["id"]);
+        assert_eq(r["needs_force"], false);
+        assert_eq(r["cancel_at"], r["deadline_ms"]);
+        let v = power.view(c);
+        assert(v != null and v["state"] == "pending", "view state pending");
+        assert(v["remaining_ms"] > 0 and v["remaining_s"] >= 1);
+        let hit = actions.handle_power_cancel(c, map("ticket", r["ticket"]));
+        assert(hit["cancelled"]);
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("second request replaces the first and marks it cancelled", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "g2"));
+        c["power_ttl_ms"] = 5000;
+        let ran = [];
+        c["power_executor"] = fn(action) { ran.push(action); return "ok"; };
+        let dones = [];
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let a = actions.handle_power_request(c, map("action", "lock"));
+        let b = actions.handle_power_request(c, map("action", "restart"));
+        assert(a["ok"] and b["ok"]);
+        assert(a["id"] != b["id"]);
+        assert_eq(len(dones), 1);
+        assert_eq(dones[0]["id"], a["id"]);
+        assert_eq(dones[0]["cancelled"], true);
+        assert_eq(dones[0]["detail"], "replaced");
+        assert_eq(dones[0]["executed"], false);
+        let v1 = power.view(c);
+        assert(v1 != null and v1["id"] == b["id"], "new request is pending");
+        assert_eq(v1["state"], "pending");
+        // The replaced request's ticket can no longer cancel the new one.
+        let stale = actions.handle_power_cancel(c, map("ticket", a["ticket"]));
+        assert(not stale["ok"]);
+        assert_eq(stale["error"], "not_found");
+        assert_eq(stale["cancelled"], false);
+        let v2 = power.view(c);
+        assert(v2 != null and v2["id"] == b["id"], "new request still pending");
+        // The current ticket cancels it.
+        let ok = actions.handle_power_cancel(c, map("ticket", b["ticket"]));
+        assert(ok["ok"] and ok["cancelled"]);
+        sleep_ms(250);
+        assert_eq(len(ran), 0, "replaced action never executed");
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("cancel with a wrong ticket leaves the pending action alone", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "g3"));
+        c["power_ttl_ms"] = 5000;
+        let r = actions.handle_power_request(c, map("action", "lock"));
+        let wrong = actions.handle_power_cancel(c, map("ticket", "pw_deadbeef0000"));
+        assert(not wrong["ok"]);
+        assert_eq(wrong["error"], "not_found");
+        assert_eq(wrong["cancelled"], false);
+        assert(wrong["hint"].contains("ticket"));
+        let v = power.view(c);
+        assert(v != null, "pending still there");
+        assert_eq(v["id"], r["id"]);
+        // With a ticket and nothing pending -> not_found, not ok.
+        let hit = actions.handle_power_cancel(c, map("ticket", r["ticket"]));
+        assert(hit["cancelled"]);
+        let again = actions.handle_power_cancel(c, map("ticket", r["ticket"]));
+        assert(not again["ok"]);
+        assert_eq(again["error"], "not_found");
+        // Without a ticket, nothing pending is a quiet no-op.
+        let quiet = actions.handle_power_cancel(c, map());
+        assert(quiet["ok"]);
+        assert_eq(quiet["cancelled"], false);
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("cancel before the deadline prevents any adapter call", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "g4"));
+        c["power_ttl_ms"] = 400;
+        let ran = [];
+        c["power_executor"] = fn(action) { ran.push(action); return "ok"; };
+        let dones = [];
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let r = actions.handle_power_request(c, map("action", "shutdown"));
+        assert(r["ok"]);
+        let cancelled = actions.handle_power_cancel(c, map("ticket", r["ticket"]));
+        assert(cancelled["cancelled"]);
+        sleep_ms(650);
+        assert_eq(len(ran), 0, "adapter never called after cancel");
+        assert_eq(len(dones), 1);
+        assert_eq(dones[0]["cancelled"], true);
+        assert_eq(dones[0]["executed"], false);
+        assert(power.view(c) == null);
+        let pairs = audit_pairs(c, 6);
+        assert(pairs.contains("power.shutdown:requested"), "audit requested");
+        assert(pairs.contains("power.shutdown:cancelled"), "audit cancelled");
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("deadline fires the adapter exactly once with executed audit", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "g5"));
+        c["power_ttl_ms"] = 300;
+        let ran = [];
+        c["power_executor"] = fn(action) { ran.push(action); return "adapter-ran"; };
+        let dones = [];
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let r = actions.handle_power_request(c, map("action", "sleep"));
+        assert(r["ok"]);
+        assert(wait_until(fn() { return len(dones) > 0; }, 4000), "deadline fired");
+        sleep_ms(450);
+        assert_eq(len(ran), 1, "executor ran exactly once");
+        assert_eq(json_write(ran), json_write(["sleep"]));
+        assert_eq(len(dones), 1, "done emitted once");
+        let d = dones[0];
+        assert_eq(d["cancelled"], false);
+        assert_eq(d["confirmed"], false);
+        assert_eq(d["executed"], true);
+        assert_eq(d["simulated"], false);
+        assert_eq(d["id"], r["id"]);
+        assert(power.view(c) == null, "nothing pending after deadline");
+        // A late cancel cannot undo an executed action.
+        let late = actions.handle_power_cancel(c, map("ticket", r["ticket"]));
+        assert_eq(late["cancelled"], false);
+        let pairs = audit_pairs(c, 5);
+        assert(pairs.contains("power.sleep:requested"), "audit requested");
+        assert(pairs.contains("power.sleep:executed; adapter-ran"), "audit executed: " + json_write(pairs));
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("active transfers block sleep/restart/shutdown until confirm_active", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "g6"));
+        c["power_ttl_ms"] = 4000;
+        c["plans"]["tr_offered"] = map("state", "offered");
+        c["plans"]["tr_paused"] = map("state", "paused");
+        c["plans"]["tr_done"] = map("state", "done");
+        assert_eq(power.active_transfers(c), 2);
+
+        let blocked = actions.handle_power_request(c, map("action", "restart"));
+        assert(not blocked["ok"]);
+        assert_eq(blocked["error"], "conflict");
+        assert_eq(blocked["needs_force"], true);
+        assert_eq(blocked["need_confirm"], true);
+        assert_eq(blocked["active_transfers"], 2);
+        assert_eq(blocked["hint"], "2 transfers are still running");
+        assert(power.view(c) == null, "no countdown started while blocked");
+
+        // lock is harmless even with transfers running.
+        let lock = actions.handle_power_request(c, map("action", "lock"));
+        assert(lock["ok"]);
+        assert_eq(lock["needs_force"], false);
+        assert_eq(lock["active_transfers"], 2);
+        assert(actions.handle_power_cancel(c, map())["cancelled"]);
+
+        let forced = actions.handle_power_request(c, map("action", "shutdown", "confirm_active", true));
+        assert(forced["ok"], json_write(forced));
+        assert(forced["warning"].contains("2 transfer(s) still running"));
+        assert(actions.handle_power_cancel(c, map("ticket", forced["ticket"]))["cancelled"]);
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("power.* requires the power scope over RPC", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "g7"));
+        c["power_ttl_ms"] = 4000;
+        let pub = seed_device(c, "dev_files", "Files only", ["files"]);
+        let env = map("db", c["db"], "identity", c["identity"], "ctx", c, "name", "T", "version", "0.1.0");
+        let s_files = sessions.new_session("dev_files", "files", null, "ws", unix_ms());
+        let denied = rpc_call(s_files, env, "1", "power.request", map("action", "lock"));
+        assert(denied.has("envelope_error"), "scope error envelope");
+        assert_eq(denied["envelope_error"]["code"], "scope_denied");
+        assert(power.view(c) == null, "denied request did not start a countdown");
+
+        let s_power = sessions.new_session("dev_files", "files,power", null, "ws", unix_ms());
+        let ok = rpc_call(s_power, env, "2", "power.request", map("action", "lock"));
+        assert_eq(ok["result"]["ok"], true);
+        assert_eq(ok["result"]["ticket"], ok["result"]["id"]);
+        let c2 = rpc_call(s_power, env, "3", "power.cancel", map("ticket", ok["result"]["ticket"]));
+        assert_eq(c2["result"]["cancelled"], true);
+        assert_eq(len(pub), 64);
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- wake relay --------------------------------------------------------
+
+    let tr = test_suite("wake relay");
+
+    tr.case("normalize_mac accepts the common spellings and rejects junk", fn(_ctx) {
+        assert_eq(relay.normalize_mac("aa:bb:cc:dd:ee:ff"), "AA:BB:CC:DD:EE:FF");
+        assert_eq(relay.normalize_mac("AA-BB-CC-DD-EE-FF"), "AA:BB:CC:DD:EE:FF");
+        assert_eq(relay.normalize_mac("aabbccddeeff"), "AA:BB:CC:DD:EE:FF");
+        assert_eq(relay.normalize_mac("  aa bb cc dd ee 0f "), "AA:BB:CC:DD:EE:0F");
+        assert_eq(relay.normalize_mac(""), "");
+        assert_eq(relay.normalize_mac("aa:bb:cc:dd:ee"), "");
+        assert_eq(relay.normalize_mac("zz:bb:cc:dd:ee:ff"), "");
+        assert_eq(relay.normalize_mac("aa:bb:cc:dd:ee:ff:00"), "");
+        assert(relay.is_valid_mac("aa:bb:cc:dd:ee:ff"));
+        assert(not relay.is_valid_mac("nope"));
+    });
+
+    tr.case("magic packet is 102 bytes: 6 x FF then the MAC 16 times", fn(_ctx) {
+        let pkt = relay.magic_packet("aa:bb:cc:dd:ee:ff");
+        assert_eq(len(pkt), 102);
+        let hex = hex_encode(pkt);
+        let expect = "ffffffffffff";
+        for _i in 0..16 { expect = expect + "aabbccddeeff"; }
+        assert_eq(hex, expect);
+        assert(hex.starts_with("ffffffffffff"), "starts with 6 x FF");
+        assert(hex.ends_with("aabbccddeeff"), "ends with the MAC");
+        // Invalid MAC -> empty packet, never sent.
+        assert_eq(len(relay.magic_packet("not-a-mac")), 0);
+        assert_eq(len(relay.mac_bytes("aa:bb:cc:dd:ee:ff")), 6);
+        assert_eq(len(relay.mac_bytes("nope")), 0);
+    });
+
+    tr.case("send_wol_to delivers the packet over UDP; send_wol uses ports 9 and 7", fn(_ctx) {
+        let sock = udp_bind("127.0.0.1:47994").unwrap();
+        let r = relay.send_wol_to("aa:bb:cc:dd:ee:ff", "127.0.0.1:47994");
+        assert(r["ok"], json_write(r));
+        assert_eq(r["bytes"], 102);
+        assert_eq(r["mac"], "AA:BB:CC:DD:EE:FF");
+        let got = udp_recv_from(sock, 1500);
+        assert(got.is_ok(), "packet arrived on the loopback socket");
+        let v = got.unwrap();
+        assert_eq(len(v), 2);
+        assert_eq(v[1].starts_with("127.0.0.1:"), true);
+        try { udp_close(sock); } catch (_e) { }
+
+        let bad = relay.send_wol_to("zz", "127.0.0.1:47994");
+        assert(not bad["ok"]);
+        assert_eq(bad["error"], "bad_request");
+        assert_eq(bad["bytes"], 0);
+
+        let b = relay.send_wol("aa:bb:cc:dd:ee:ff");
+        assert(b["ok"], json_write(b));
+        assert_eq(b["bytes"], 102);
+        assert_eq(json_write(b["ports"]), json_write([9, 7]));
+        assert_eq(json_write(b["failed"]), json_write([]));
+        assert_eq(json_write(relay.WOL_PORTS), json_write([9, 7]));
+        assert_eq(relay.BROADCAST, "255.255.255.255");
+        let nb = relay.send_wol("nope");
+        assert(not nb["ok"]);
+        assert_eq(nb["error"], "bad_request");
+        assert_eq(len(nb["ports"]), 0);
+    });
+
+    tr.case("beacon carries the sender MAC inside the signed body", fn(_ctx) {
+        let kp = new_kp();
+        let pkt = discovery.make_beacon_full(kp["public"], "Studio-PC", kp["secret"], "aa:bb:cc:dd:ee:ff");
+        let b = discovery.verify_beacon(pkt, kp["public"]);
+        assert(not b.has("_invalid"), "signed beacon verifies");
+        assert_eq(b["mac"], "aa:bb:cc:dd:ee:ff");
+        // Changing the MAC breaks the signature.
+        let tampered = pkt.replace("aa:bb:cc:dd:ee:ff", "aa:bb:cc:dd:ee:00");
+        assert(tampered != pkt);
+        assert(discovery.verify_beacon(tampered, kp["public"]).has("_invalid"), "tampered MAC rejected");
+        // Plain 3-arg beacon has no mac field.
+        let plain = discovery.make_beacon(kp["public"], "Studio-PC", kp["secret"]);
+        let pb = discovery.verify_beacon(plain, kp["public"]);
+        assert(not pb.has("_invalid") and not pb.has("mac"), "plain beacon has no mac");
+        // accept_beacon + peer_from_beacon + list_peers keep the MAC.
+        let acc = discovery.accept_beacon(pkt, "own_node", [kp["public"]], 1000);
+        assert(acc["ok"]);
+        let peer = discovery.peer_from_beacon(acc["beacon"], kp["public"], "127.0.0.1:47810", 1000);
+        assert_eq(peer["mac"], "aa:bb:cc:dd:ee:ff");
+        let peers = map();
+        peers[kp["public"]] = peer;
+        let listed = discovery.list_peers(peers, 2000);
+        assert_eq(len(listed), 1);
+        assert_eq(listed[0]["mac"], "aa:bb:cc:dd:ee:ff");
+        assert_eq(listed[0]["node"], kp["public"]);
+    });
+
+    tr.case("init records this node's MAC once and reuses the saved value", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "r1"));
+        c["probe_mac"] = false;
+        assert_eq(relay.init(c), "", "no MAC, probe off -> empty");
+        assert_eq(store.get_setting(c["db"], "mac", ""), "");
+        c["mac"] = "aa-bb-cc-dd-ee-11";
+        assert_eq(relay.init(c), "AA:BB:CC:DD:EE:11");
+        assert_eq(store.get_setting(c["db"], "mac", ""), "AA:BB:CC:DD:EE:11");
+        assert_eq(relay.own_mac(c), "AA:BB:CC:DD:EE:11");
+        // A fresh ctx (no ctx["mac"]) picks the saved MAC from settings.
+        c["mac"] = "";
+        assert_eq(relay.own_mac(c), "AA:BB:CC:DD:EE:11");
+        assert_eq(relay.init(c), "AA:BB:CC:DD:EE:11");
+        assert_eq(c["mac"], "AA:BB:CC:DD:EE:11");
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("status is honest about relay, own MAC, and sleeping targets", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "r2"));
+        c["mac"] = "aa:bb:cc:dd:ee:11";
+        let now = unix_ms();
+        let kp = new_kp();
+
+        // No peer online -> offline with the plain-language reason.
+        let s0 = relay.status(c, now);
+        assert_eq(s0["online"], false);
+        assert(s0["relay"] == null, "no relay without peers");
+        assert_eq(s0["mac_known"], true);
+        assert_eq(s0["own_mac"], "AA:BB:CC:DD:EE:11");
+        assert_eq(s0["peers_online"], 0);
+        assert_eq(s0["reason"], "Needs another online YConnect PC on this network.");
+
+        // A live peer with a MAC becomes the relay.
+        add_peer(c, kp, "Living-Room-PC", "aa:bb:cc:dd:ee:22", now);
+        let s1 = relay.status(c, now);
+        assert_eq(s1["online"], true);
+        assert_eq(s1["peers_online"], 1);
+        assert_eq(s1["reason"], "");
+        assert(s1["relay"] != null);
+        assert_eq(s1["relay"]["node"], kp["public"]);
+        assert_eq(s1["relay"]["name"], "Living-Room-PC");
+        assert_eq(s1["relay"]["mac"], "AA:BB:CC:DD:EE:22");
+        assert(s1["relay"]["os"] != null);
+        assert_eq(len(s1["targets"]), 1);
+        assert_eq(s1["targets"][0]["kind"], "peer");
+        assert_eq(s1["targets"][0]["online"], true);
+        assert_eq(s1["targets"][0]["mac"], "AA:BB:CC:DD:EE:22");
+        assert_eq(s1["sleeping_targets"], 0);
+
+        // A stale peer (older than the 15 s beacon TTL) is no longer a relay.
+        let later = now + 20000;
+        let s2 = relay.status(c, later);
+        assert_eq(s2["online"], false);
+        assert_eq(s2["peers_online"], 0);
+        assert_eq(s2["reason"], "Needs another online YConnect PC on this network.");
+
+        // Own MAC unknown is reported distinctly.
+        c["mac"] = "";
+        let s3 = relay.status(c, now);
+        assert_eq(s3["online"], false);
+        assert_eq(s3["mac_known"], false);
+        assert_eq(s3["own_mac"], "");
+        assert(s3["reason"].contains("MAC address is unknown"), s3["reason"]);
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("targets list paired devices and cached sleeping peers with MACs", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "r3"));
+        c["mac"] = "aa:bb:cc:dd:ee:11";
+        let now = unix_ms();
+        let pub1 = seed_device(c, "dev_laptop", "Laptop", ["files", "power"]);
+        store.set_device_mac(c["db"], "dev_laptop", "11-22-33-44-55-66");
+        // A paired device without a MAC is not wakeable.
+        seed_device(c, "dev_nomac", "No MAC", ["files"]);
+        // Revoked device with a MAC is hidden.
+        seed_device(c, "dev_gone", "Gone", ["files"]);
+        store.set_device_mac(c["db"], "dev_gone", "12:22:33:44:55:66");
+        store.revoke_device(c["db"], "dev_gone");
+
+        let t0 = relay.targets(c, now);
+        assert_eq(len(t0), 1, json_write(t0));
+        assert_eq(t0[0]["id"], "dev_laptop");
+        assert_eq(t0[0]["name"], "Laptop");
+        assert_eq(t0[0]["mac"], "11:22:33:44:55:66");
+        assert_eq(t0[0]["kind"], "device");
+        assert_eq(t0[0]["online"], false);
+
+        // Remembered peer from an earlier beacon stays wakeable while asleep.
+        assert(store.remember_peer(c["db"], "peer_sleepy", "Sleepy-PC", "66:77:88:99:aa:bb"));
+        assert_eq(store.get_setting(c["db"], "peer_mac:peer_sleepy", ""), "66:77:88:99:aa:bb");
+        assert_eq(store.get_setting(c["db"], "peer_name:peer_sleepy", ""), "Sleepy-PC");
+        assert_eq(len(store.settings_with_prefix(c["db"], "peer_mac:")), 1);
+        let t1 = relay.targets(c, now);
+        assert_eq(len(t1), 2);
+        let cached = null;
+        for t in t1 { if t["id"] == "peer_sleepy" { cached = t; } }
+        assert(cached != null, "cached peer listed");
+        assert_eq(cached["kind"], "cached");
+        assert_eq(cached["name"], "Sleepy-PC");
+        assert_eq(cached["mac"], "66:77:88:99:AA:BB");
+        assert_eq(cached["online"], false);
+        let s = relay.status(c, now);
+        assert_eq(s["sleeping_targets"], 2);
+
+        // Remembered peer without a name falls back to a short id.
+        store.remember_peer(c["db"], "peer_abcdef1234", "", "77:77:88:99:aa:bb");
+        let t2 = relay.targets(c, now);
+        let anon = null;
+        for t in t2 { if t["id"] == "peer_abcdef1234" { anon = t; } }
+        assert(anon != null and anon["name"] == "PC peer_a", "fallback name: " + json_write(anon));
+
+        // A live peer that is also a paired device is not listed twice.
+        let kp = new_kp();
+        store.add_device(c["db"], "dev_peer", "Peer Device", "windows", kp["public"], ["files"], null, 1000);
+        store.set_device_mac_by_pub(c["db"], kp["public"], "88:88:88:88:88:88");
+        add_peer(c, kp, "Peer Device", "88:88:88:88:88:88", now);
+        let t3 = relay.targets(c, now);
+        let hits = [];
+        for t in t3 { if t["id"] == "dev_peer" or t["id"] == kp["public"] { hits.push(t); } }
+        assert_eq(len(hits), 1, "no duplicate for live paired peer: " + json_write(hits));
+        assert_eq(hits[0]["kind"], "peer");
+        assert_eq(hits[0]["online"], true);
+        assert_eq(pub1 != "", true);
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("lookup_mac resolves self, peers, devices and the cache", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "r4"));
+        c["mac"] = "aa:bb:cc:dd:ee:11";
+        let now = unix_ms();
+        let kp = new_kp();
+        add_peer(c, kp, "Studio-PC", "aa:bb:cc:dd:ee:22", now);
+
+        assert_eq(relay.lookup_mac(c, ""), "AA:BB:CC:DD:EE:11");
+        assert_eq(relay.lookup_mac(c, "self"), "AA:BB:CC:DD:EE:11");
+        assert_eq(relay.lookup_mac(c, c["identity"]["pub"]), "AA:BB:CC:DD:EE:11");
+        assert_eq(relay.target_name(c, ""), "This PC");
+        assert_eq(relay.target_name(c, c["identity"]["pub"]), "This PC");
+        assert_eq(relay.lookup_mac(c, kp["public"]), "AA:BB:CC:DD:EE:22");
+        assert_eq(relay.target_name(c, kp["public"]), "Studio-PC");
+
+        // Paired device by device id or by its public key.
+        let pub1 = seed_device(c, "dev_1", "Laptop", ["files"]);
+        store.set_device_mac(c["db"], "dev_1", "11:22:33:44:55:66");
+        assert_eq(relay.lookup_mac(c, "dev_1"), "11:22:33:44:55:66");
+        assert_eq(relay.lookup_mac(c, pub1), "11:22:33:44:55:66");
+        assert_eq(relay.target_name(c, "dev_1"), "Laptop");
+        assert_eq(relay.target_name(c, pub1), "Laptop");
+
+        // Settings cache by peer id.
+        store.remember_peer(c["db"], "peer_x", "Sleepy-PC", "66:77:88:99:aa:bb");
+        assert_eq(relay.lookup_mac(c, "peer_x"), "66:77:88:99:AA:BB");
+        assert_eq(relay.target_name(c, "peer_x"), "Sleepy-PC");
+
+        // Unknown target -> empty MAC; name falls back to the id.
+        assert_eq(relay.lookup_mac(c, "nobody"), "");
+        assert_eq(relay.target_name(c, "nobody"), "nobody");
+        // A peer entry with an invalid MAC falls through to the cache.
+        c["peers"]["bad_peer"] = map("node", "bad_peer", "name", "Bad", "os", "windows", "port", 1, "ws_port", 2, "addr", "x", "seen_at", now, "mac", "zzz");
+        store.remember_peer(c["db"], "bad_peer", "Bad", "aa:aa:bb:bb:cc:cc");
+        assert_eq(relay.lookup_mac(c, "bad_peer"), "AA:AA:BB:BB:CC:CC");
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("wol broadcasts, audits, and refuses unknown targets", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "r5"));
+        c["mac"] = "aa:bb:cc:dd:ee:11";
+        let now = unix_ms();
+        let kp = new_kp();
+        add_peer(c, kp, "Studio-PC", "aa:bb:cc:dd:ee:22", now);
+        seed_device(c, "dev_phone", "Pixel 9", ["files", "power"]);
+
+        let r = relay.wol(c, "dev_phone", map("target_id", kp["public"]));
+        assert(r["ok"], json_write(r));
+        assert_eq(r["target_id"], kp["public"]);
+        assert_eq(r["name"], "Studio-PC");
+        assert_eq(r["mac"], "AA:BB:CC:DD:EE:22");
+        assert_eq(r["bytes"], 102);
+        assert(json_write(r["ports"]).contains("9") and json_write(r["ports"]).contains("7"));
+        assert(r["sent_at"] > 0);
+        let pairs = audit_pairs(c, 3);
+        assert(pairs.contains("power.wol:target=" + kp["public"] + " mac=AA:BB:CC:DD:EE:22"), json_write(pairs));
+
+        // Empty target wakes this PC itself.
+        let selfw = relay.wol(c, "desktop", map());
+        assert(selfw["ok"], json_write(selfw));
+        assert_eq(selfw["target_id"], c["identity"]["pub"]);
+        assert_eq(selfw["name"], "This PC");
+        assert_eq(selfw["mac"], "AA:BB:CC:DD:EE:11");
+
+        // Unknown target: not_found with an honest hint, no audit row.
+        let before = len(store.recent_audit(c["db"], 50));
+        let miss = relay.wol(c, "dev_phone", map("target_id", "peer_unknown"));
+        assert(not miss["ok"]);
+        assert_eq(miss["error"], "not_found");
+        assert(miss["hint"].contains("No MAC address on file"), miss["hint"]);
+        assert_eq(len(store.recent_audit(c["db"], 50)), before, "no audit on failure");
+
+        // Preview ctx (no db) refuses without touching the network.
+        let prev = relay.wol(actions.preview_ctx(), "desktop", map());
+        assert(not prev["ok"]);
+        assert_eq(prev["error"], "internal");
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("power.wol over RPC is scope-guarded and system.info exposes relay", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "r6"));
+        c["mac"] = "aa:bb:cc:dd:ee:11";
+        let now = unix_ms();
+        let kp = new_kp();
+        add_peer(c, kp, "Studio-PC", "aa:bb:cc:dd:ee:22", now);
+        seed_device(c, "dev_phone", "Pixel 9", ["files", "power"]);
+        seed_device(c, "dev_files", "Files only", ["files"]);
+        let env = map("db", c["db"], "identity", c["identity"], "ctx", c, "name", "T", "version", "0.1.0");
+
+        let s_power = sessions.new_session("dev_phone", "files,power", null, "ws", unix_ms());
+        let s_files = sessions.new_session("dev_files", "files", null, "ws", unix_ms());
+
+        let denied = rpc_call(s_files, env, "1", "power.wol", map("target_id", kp["public"]));
+        assert(denied.has("envelope_error"), "scope error envelope");
+        assert_eq(denied["envelope_error"]["code"], "scope_denied");
+
+        let ok = rpc_call(s_power, env, "2", "power.wol", map("target_id", kp["public"]));
+        assert(ok.has("result"), json_write(ok));
+        assert_eq(ok["result"]["ok"], true);
+        assert_eq(ok["result"]["bytes"], 102);
+        assert_eq(ok["result"]["mac"], "AA:BB:CC:DD:EE:22");
+        assert_eq(ok["result"]["name"], "Studio-PC");
+
+        let miss = rpc_call(s_power, env, "3", "power.wol", map("target_id", "peer_nope"));
+        assert_eq(miss["result"]["ok"], false);
+        assert_eq(miss["result"]["error"], "not_found");
+
+        // system.info carries the relay block, peers, and wol_targets.
+        let info = rpc_call(s_power, env, "4", "system.info", map());
+        let res = info["result"];
+        assert(res.has("relay"), "relay in system.info");
+        assert_eq(res["relay"]["online"], true);
+        assert_eq(res["relay"]["relay"]["name"], "Studio-PC");
+        assert_eq(res["relay"]["own_mac"], "AA:BB:CC:DD:EE:11");
+        assert_eq(len(res["peers"]), 1);
+        assert_eq(res["peers"][0]["mac"], "aa:bb:cc:dd:ee:22");
+        assert_eq(len(res["wol_targets"]), 1);
+        assert_eq(res["wol_targets"][0]["id"], kp["public"]);
+        assert_eq(res["wol_targets"][0]["kind"], "peer");
+
+        // Desktop action + app.state expose the same relay view.
+        let desk = actions.handle_power_wol(c, map("target_id", kp["public"]));
+        assert(desk["ok"], json_write(desk));
+        assert_eq(desk["bytes"], 102);
+        let st = actions.app_state(c);
+        assert(st.has("relay"), "relay in app.state");
+        assert_eq(st["relay"]["online"], true);
+        assert_eq(st["mac"], "AA:BB:CC:DD:EE:11");
+        let db = c["db"];
+        db.close();
+    });
+
+    let a = ta.done();
+    let b = tp.done();
+    let c1 = tr.done();
+    if a != 0 or b != 0 or c1 != 0 { return 1; }
+    return 0;
+}

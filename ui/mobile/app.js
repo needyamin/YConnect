@@ -164,6 +164,7 @@
     queue: [],
     screen: 'home', filesTab: 'send',
     power: { ticket: null, action: null, deadline: 0, ttl: 10000, busy: false, last: '', lastTicket: null },
+    wake: { busy: false, targetId: null, targetName: '', until: 0, timer: null, pollTimer: null, timedOut: false, last: '' },
     sheetOpen: false,
     toastTimer: null, renderQueued: false
   };
@@ -339,6 +340,7 @@
         }).join('');
       }
     }
+    renderRelayRow();
   }
 
   // ---------------------------------------------------------------- files + queue
@@ -469,7 +471,221 @@
     } else {
       note.textContent = 'Power actions run on the PC after a 10-second cancelable window.';
     }
-    $('wakeWhy').textContent = 'No wake relay online — relays arrive in Phase 7';
+    renderWake();
+  }
+
+  // ---------------------------------------------------------------- wake from off
+
+  var WAKE_WAIT_MS = 60000;
+
+  function relayInfo() {
+    var r = (S.info && S.info.relay) || null;
+    if (r) return r;
+    return { online: false, relay: null, own_mac: '', mac_known: false, peers_online: 0, targets: [], sleeping_targets: 0, reason: 'Not connected — wake needs a relay online.' };
+  }
+  function wakeTargets() {
+    if (S.info && Array.isArray(S.info.wol_targets)) return S.info.wol_targets;
+    var r = relayInfo();
+    return Array.isArray(r.targets) ? r.targets : [];
+  }
+  function wakeIsWaiting() {
+    return !!(S.wake.targetId && !S.wake.timedOut && Date.now() < S.wake.until);
+  }
+  function stopWakeTimers() {
+    if (S.wake.timer) { clearInterval(S.wake.timer); S.wake.timer = null; }
+    if (S.wake.pollTimer) { clearTimeout(S.wake.pollTimer); S.wake.pollTimer = null; }
+  }
+  function clearWakeWait() {
+    stopWakeTimers();
+    S.wake.targetId = null;
+    S.wake.targetName = '';
+    S.wake.until = 0;
+    S.wake.timedOut = false;
+  }
+  function wakeWaitLine() {
+    if (!S.wake.targetId) return '';
+    if (S.wake.timedOut || Date.now() >= S.wake.until) {
+      return 'No sign of ' + (S.wake.targetName || 'the PC') + ' after 60 seconds. Check that Wake-on-LAN (magic packet) is enabled in its BIOS/UEFI and network adapter, that it is wired by Ethernet, and that it is on the same network.';
+    }
+    var left = Math.max(0, Math.ceil((S.wake.until - Date.now()) / 1000));
+    return 'Magic packet sent — waiting for ' + (S.wake.targetName || 'the PC') + ' to appear · ' + left + 's';
+  }
+
+  function renderWake() {
+    if (!$('wakeWhy')) return;
+    var online = S.conn === 'online';
+    var r = relayInfo();
+    var targets = wakeTargets();
+    var asleep = targets.filter(function (t) { return t.online !== true; });
+    var canPower = online && hasScope('power');
+    var why = $('wakeWhy'), tag = $('wakeTag'), btn = $('wakeBtn'), box = $('wakeTargets'), st = $('wakeStatus');
+    var waking = wakeIsWaiting();
+    var ready = canPower && asleep.length > 0;
+    var relayReady = online && hasScope('power') && r.online === true;
+    var text;
+    if (!online) {
+      text = 'Not connected to the PC — the paired PC is the relay.';
+    } else if (!hasScope('power')) {
+      text = 'This phone does not have the power scope on the relay. Grant power on the PC to send wake packets.';
+    } else if (asleep.length > 0) {
+      text = 'Relay ' + pcName() + ' is online — READY to wake ' + asleep[0].name + ' from off.';
+    } else if (r.online && r.relay) {
+      text = 'Relay: ' + (r.relay.name || 'another YConnect PC') + ' can wake ' + pcName() + ' from off.';
+    } else {
+      text = r.reason || 'Needs another online YConnect PC on this network.';
+    }
+    why.textContent = text;
+    if (tag) {
+      var on = ready || relayReady;
+      tag.textContent = on ? 'READY' : 'NO RELAY';
+      tag.className = 'relay-tag' + (on ? '' : ' off');
+    }
+    if (box) {
+      if (asleep.length > 1) {
+        box.innerHTML = asleep.slice(1).map(function (t) {
+          return '<div class="wake-target"><div><b>' + esc(t.name) + '</b><small>' + esc(t.mac) + '</small></div>' +
+            '<button class="wake-alt" type="button" data-wake="' + esc(t.id) + '"' + (canPower && !waking && !S.wake.busy ? '' : ' disabled') + '>Wake</button></div>';
+        }).join('');
+      } else {
+        box.innerHTML = '';
+      }
+    }
+    if (btn) {
+      if (waking) {
+        btn.disabled = true;
+        btn.removeAttribute('data-wake');
+        btn.textContent = 'Waking ' + (S.wake.targetName || 'PC') + '…';
+      } else if (ready) {
+        btn.disabled = S.wake.busy;
+        btn.textContent = 'Wake ' + asleep[0].name + ' from off';
+        btn.setAttribute('data-wake', asleep[0].id);
+      } else {
+        btn.disabled = true;
+        btn.removeAttribute('data-wake');
+        if (!online) btn.textContent = 'Wake unavailable';
+        else if (!hasScope('power')) btn.textContent = 'Power scope needed';
+        else btn.textContent = 'No sleeping PC to wake';
+      }
+    }
+    if (st) {
+      if (S.wake.targetId) {
+        var ended = S.wake.timedOut || Date.now() >= S.wake.until;
+        st.hidden = false;
+        st.className = 'wakestatus' + (ended ? ' warn' : '');
+        st.innerHTML = (ended ? '<svg class="ic"><use href="#i-alert"/></svg>' : '<span class="wake-spin"></span>') + '<span id="wakeStatusText">' + esc(wakeWaitLine()) + '</span>';
+      } else {
+        st.hidden = true;
+        st.innerHTML = '';
+      }
+    }
+  }
+
+  function renderRelayRow() {
+    if (!$('homeRelay')) return;
+    var why = $('homeRelayWhy'), tag = $('homeRelayTag');
+    var online = S.conn === 'online';
+    var r = relayInfo();
+    if (!S.pc) {
+      if (why) why.textContent = 'Pair a PC to see its wake relay status.';
+      if (tag) { tag.textContent = 'OFFLINE'; tag.className = 'relay-tag off'; }
+      return;
+    }
+    var ready = online && r.online === true;
+    var text;
+    if (!online) {
+      text = 'Not connected — the relay is the paired PC.';
+    } else if (ready && r.relay) {
+      text = 'READY · ' + (r.relay.name || 'Another YConnect PC') + ' can wake ' + pcName() + ' from off.';
+    } else {
+      text = r.reason || 'Needs another online YConnect PC on this network.';
+    }
+    if (why) why.textContent = text;
+    if (tag) {
+      tag.textContent = ready ? 'READY' : 'OFFLINE';
+      tag.className = 'relay-tag' + (ready ? '' : ' off');
+    }
+  }
+
+  function startWakeTimers() {
+    stopWakeTimers();
+    S.wake.timer = setInterval(function () {
+      if (!S.wake.targetId) { stopWakeTimers(); return; }
+      if (S.wake.timedOut) { stopWakeTimers(); return; }
+      if (Date.now() >= S.wake.until) {
+        stopWakeTimers();
+        S.wake.timedOut = true;
+        renderWake();
+        return;
+      }
+      var el = $('wakeStatusText');
+      if (el) el.textContent = wakeWaitLine();
+    }, 500);
+    pollWake();
+  }
+
+  function pollWake() {
+    if (!S.wake.targetId || S.wake.timedOut) return;
+    if (Date.now() >= S.wake.until) {
+      stopWakeTimers();
+      S.wake.timedOut = true;
+      renderWake();
+      return;
+    }
+    if (S.conn !== 'online') {
+      stopWakeTimers();
+      S.wake.timedOut = true;
+      renderWake();
+      return;
+    }
+    rpc('system.info', {}).then(function (r) {
+      if (!S.wake.targetId) return;
+      if (r) S.info = r;
+      var hit = null;
+      wakeTargets().forEach(function (x) { if (x.id === S.wake.targetId) hit = x; });
+      if (hit && hit.online === true) {
+        var nm = hit.name || S.wake.targetName || 'The PC';
+        clearWakeWait();
+        S.wake.last = 'Last wake: ' + nm + ' is online';
+        toast(nm + ' is online');
+        renderPower();
+        renderHome();
+        return;
+      }
+      renderWake();
+      S.wake.pollTimer = setTimeout(pollWake, 2500);
+    }).catch(function () {
+      if (!S.wake.targetId) return;
+      S.wake.pollTimer = setTimeout(pollWake, 2500);
+    });
+  }
+
+  function sendWake(targetId) {
+    if (!targetId || S.wake.busy) return;
+    if (S.conn !== 'online') { toast('Not connected to the PC'); return; }
+    if (!hasScope('power')) { toast('This phone does not have the power scope'); return; }
+    var t = null;
+    wakeTargets().forEach(function (x) { if (x.id === targetId) t = x; });
+    var name = t ? t.name : 'PC';
+    S.wake.busy = true;
+    renderWake();
+    rpc('power.wol', { target_id: targetId }).then(function (r) {
+      S.wake.busy = false;
+      if (!r || r.ok === false) { toast((r && r.hint) || 'Wake failed'); renderWake(); return; }
+      clearWakeWait();
+      S.wake.targetId = r.target_id || targetId;
+      S.wake.targetName = (r.name && r.name !== 'This PC') ? r.name : name;
+      S.wake.until = Date.now() + WAKE_WAIT_MS;
+      S.wake.timedOut = false;
+      S.wake.last = 'Last wake: ' + S.wake.targetName + ' · magic packet sent';
+      toast('Magic packet sent — waiting for ' + S.wake.targetName + ' to appear');
+      startWakeTimers();
+      renderPower();
+      renderHome();
+    }).catch(function (e) {
+      S.wake.busy = false;
+      toast(errText(e));
+      renderWake();
+    });
   }
 
   function sheetTitle(action) {
@@ -907,10 +1123,12 @@
   function refreshInfo() {
     if (S.conn !== 'online') return Promise.resolve();
     return rpc('system.info', {}).then(function (r) {
+      var changed = JSON.stringify(r || null) !== JSON.stringify(S.info || null);
       S.info = r || null;
       if (r && r.name && S.pc && S.pc.name !== r.name) { S.pc.name = String(r.name); savePc(); }
       if (r && Array.isArray(r.scopes)) { S.pc.scopes = r.scopes; savePc(); }
-      renderAll();
+      if (changed) renderAll();
+      else { renderWake(); renderRelayRow(); }
     }).catch(function () { });
   }
 
@@ -1322,6 +1540,9 @@
       else if (S.pc && !S.ws && !S.reconnectTimer && !S.authFailed) connect();
     });
     setInterval(function () { if (S.conn === 'online') measurePing(); }, 20000);
+    // Relay status (peers coming and going) changes on the PC; poll it lightly
+    // so the Home relay row and the wake card never show a stale state.
+    setInterval(function () { if (S.conn === 'online') refreshInfo(); }, 4000);
   }
 
   // ---------------------------------------------------------------- DOM wiring
@@ -1341,6 +1562,8 @@
       if (ftab && ftab.closest('.seg')) { setFilesTab(ftab.dataset.ftab); return; }
       var pw = t.closest('[data-power]');
       if (pw) { requestPower(pw.dataset.power); return; }
+      var wk = t.closest('[data-wake]');
+      if (wk) { sendWake(wk.dataset.wake); return; }
       var qbtn = t.closest('[data-q]');
       if (qbtn) {
         var card = qbtn.closest('.xfer');

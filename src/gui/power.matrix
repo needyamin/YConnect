@@ -8,6 +8,7 @@
 // preview can never touch the machine; ctx["power_executor"] can inject a
 // closure for tests.
 
+import "src/adapters/power.matrix" as adapters;
 import "src/node/sessions.matrix" as sessions;
 import "src/node/store.matrix" as store;
 
@@ -50,8 +51,10 @@ public fn view(ctx: map) -> map {
         let p = ctx["power"];
         let left = int(p["deadline_ms"]) - unix_ms();
         if left < 0 { left = 0; }
+        let st = "pending";
+        if p.has("state") and p["state"] != null { st = string(p["state"]); }
         pend = map(
-            "id", p["id"], "action", p["action"],
+            "id", p["id"], "action", p["action"], "state", st,
             "deadline_ms", p["deadline_ms"], "remaining_ms", left,
             "remaining_s", int((left + 999) / 1000), "active_transfers", p["active_transfers"]
         );
@@ -103,28 +106,10 @@ fn emit_done(ctx: map, pend: map, payload: map) {
     return null;
 }
 
-// Fixed argv per action. Never builds a shell string.
-fn os_command(action: string) -> map {
-    let os = os_name();
-    if os == "windows" {
-        if action == "lock" { return map("prog", "rundll32.exe", "args", ["user32.dll,LockWorkStation"]); }
-        if action == "sleep" { return map("prog", "powershell.exe", "args", ["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend',$false,$false)"]); }
-        if action == "restart" { return map("prog", "shutdown.exe", "args", ["/r", "/t", "0"]); }
-        if action == "shutdown" { return map("prog", "shutdown.exe", "args", ["/s", "/t", "0"]); }
-    } elif os == "macos" or os == "darwin" {
-        if action == "lock" { return map("prog", "pmset", "args", ["displaysleepnow"]); }
-        if action == "sleep" { return map("prog", "pmset", "args", ["sleepnow"]); }
-        if action == "restart" { return map("prog", "osascript", "args", ["-e", "tell application \"System Events\" to restart"]); }
-        if action == "shutdown" { return map("prog", "osascript", "args", ["-e", "tell application \"System Events\" to shut down"]); }
-    } else {
-        if action == "lock" { return map("prog", "loginctl", "args", ["lock-session"]); }
-        if action == "sleep" { return map("prog", "systemctl", "args", ["suspend"]); }
-        if action == "restart" { return map("prog", "shutdown", "args", ["-r", "now"]); }
-        if action == "shutdown" { return map("prog", "shutdown", "args", ["-h", "now"]); }
-    }
-    return map("prog", "", "args", []);
-}
-
+// OS execution goes through the fixed-argv adapters (src/adapters/power_*.matrix).
+// ctx["power_executor"] can inject a closure for tests; without power_exec the
+// action is reported as simulated so tests and the dry-run preview never touch
+// the machine.
 public fn execute(ctx: map, action: string) -> map {
     if ctx.has("power_executor") and ctx["power_executor"] != null {
         let f = ctx["power_executor"];
@@ -135,14 +120,7 @@ public fn execute(ctx: map, action: string) -> map {
     if not ctx.has("power_exec") or ctx["power_exec"] != true {
         return map("executed", false, "simulated", true, "detail", "simulated (power execution is disabled in this context)");
     }
-    let cmd = os_command(action);
-    let prog = cmd["prog"];
-    if prog == "" { return map("executed", false, "simulated", false, "detail", "unsupported action on " + os_name()); }
-    let r = exec_capture(prog, cmd["args"], null);
-    if r.is_err() { return map("executed", false, "simulated", false, "detail", string(r.unwrap_err())); }
-    let code = 0;
-    try { code = int(r.unwrap()["code"]); } catch (_e) { code = -1; }
-    return map("executed", code == 0, "simulated", false, "detail", prog + " exit " + string(code));
+    return adapters.run(action);
 }
 
 fn audit(ctx: map, action: string, detail: string) {
@@ -161,9 +139,13 @@ fn audit(ctx: map, action: string, detail: string) {
 fn finish(ctx: map, pend: map, cancelled: bool, confirmed: bool) {
     let r = map("executed", false, "simulated", false, "detail", "");
     if not cancelled {
+        pend["state"] = "executing";
         r = execute(ctx, pend["action"]);
+        pend["state"] = "done";
+        if r["executed"] == false and r["simulated"] == false { pend["state"] = "error"; }
         let d = string(r["detail"]);
         if confirmed { d = "confirmed; " + d; }
+        if r["executed"] == true { d = "executed; " + d; }
         audit(ctx, pend["action"], d);
     }
     emit_done(ctx, pend, map(
@@ -221,7 +203,7 @@ public fn request(ctx: map, args, now_ms: int) -> map {
         let noun = "transfers are";
         if active == 1 { noun = "transfer is"; }
         return map(
-            "ok", false, "error", "conflict",
+            "ok", false, "error", "conflict", "needs_force", true,
             "hint", string(active) + " " + noun + " still running",
             "need_confirm", true, "active_transfers", active
         );
@@ -234,13 +216,14 @@ public fn request(ctx: map, args, now_ms: int) -> map {
     if old != null {
         old["cancelled"] = true;
         old["done"] = true;
+        old["state"] = "cancelled";
     }
     let ttl = ttl_ms(ctx);
     let id = "pw_" + hex_encode(random_bytes(6).unwrap());
     let dev_id = "";
     if args.has("_device_id") and args["_device_id"] != null { dev_id = string(args["_device_id"]); }
     let pend = map(
-        "id", id, "action", action, "device_id", dev_id,
+        "id", id, "action", action, "device_id", dev_id, "state", "pending",
         "started_at", now_ms, "deadline_ms", now_ms + ttl, "ttl_ms", ttl,
         "cancelled", false, "done", false,
         "confirm_active", confirm_active, "active_transfers", active
@@ -262,29 +245,44 @@ public fn request(ctx: map, args, now_ms: int) -> map {
     if action == "shutdown" { warning = "This PC will shut down."; }
     if active > 0 { warning = warning + " " + string(active) + " transfer(s) still running."; }
     return map(
-        "ok", true, "pending", true, "id", id, "action", action,
+        "ok", true, "pending", true, "id", id, "ticket", id, "action", action,
         "ttl_ms", ttl, "seconds", int((ttl + 999) / 1000),
-        "deadline_ms", pend["deadline_ms"], "active_transfers", active, "warning", warning
+        "deadline_ms", pend["deadline_ms"], "cancel_at", pend["deadline_ms"],
+        "needs_force", false, "active_transfers", active, "warning", warning
     );
 }
 
-// power.cancel — stops a pending countdown before it fires.
-public fn cancel(ctx: map, _args) -> map {
+// power.cancel {ticket?} — stops a pending countdown before it fires.
+// With a ticket, a mismatch (or nothing pending) answers not_found so a stale
+// sheet on one device cannot cancel someone else's newer request.
+public fn cancel(ctx: map, args) -> map {
+    let want = "";
+    if args != null and type_of(args) == "map" and args.has("ticket") and args["ticket"] != null {
+        want = string(args["ticket"]);
+    }
     let lock = ctx["power_lock"];
     lock.lock();
     let pend = null;
     if ctx.has("power") and ctx["power"] != null { pend = ctx["power"]; }
+    if pend != null and want != "" and string(pend["id"]) != want {
+        lock.unlock();
+        return map("ok", false, "error", "not_found", "cancelled", false, "hint", "No pending power action with that ticket");
+    }
     let stopped = false;
     if pend != null {
         if not pend["done"] and not pend["cancelled"] {
             pend["cancelled"] = true;
+            pend["state"] = "cancelled";
             stopped = true;
         }
         pend["done"] = true;
         ctx["power"] = null;
     }
     lock.unlock();
-    if pend == null { return map("ok", true, "cancelled", false); }
+    if pend == null {
+        if want != "" { return map("ok", false, "error", "not_found", "cancelled", false, "hint", "No power action is pending"); }
+        return map("ok", true, "cancelled", false);
+    }
     if stopped {
         audit(ctx, pend["action"], "cancelled");
         emit_done(ctx, pend, map("id", pend["id"], "action", pend["action"], "cancelled", true, "confirmed", false, "executed", false, "simulated", false, "detail", "cancelled"));
@@ -303,6 +301,7 @@ public fn confirm(ctx: map, _args) -> map {
         if not pend["done"] and not pend["cancelled"] {
             pend["cancelled"] = true;
             pend["done"] = true;
+            pend["state"] = "confirmed";
             claim = true;
         }
         ctx["power"] = null;
@@ -312,6 +311,7 @@ public fn confirm(ctx: map, _args) -> map {
     if not claim { return map("ok", true, "executed", false, "already_settled", true, "id", pend["id"], "action", pend["action"]); }
     let r = execute(ctx, pend["action"]);
     let d = string(r["detail"]);
+    if r["executed"] == true { d = "executed; " + d; }
     audit(ctx, pend["action"], "confirmed; " + d);
     emit_done(ctx, pend, map(
         "id", pend["id"], "action", pend["action"],

@@ -11,6 +11,9 @@
 //   allowed.json   written after each auto-allow
 //   cmd_ws_off     create -> trusted_lan off + close 47802, writes ws_off_ack
 //   cmd_ws_on      create -> trusted_lan on + reopen 47802, writes ws_on_ack
+//   cmd_peer_seed  create -> remember a sleeping peer "Studio-PC" with a MAC
+//   cmd_peer_on    create -> that peer starts beaconing (appears online)
+//   cmd_peer_clear create -> forget the peer + cached MAC
 //   stop           create -> exit cleanly
 
 import "src/gui/actions.matrix" as actions;
@@ -35,6 +38,11 @@ fn main() {
     c["ws_port"] = WS_PORT;
     c["ui_port"] = UI_PORT;
     c["power_ttl_ms"] = 3000;
+    // Deterministic MAC so relay status never depends on the NIC probe.
+    c["mac"] = "aa:bb:cc:dd:ee:01";
+    c["probe_mac"] = false;
+    let peer_id = "peer_e2e_sleep";
+    let peer_on = false;
     // Same scopes a phone gets when the user keeps the defaults.
     store.set_setting(c["db"], "trusted_lan", "on");
     let pub = c["identity"]["pub"];
@@ -63,6 +71,35 @@ fn main() {
             let ok = gateway.start_plain_gateway(c);
             println("E2E ws on=" + string(ok));
             put("ws_on_ack", map("at", unix_ms(), "ok", ok));
+        }
+
+        if file_exists(path_join(OUT, "cmd_peer_seed")) {
+            try { file_delete(path_join(OUT, "cmd_peer_seed")); } catch (_e) { }
+            store.remember_peer(c["db"], peer_id, "Studio-PC", "aa:bb:cc:dd:ee:22");
+            println("E2E peer seeded");
+            put("peer_seed_ack", map("at", unix_ms(), "id", peer_id));
+        }
+        if file_exists(path_join(OUT, "cmd_peer_on")) {
+            try { file_delete(path_join(OUT, "cmd_peer_on")); } catch (_e) { }
+            peer_on = true;
+            println("E2E peer online");
+            put("peer_on_ack", map("at", unix_ms(), "id", peer_id));
+        }
+        if file_exists(path_join(OUT, "cmd_peer_clear")) {
+            try { file_delete(path_join(OUT, "cmd_peer_clear")); } catch (_e) { }
+            peer_on = false;
+            c["peers"] = map();
+            try { store.delete_setting(c["db"], "peer_mac:" + peer_id); } catch (_e) { }
+            try { store.delete_setting(c["db"], "peer_name:" + peer_id); } catch (_e) { }
+            println("E2E peer cleared");
+            put("peer_clear_ack", map("at", unix_ms()));
+        }
+        if peer_on {
+            c["peers"][peer_id] = map(
+                "node", peer_id, "name", "Studio-PC", "os", "windows",
+                "port", 47800, "ws_port", 47802, "pub", peer_id,
+                "addr", "127.0.0.1", "seen_at", unix_ms(), "mac", "aa:bb:cc:dd:ee:22"
+            );
         }
 
         let w = c["window"];

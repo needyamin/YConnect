@@ -18,6 +18,7 @@
 // Additions to the Phase 5 table (all live in bridge.matrix):
 //   device.scopes  - toggle the scopes granted to an already paired device
 //   power.confirm  - run the pending power action now instead of waiting
+//   power.wol      - broadcast a Wake-on-LAN magic packet for a known PC
 //   activity.list  - recent_audit rows for the Activity panel
 //   drives.list    - refresh the drive probe on demand
 //   files.dropped  - OS file_drop paths forwarded to the UI so it can open the
@@ -35,7 +36,7 @@ public const INVOKES = [
     "device.list", "device.revoke", "device.scopes",
     "transfer.offer", "transfer.pause", "transfer.resume", "transfer.cancel",
     "fs.pick_folder", "fs.pick_files",
-    "power.request", "power.cancel", "power.confirm",
+    "power.request", "power.cancel", "power.confirm", "power.wol",
     "settings.get", "settings.set",
     "activity.list", "drives.list"
 ];

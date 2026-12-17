@@ -1,0 +1,110 @@
+// Power adapter dispatcher (Phase 7, step 01).
+// Picks the platform table (src/adapters/power_<os>.matrix) and runs one
+// fixed argv array per action. No shell, no interpolation, no scheduled OS
+// shutdown: the cancelable countdown lives in src/gui/power.matrix and only
+// calls in here when it reaches zero (or the user presses "Do it now").
+
+import "src/adapters/power_linux.matrix" as lin;
+import "src/adapters/power_macos.matrix" as mac;
+import "src/adapters/power_windows.matrix" as win;
+
+public fn platform_of(os: string) -> string {
+    let o = os.trim().lower();
+    if o == "windows" { return "windows"; }
+    if o == "macos" or o == "darwin" or o == "osx" { return "macos"; }
+    if o == "linux" { return "linux"; }
+    return "";
+}
+
+public fn current() -> string {
+    return platform_of(os_name());
+}
+
+// Fixed command table for a platform name ("windows" | "macos" | "linux").
+public fn commands_for(plat: string) -> map {
+    if plat == "windows" { return win.commands(); }
+    if plat == "macos" { return mac.commands(); }
+    if plat == "linux" { return lin.commands(); }
+    return map();
+}
+
+public fn commands() -> map {
+    return commands_for(current());
+}
+
+// Runs one fixed argv array and waits up to timeout_ms. osascript can sit on
+// an Automation permission prompt, so the wait is bounded: a stuck command is
+// reported as a timeout hint instead of blocking the caller forever.
+fn run_capture(prog: string, args: list, timeout_ms: int) -> map {
+    let ch = channel(1);
+    spawn fn() {
+        let r = exec_capture(prog, args, null);
+        ch.send(r);
+        return null;
+    };
+    let waited = 0;
+    while waited < timeout_ms {
+        let got = ch.try_recv();
+        if got.is_some() { return map("timeout", false, "result", got.unwrap()); }
+        sleep_ms(50);
+        waited = waited + 50;
+    }
+    let last = ch.try_recv();
+    if last.is_some() { return map("timeout", false, "result", last.unwrap()); }
+    return map("timeout", true, "result", null);
+}
+
+// Executes one action through the current platform's fixed-argv table.
+// Returns {executed, simulated, detail, prog, args}.
+public fn run(action: string) -> map {
+    let plat = current();
+    let cmds = commands_for(plat);
+    if not cmds.has(action) {
+        return map("executed", false, "simulated", false, "detail", "unsupported action on " + os_name(), "prog", "", "args", []);
+    }
+    let c = cmds[action];
+    let prog = string(c["prog"]);
+    let args = c["args"];
+    let timeout = 5000;
+    if prog == "osascript" { timeout = 8000; }
+    let r = run_capture(prog, args, timeout);
+    if r["timeout"] {
+        let hint = "timed out after " + string(timeout) + " ms";
+        if prog == "osascript" {
+            hint = "osascript timed out — allow Automation for System Events in macOS Settings → Privacy & Security";
+        }
+        return map("executed", false, "simulated", false, "detail", hint, "prog", prog, "args", args);
+    }
+    let res = r["result"];
+    if res.is_err() {
+        return map("executed", false, "simulated", false, "detail", string(res.unwrap_err()), "prog", prog, "args", args);
+    }
+    let code = -1;
+    try { code = int(res.unwrap()["code"]); } catch (_e) { code = -1; }
+    let detail = prog + " exit " + string(code);
+    if code != 0 {
+        let err = "";
+        try { err = string(res.unwrap()["stderr"]).trim(); } catch (_e) { err = ""; }
+        if err != "" {
+            for line in err.split("\n") {
+                let s = line.trim();
+                if s != "" {
+                    detail = detail + ": " + s;
+                    break;
+                }
+            }
+        }
+    }
+    return map("executed", code == 0, "simulated", false, "detail", detail, "prog", prog, "args", args);
+}
+
+// Primary NIC MAC for the current platform ("" when unknown).
+public fn primary_mac() -> string {
+    let plat = current();
+    try {
+        if plat == "windows" { return win.primary_mac(); }
+        if plat == "macos" { return mac.primary_mac(); }
+        if plat == "linux" { return lin.primary_mac(); }
+    } catch (_e) { return ""; }
+    return "";
+}

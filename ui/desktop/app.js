@@ -48,6 +48,7 @@
     pair: { win: null, pending: null, selected: { files: true, remote: true, power: true }, ttlMs: 60000, expiresLocal: 0, busy: false, expired: false, closed: false, error: '', success: '' },
     picker: { paths: [], target: null, dest: '', customDest: null, policy: 'keep_both', busy: false, error: '' },
     power: { pending: null, busy: false, needConfirm: false, action: null, error: '', dismissedId: null },
+    wake: { busy: false, targetId: null, targetName: '', sentAt: 0, until: 0, timer: null, pollTimer: null, timedOut: false, error: '', last: null },
     device: { id: null, scopes: [], busy: false, error: '' },
     confirm: { title: '', body: '', okLabel: 'Confirm', danger: false, onOk: null },
     settingsDraft: null,
@@ -150,7 +151,7 @@
     return Math.max(0, Math.min(100, Math.round((d / t) * 100)));
   }
   function actionLabel(action) {
-    return { 'pair.open': 'Pairing window opened', 'pair.allow': 'Device paired', 'pair.cancel': 'Pairing cancelled', 'auth.ok': 'Device connected', 'device.revoke': 'Device revoked', 'device.scopes': 'Scopes changed', 'settings.set': 'Setting changed', 'transfer.offer': 'Transfer offered', 'transfer.accept': 'Transfer started', 'transfer.pause': 'Transfer paused', 'transfer.resume': 'Transfer resumed', 'transfer.cancel': 'Transfer cancelled', 'transfer.done': 'Transfer finished', 'power.request': 'Power requested', 'power.cancel': 'Power cancelled', 'power.lock': 'Lock', 'power.sleep': 'Sleep', 'power.restart': 'Restart', 'power.shutdown': 'Shut down' };
+    return { 'pair.open': 'Pairing window opened', 'pair.allow': 'Device paired', 'pair.cancel': 'Pairing cancelled', 'auth.ok': 'Device connected', 'device.revoke': 'Device revoked', 'device.scopes': 'Scopes changed', 'settings.set': 'Setting changed', 'transfer.offer': 'Transfer offered', 'transfer.accept': 'Transfer started', 'transfer.pause': 'Transfer paused', 'transfer.resume': 'Transfer resumed', 'transfer.cancel': 'Transfer cancelled', 'transfer.done': 'Transfer finished', 'power.request': 'Power requested', 'power.cancel': 'Power cancelled', 'power.lock': 'Lock', 'power.sleep': 'Sleep', 'power.restart': 'Restart', 'power.shutdown': 'Shut down', 'power.wol': 'Wake-on-LAN' };
     var a = String(action || '');
     if (a.indexOf('power.') === 0) { return 'Power · ' + a.slice(6); }
     return actionLabel[a] || a;
@@ -498,9 +499,8 @@
       '<li>' + ic('i-clipboard') + ' Clipboard sync</li>' +
       '<li>' + ic('i-volume') + ' Media keys</li>' +
       '<li>' + ic('i-eye') + ' Screen view (Phase 9)</li>' +
-      '<li>' + ic('i-power') + ' Wake relay</li>' +
       '</ul>' +
-      '<p class="note-line">Until then: pair a phone, move files, and control power from the Power page.</p>' +
+      '<p class="note-line">Until then: pair a phone, move files, control power, and wake sleeping PCs from the Power page.</p>' +
       '</div>';
   }
 
@@ -515,7 +515,8 @@
       { id: 'restart', icon: 'i-restart', title: 'Restart', desc: 'Close everything and restart.' },
       { id: 'shutdown', icon: 'i-power', title: 'Shut down', desc: 'Power off this PC.', danger: true }
     ];
-    return '<div class="card" style="max-width:720px">' +
+    return '<div style="display:flex;flex-direction:column;gap:14px;max-width:720px">' +
+      '<div class="card">' +
       '<div class="card-head"><h4>Power options for ' + esc(st.name) + '</h4><span class="meta">10-second cancelable countdown</span></div>' +
       warn +
       opts.map(function (o) {
@@ -526,7 +527,157 @@
           '</div>';
       }).join('') +
       '<p class="note-line">Every action runs a 10-second countdown on this PC that you can cancel at any time. Nothing executes until it reaches zero — or until you press “Do it now”.</p>' +
+      '</div>' +
+      wakeCard() +
       '</div>';
+  }
+
+  /* ----- wake from off (Wake-on-LAN) ----- */
+
+  var WAKE_WAIT_MS = 60000;
+
+  function wakeWaitText() {
+    if (!S.wake.targetId) { return ''; }
+    var left = Math.max(0, Math.ceil((S.wake.until - Date.now()) / 1000));
+    if (left <= 0) { return 'No sign of ' + (S.wake.targetName || 'the PC') + ' yet.'; }
+    return 'Magic packet sent — waiting for ' + (S.wake.targetName || 'the PC') + ' to appear · ' + left + 's';
+  }
+
+  function wakeCard() {
+    var st = S.state || {};
+    var r = st.relay || {};
+    var online = r.online === true;
+    var relay = r.relay || null;
+    var ownMac = r.own_mac || st.mac || '';
+    var targets = Array.isArray(r.targets) ? r.targets : [];
+    var reason = r.reason || 'Needs another online YConnect PC on this network.';
+    var tag = online ? '<span class="wake-tag on">READY</span>' : '<span class="wake-tag off">NO RELAY</span>';
+    var status;
+    if (online && relay) {
+      status = '<b>' + esc(relay.name || 'Another YConnect PC') + '</b> (' + esc(osLabel(relay.os)) + ') is online on this network and can wake this PC from off.';
+    } else {
+      status = esc(reason);
+    }
+    var macLine = ownMac
+      ? 'This PC’s MAC: <b>' + esc(ownMac) + '</b>'
+      : 'This PC’s MAC address is unknown — it cannot be woken from off until one is recorded.';
+    var rows;
+    if (targets.length === 0) {
+      rows = '<p class="note-line" style="margin:10px 0 0">No other PC with a recorded MAC yet. Wake one while YConnect is running on it so its MAC is recorded from its signed beacon.</p>';
+    } else {
+      rows = targets.map(function (t) {
+        var on = t.online === true;
+        var btn = on
+          ? '<button class="btn ghost sm" type="button" disabled>Already on</button>'
+          : '<button class="btn ghost sm" type="button" data-action="wake-send" data-target="' + esc(t.id) + '"' + (S.wake.busy ? ' disabled' : '') + '>' + ic('i-wake') + ' Wake</button>';
+        var kind = t.kind === 'peer' ? 'YConnect PC' : (t.kind === 'device' ? 'Paired PC' : 'Seen earlier');
+        return '<div class="power-opt wake-target" data-wake-target="' + esc(t.id) + '">' +
+          '<span class="pico">' + ic('i-wake') + '</span>' +
+          '<div style="flex:1;min-width:0"><b>' + esc(t.name) + ' ' + (on ? '<span class="wake-tag on">ONLINE</span>' : '<span class="wake-tag off">SLEEPING</span>') + '</b>' +
+          '<small>' + esc(t.mac) + ' · ' + esc(kind) + '</small></div>' + btn + '</div>';
+      }).join('');
+    }
+    var waiting = '';
+    if (S.wake.targetId) {
+      if (S.wake.timedOut || Date.now() >= S.wake.until) {
+        waiting = '<div class="power-warn" id="wakeHint">' + ic('i-alert') + ' No sign of <b>' + esc(S.wake.targetName || 'the PC') + '</b> after 60 seconds. Check that Wake-on-LAN (magic packet) is enabled in its BIOS/UEFI and network adapter settings, that it is wired by Ethernet, and that it is on the same network as this PC. <button class="pill-btn" type="button" data-action="wake-dismiss" style="margin-left:6px">Dismiss</button></div>';
+      } else {
+        waiting = '<div class="wake-wait" id="wakeWait"><span class="wake-spin"></span><span id="wakeWaitText">' + esc(wakeWaitText()) + '</span></div>';
+      }
+    }
+    var err = S.wake.error ? '<p class="msg err" style="margin:10px 0 0">' + esc(S.wake.error) + '</p>' : '';
+    return '<div class="card wake-card">' +
+      '<div class="card-head"><h4>Wake from off</h4>' + tag + '</div>' +
+      '<p class="wake-status" id="wakeStatus">' + status + '</p>' +
+      '<p class="note-line" style="margin:4px 0 0">' + macLine + '</p>' +
+      '<div class="wake-label">Wake another PC from off</div>' +
+      rows + waiting + err +
+      '<p class="note-line" style="margin:10px 0 0">Wake-on-LAN checklist: enable “Wake on Magic Packet” in the target PC’s BIOS/UEFI and network adapter, use Ethernet (Wi-Fi WoL is rarely supported), and turn off Fast Startup on Windows. Test it once while the PC is asleep — no software can promise wake from a full shutdown on unknown hardware.</p>' +
+      '</div>';
+  }
+
+  function stopWakeTimers() {
+    if (S.wake.timer) { clearInterval(S.wake.timer); S.wake.timer = null; }
+    if (S.wake.pollTimer) { clearTimeout(S.wake.pollTimer); S.wake.pollTimer = null; }
+  }
+
+  function clearWakeWait() {
+    stopWakeTimers();
+    S.wake.targetId = null;
+    S.wake.targetName = '';
+    S.wake.sentAt = 0;
+    S.wake.until = 0;
+    S.wake.timedOut = false;
+  }
+
+  function wakeTimedOut() {
+    stopWakeTimers();
+    S.wake.timedOut = true;
+    if (S.view === 'power') { renderView(); }
+  }
+
+  function startWakeTimers() {
+    stopWakeTimers();
+    S.wake.timer = setInterval(function () {
+      if (!S.wake.targetId) { stopWakeTimers(); return; }
+      if (Date.now() >= S.wake.until) { wakeTimedOut(); return; }
+      var el = $('wakeWaitText');
+      if (el) { el.textContent = wakeWaitText(); }
+    }, 500);
+    pollWake();
+  }
+
+  function pollWake() {
+    if (!S.wake.targetId) { return; }
+    if (Date.now() >= S.wake.until) { wakeTimedOut(); return; }
+    invoke('app.state').then(function (s) {
+      if (!S.wake.targetId) { return; }
+      if (s) { S.state = s; }
+      var r = (s && s.relay) || {};
+      var targets = Array.isArray(r.targets) ? r.targets : [];
+      var hit = null;
+      targets.forEach(function (t) { if (t.id === S.wake.targetId) { hit = t; } });
+      if (hit && hit.online === true) {
+        var nm = hit.name || S.wake.targetName || 'The PC';
+        clearWakeWait();
+        S.wake.last = { name: nm, at: Date.now(), mac: hit.mac || '' };
+        toast(nm + ' is online', 'ok');
+        if (S.view === 'power') { renderView(); }
+        return;
+      }
+      if (S.view === 'power') { renderView(); }
+      S.wake.pollTimer = setTimeout(pollWake, 2500);
+    }).catch(function () {
+      if (!S.wake.targetId) { return; }
+      S.wake.pollTimer = setTimeout(pollWake, 2500);
+    });
+  }
+
+  function sendWake(targetId) {
+    if (S.wake.busy) { return; }
+    var name = 'that PC';
+    var r = (S.state && S.state.relay) || {};
+    (Array.isArray(r.targets) ? r.targets : []).forEach(function (t) { if (t.id === targetId) { name = t.name || name; } });
+    S.wake.busy = true;
+    S.wake.error = '';
+    if (S.view === 'power') { renderView(); }
+    invoke('power.wol', { target_id: targetId }).then(function (res) {
+      S.wake.busy = false;
+      clearWakeWait();
+      S.wake.targetId = res.target_id || targetId;
+      S.wake.targetName = res.name && res.name !== 'This PC' ? res.name : name;
+      S.wake.sentAt = Date.now();
+      S.wake.until = Date.now() + WAKE_WAIT_MS;
+      S.wake.last = { name: S.wake.targetName, at: Date.now(), mac: res.mac || '' };
+      toast('Magic packet sent to ' + S.wake.targetName + ' — waiting for it to appear', 'ok');
+      startWakeTimers();
+      if (S.view === 'power') { renderView(); }
+      refresh();
+    }).catch(function (e) {
+      S.wake.busy = false;
+      S.wake.error = friendlyError(e);
+      if (S.view === 'power') { renderView(); }
+    });
   }
 
   function viewActivity() {
@@ -1071,7 +1222,7 @@
     if (S.power.busy) { return; }
     S.power.busy = true;
     var pend = S.power.pending;
-    invoke('power.cancel').then(function () {
+    invoke('power.cancel', pend && pend.id ? { ticket: pend.id } : {}).then(function () {
       S.power.busy = false;
       if (pend) { S.power.dismissedId = pend.id; }
       S.power.pending = null;
@@ -1369,6 +1520,15 @@
         break;
       case 'power-force':
         requestPower(S.power.action || 'shutdown', true);
+        break;
+
+      case 'wake-send':
+        sendWake(el.getAttribute('data-target') || '');
+        break;
+      case 'wake-dismiss':
+        clearWakeWait();
+        S.wake.error = '';
+        renderView();
         break;
 
       case 'settings-save-name':
