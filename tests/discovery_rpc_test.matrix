@@ -281,9 +281,11 @@ fn main() {
         let r = proto.decode_msg(rpc.dispatch(sess, map("id", "9", "method", "nope.nope"), env, now));
         assert_eq(r["error"]["code"], "not_found");
         assert(r["error"]["hint"].contains("nope.nope"));
-        // power.request passes the scope guard but has no handler until Phase 8.
-        let r2 = proto.decode_msg(rpc.dispatch(sess, map("id", "10", "method", "power.request"), env, now));
+        // power.* handlers exist since Phase 6; unknown ones under that prefix
+        // still pass the scope guard and come back as not_found.
+        let r2 = proto.decode_msg(rpc.dispatch(sess, map("id", "10", "method", "power.nope"), env, now));
         assert_eq(r2["error"]["code"], "not_found");
+        assert(r2["error"]["hint"].contains("power.nope"));
         let db = c["db"];
         db.close();
     });
@@ -512,12 +514,14 @@ fn main() {
         let bad = proto.decode_msg(string(hm.unwrap()));
         assert_eq(bad["error"]["code"], "bad_request");
 
-        // 4. power device passes the scope guard (no handler yet -> not_found)
+        // 4. power device passes the scope guard and reaches the Phase 6 handler
+        // (power.confirm with nothing pending is routed and answers not_found).
         let w2 = ws_connect("ws://127.0.0.1:47961").unwrap();
         let a2 = hello_and_auth(w2, "dev_power", power_dev["_secret"]);
         assert(a2["ok"], "power device auth");
-        let routed = rpc_call(w2, "7", "power.request", map("action", "shutdown"));
-        assert_eq(routed["error"]["code"], "not_found");
+        let routed = rpc_call(w2, "7", "power.confirm", map());
+        assert_eq(routed["result"]["ok"], false);
+        assert_eq(routed["result"]["error"], "not_found");
 
         // 5. revocation kills existing sessions immediately
         let w3 = ws_connect("ws://127.0.0.1:47961").unwrap();

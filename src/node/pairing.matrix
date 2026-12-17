@@ -96,7 +96,12 @@ public fn pair_begin(w, now_ms: int, token, code, phone_pub, phone_name, platfor
     if w["attempts"] >= MAX_ATTEMPTS {
         return fail("rate_limited", "Too many wrong codes — open a new pairing window on the PC");
     }
-    if token == null or not secure_compare(string(token), w["token"]) {
+    // Two ways in: the QR token (proves the phone saw the PC screen) or the
+    // 6-digit code typed by hand inside the open window. The code-only path
+    // skips the token check but is rate-limited by MAX_ATTEMPTS above.
+    let typed = "";
+    if token != null { typed = string(token); }
+    if typed != "" and not secure_compare(typed, w["token"]) {
         return fail("auth_failed", "Pairing token mismatch");
     }
     if code == null or not secure_compare(string(code), w["code"]) {

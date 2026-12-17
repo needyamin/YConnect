@@ -218,7 +218,7 @@ public fn finish_file(ctx: map, plan: map, idx: int, expected_hex: string) -> ma
     return r;
 }
 
-fn finalize_transfer(ctx: map, plan: map) {
+public fn finalize_transfer(ctx: map, plan: map) {
     let lock = ctx["plans_lock"];
     lock.lock();
     plan["state"] = "done";

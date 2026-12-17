@@ -6,6 +6,7 @@
 import "src/core/protocol.matrix" as proto;
 import "src/gui/settings.matrix" as settings;
 import "src/node/pairing.matrix" as pairing;
+import "src/node/pwa_api.matrix" as pwa;
 import "src/node/rpc.matrix" as rpc;
 import "src/node/sessions.matrix" as sessions;
 import "src/node/store.matrix" as store;
@@ -39,6 +40,8 @@ fn close_sessions(list: list) {
 public fn close_device_sessions(ctx: map, device_id: string) -> int {
     let removed = sessions.sessions_revoke_device(ctx, device_id);
     close_sessions(removed);
+    // HTTP bearer tokens die with the sessions so the phone must re-pair.
+    try { pwa.revoke_http_tokens(ctx, device_id); } catch (_e) { }
     return len(removed);
 }
 
@@ -105,7 +108,8 @@ fn auth_response(ctx: map, ws, kind: string, id, params, nonce: string) {
     let res = proto.ok_res(id, map(
         "session", sess["id"],
         "scopes", store.scopes_from_list(d["scopes"]),
-        "expires_in", sessions.SESSION_IDLE_MS / 1000
+        "expires_in", sessions.SESSION_IDLE_MS / 1000,
+        "http_token", pwa.issue_http_token(ctx, d["id"])
     ));
     if ws_send(ws, res).is_err() {
         sessions.sessions_remove(ctx, sess["id"]);
@@ -174,27 +178,36 @@ public fn pair_begin_flow(ctx: map, ws, id, params, nonce: string) {
         "pc_pub", outcome["pc_pub"],
         "scopes", outcome["scopes"],
         "transcript_sig", outcome["transcript_sig"],
-        "device_id", outcome["device"]["id"]
+        "device_id", outcome["device"]["id"],
+        // The window token (not the request's) so a phone that typed the code
+        // by hand can rebuild the exact transcript the PC signed above.
+        "token", w["token"],
+        "http_token", pwa.issue_http_token(ctx, outcome["device"]["id"])
     ));
     try { ws_send(ws, res); } catch (_e) { }
     return null;
 }
 
+// Returns map("sess", <session or null>, "closed", <bool>). "closed" is true
+// only when the peer closed the socket itself: Spid3r's ws_recv already
+// answered that Close frame, and calling ws_close afterwards would send a
+// second one (browsers log "Close received after close").
 public fn handshake(ctx: map, ws, kind: string) {
+    let done = fn(sess, closed: bool) -> map { return map("sess", sess, "closed", closed); };
     let nonce = hex_encode(random_bytes(32).unwrap());
     let pairing_open = pairing.window_valid(ctx["window"], unix_ms());
     let hello = proto.event_msg("hello.challenge", map("nonce", nonce, "pairing_open", pairing_open, "proto", 1));
-    if ws_send(ws, hello).is_err() { return null; }
+    if ws_send(ws, hello).is_err() { return done(null, false); }
     let m = ws_recv(ws);
-    if m.is_err() { return null; }
+    if m.is_err() { return done(null, true); }
     let raw = m.unwrap();
-    if raw == null { return null; }
+    if raw == null { return done(null, true); }
     let text = string(raw);
-    if text == "" { return null; }
+    if text == "" { return done(null, true); }
     let msg = proto.decode_msg(text);
     if msg.has("_invalid") {
         send_err(ws, "", "bad_request", "Malformed JSON");
-        return null;
+        return done(null, false);
     }
     let id = "";
     if msg.has("id") { id = msg["id"]; }
@@ -203,27 +216,28 @@ public fn handshake(ctx: map, ws, kind: string) {
     let params = null;
     if msg.has("params") { params = msg["params"]; }
     if method == "auth.response" {
-        return auth_response(ctx, ws, kind, id, params, nonce);
+        return done(auth_response(ctx, ws, kind, id, params, nonce), false);
     }
     if method == "pair.begin" {
         pair_begin_flow(ctx, ws, id, params, nonce);
-        return null;
+        return done(null, false);
     }
     send_err(ws, id, "not_found", "Expected auth.response or pair.begin");
-    return null;
+    return done(null, false);
 }
 
 // ---- authenticated request loop --------------------------------------------
 
 public fn serve_peer(ctx: map, ws, sess: map) {
     let env = make_env(ctx);
+    let peer_closed = false;
     while not ctx["stop"] {
         let m = ws_recv(ws);
-        if m.is_err() { break; }
+        if m.is_err() { peer_closed = true; break; }
         let raw = m.unwrap();
-        if raw == null { break; }
+        if raw == null { peer_closed = true; break; }
         let text = string(raw);
-        if text == "" { break; }
+        if text == "" { peer_closed = true; break; }
         let msg = proto.decode_msg(text);
         if msg.has("_invalid") {
             if ws_send(ws, proto.err_res("", "bad_request", "Malformed JSON")).is_err() { break; }
@@ -256,7 +270,7 @@ public fn serve_peer(ctx: map, ws, sess: map) {
         if ws_send(ws, reply).is_err() { break; }
     }
     sessions.sessions_remove(ctx, sess["id"]);
-    try { ws_close(ws); } catch (_e) { }
+    if not peer_closed { try { ws_close(ws); } catch (_e) { } }
     return null;
 }
 
@@ -267,12 +281,15 @@ public fn handle_peer(ctx: map, conn, kind: string) {
         return null;
     }
     let ws = wa.unwrap();
-    let sess = handshake(ctx, ws, kind);
+    let hs = handshake(ctx, ws, kind);
+    let sess = hs["sess"];
     if sess != null {
         serve_peer(ctx, ws, sess);
         return null;
     }
-    try { ws_close(ws); } catch (_e) { }
+    if hs["closed"] != true {
+        try { ws_close(ws); } catch (_e) { }
+    }
     return null;
 }
 

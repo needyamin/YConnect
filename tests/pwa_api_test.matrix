@@ -1,0 +1,647 @@
+// Phone PWA HTTP host + RPC additions (Phase 6, steps 02, 06, 07, 08).
+// Run: spid3r run tests/pwa_api_test.matrix
+//
+// Covers: static allowlist + ping, bearer-token auth/scopes/revocation,
+// HTTP chunk upload + commit through the Phase 4 engine (incl. resume,
+// paused/cancelled, wrong owner, oversize, bad root), Range downloads,
+// transfer.list / power.request / power.cancel / power.confirm over RPC, and
+// the code-only pairing path.
+
+import "testkit";
+import "src/core/framing.matrix" as framing;
+import "src/gui/actions.matrix" as actions;
+import "src/node/pairing.matrix" as pairing;
+import "src/node/pwa_api.matrix" as pwa;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+fn rand_pub() -> string {
+    return hex_encode(random_bytes(32).unwrap());
+}
+
+fn seed_device(c: map, id: string, name: string, scopes: list) {
+    store.add_device(c["db"], id, name, "web", rand_pub(), scopes, null, 1000);
+    return null;
+}
+
+fn sess_for(id: string, scopes_csv: string) -> map {
+    return map("device_id", id, "scopes", scopes_csv, "active", true, "kind", "ws", "local", false, "last_seen", unix_ms());
+}
+
+fn wrap(res) -> map {
+    if res.is_err() {
+        return map("status", 0, "error", string(res), "headers", map(), "body", "", "bytes", bytes([]));
+    }
+    let r = res.unwrap();
+    let hdrs = map();
+    if r.has("headers") and r["headers"] != null and type_of(r["headers"]) == "map" { hdrs = r["headers"]; }
+    let b = "";
+    if r.has("body") and r["body"] != null { b = string(r["body"]); }
+    let bb = bytes([]);
+    if r.has("body_bytes") and r["body_bytes"] != null { bb = r["body_bytes"]; }
+    return map("status", int(r["status"]), "headers", hdrs, "body", b, "bytes", bb);
+}
+
+fn hget(url: string, headers: map) -> map {
+    return wrap(http_fetch("GET", url, headers));
+}
+
+fn hpost(url: string, headers: map, body) -> map {
+    return wrap(http_fetch("POST", url, headers, body));
+}
+
+fn bearer(tok: string) -> map {
+    return map("Authorization", "Bearer " + tok, "Content-Type", "application/octet-stream");
+}
+
+fn wait_until(cond, max_ms: int) -> bool {
+    let waited = 0;
+    while not cond() and waited < max_ms {
+        sleep_ms(20);
+        waited = waited + 20;
+    }
+    return cond();
+}
+
+// read_file() decodes UTF-8; hash through file_read() so binary files work.
+fn hash_file(path: string) -> string {
+    let fh = file_open(path, "rb").unwrap();
+    let all = bytes([]);
+    let more = true;
+    while more {
+        let rd = file_read(fh, 4194304);
+        if rd.is_err() { break; }
+        let chunk = rd.unwrap();
+        if len(chunk) == 0 { break; }
+        all = bytes_concat([all, chunk]);
+    }
+    file_close(fh);
+    return sha256(all);
+}
+
+fn rpc_call(sess: map, env: map, id: string, method: string, params) -> map {
+    let raw = rpc.dispatch(sess, map("id", id, "method", method, "params", params), env, unix_ms());
+    let msg = json_parse(raw);
+    if msg.has("error") { return map("envelope_error", msg["error"]); }
+    return map("result", msg["result"]);
+}
+
+fn base_c(port: int, home: string) -> map {
+    let c = actions.make_ctx(home);
+    c["ui_port"] = port;
+    c["ws_port"] = 47802;
+    return c;
+}
+
+fn main() {
+    let t = test_suite("pwa");
+
+    // ---- static allowlist + ping ------------------------------------------
+
+    t.case("static allowlist serves the shell and nothing else", fn(ctx) {
+        let c = base_c(47981, path_join(ctx["dir"], "s1"));
+        assert(pwa.start_pwa_server(c), "server started");
+        sleep_ms(250);
+        let base = "http://127.0.0.1:47981";
+
+        let idx = hget(base + "/", map());
+        assert_eq(idx["status"], 200);
+        assert(idx["body"].contains("YConnect"), "index html");
+        assert(string(idx["headers"]["content-type"]).contains("text/html"), "html type");
+        assert(string(idx["headers"]["x-content-type-options"]) == "nosniff", "nosniff");
+
+        for path in ["/index.html", "/app.js", "/style.css", "/manifest.webmanifest", "/sw.js", "/vendor/nacl-fast.min.js", "/vendor/sha256.min.js"] {
+            let r = hget(base + path, map());
+            assert_eq(r["status"], 200, "asset " + path);
+            assert(len(r["bytes"]) > 100, "asset body " + path);
+        }
+        let js = hget(base + "/app.js", map());
+        assert(string(js["headers"]["content-type"]).contains("javascript"), "js type");
+        assert(js["body"].contains("yconnect-pair-v1|"), "app.js verifies transcript");
+        assert(not js["body"].contains("subtle."), "no crypto.subtle calls in the PWA");
+        assert(not js["body"].contains("getUserMedia"), "no in-app camera in the PWA");
+        assert(js["body"].contains("Trusted LAN · unencrypted"), "LAN badge text present");
+
+        let css = hget(base + "/style.css", map());
+        assert(string(css["headers"]["content-type"]).contains("text/css"), "css type");
+
+        let man = hget(base + "/manifest.webmanifest", map());
+        assert(string(man["headers"]["content-type"]).contains("manifest"), "manifest type");
+        assert(man["body"].contains("icon-512.png"), "manifest icons");
+
+        let ico = hget(base + "/icons/icon-192.png", map());
+        assert_eq(ico["status"], 200);
+        assert_eq(string(ico["headers"]["content-type"]), "image/png");
+        let ib = ico["bytes"];
+        assert(len(ib) > 1000, "png body");
+        assert_eq(int(ib[0]), 137);
+        assert_eq(int(ib[1]), 80);
+        assert_eq(int(ib[2]), 78);
+        assert_eq(int(ib[3]), 71);
+
+        let fav = hget(base + "/favicon.ico", map());
+        assert_eq(fav["status"], 200);
+        assert_eq(string(fav["headers"]["content-type"]), "image/png");
+
+        // No directory listing, no traversal, no stray files.
+        for bad in ["/nope.txt", "/vendor/", "/vendor/../../spider.toml", "/%2e%2e/spider.toml", "/vendor/README.md", "/README.md", "/icons/", "/data/yconnect.db"] {
+            let r = hget(base + bad, map());
+            assert_eq(r["status"], 404, "404 for " + bad);
+            assert(r["body"] == "Not found", "plain 404 body");
+        }
+        // Only GET/HEAD on static; the API is POST-only for uploads.
+        let post = hpost(base + "/", map(), bytes("x"));
+        assert_eq(post["status"], 405);
+        assert_eq(hget(base + "/api/upload", map())["status"], 405);
+        assert_eq(hpost(base + "/api/upload", map(), bytes("x"))["status"], 404);
+        assert_eq(hget(base + "/api/download", map())["status"], 404);
+        let ev = hget(base + "/api/events", map());
+        assert_eq(ev["status"], 501);
+        assert(json_parse(ev["body"])["error"] == "not_implemented");
+        let unknown = hget(base + "/api/whatever", map());
+        assert_eq(unknown["status"], 404);
+        assert_eq(json_parse(unknown["body"])["error"], "not_found");
+
+        let ping = hget(base + "/api/ping", map());
+        assert_eq(ping["status"], 200);
+        let pj = json_parse(ping["body"]);
+        assert_eq(pj["ok"], true);
+        assert_eq(pj["ws_port"], 47802);
+        assert_eq(pj["ui_port"], 47981);
+        assert_eq(pj["proto"], 1);
+        assert(pj.has("name"));
+        assert_eq(pj["trusted_lan"], false);
+        store.set_setting(c["db"], "trusted_lan", "on");
+        let ping2 = json_parse(hget(base + "/api/ping", map())["body"]);
+        assert_eq(ping2["trusted_lan"], true);
+        assert_eq(hpost(base + "/api/ping", map(), bytes("x"))["status"], 405);
+
+        assert(pwa.stop_pwa_server(c), "server stopped");
+        c["stop"] = true;
+        sleep_ms(150);
+        c["db"].close();
+    });
+
+    // ---- bearer tokens + scopes -------------------------------------------
+
+    t.case("bearer tokens: issued per device, scoped, revoked and expired", fn(ctx) {
+        let c = base_c(47982, path_join(ctx["dir"], "a1"));
+        seed_device(c, "dev_files", "Phone A", ["files"]);
+        seed_device(c, "dev_nofiles", "Phone B", ["power"]);
+        assert(pwa.start_pwa_server(c), "server started");
+        sleep_ms(250);
+        let base = "http://127.0.0.1:47982";
+
+        // Token bookkeeping.
+        let tok = pwa.issue_http_token(c, "dev_files");
+        assert_eq(len(tok), 64);
+        assert_eq(pwa.token_device(c, tok), "dev_files");
+        assert_eq(pwa.token_device(c, "deadbeef"), "");
+        let tok2 = pwa.issue_http_token(c, "dev_files");
+        assert(tok != tok2, "tokens are random");
+        assert_eq(pwa.revoke_http_tokens(c, "dev_files"), 2);
+        assert_eq(pwa.token_device(c, tok), "");
+        assert_eq(pwa.revoke_http_tokens(c, "dev_files"), 0);
+
+        // Expiry: age the token past the 30-day TTL.
+        let old = pwa.issue_http_token(c, "dev_files");
+        c["http_tokens"][old]["created_at"] = unix_ms() - pwa.HTTP_TOKEN_TTL_MS - 1;
+        assert_eq(pwa.token_device(c, old), "");
+        assert(not c["http_tokens"].has(old), "expired token is dropped");
+
+        // Auth over HTTP: missing / unknown token -> 401; no files scope -> 403.
+        let noauth = hpost(base + "/api/upload/tr_x/0", map("Content-Type", "application/octet-stream"), bytes("abc"));
+        assert_eq(noauth["status"], 401);
+        assert_eq(json_parse(noauth["body"])["error"], "unauthorized");
+        let badtok = hpost(base + "/api/upload/tr_x/0", bearer("nope"), bytes("abc"));
+        assert_eq(badtok["status"], 401);
+        let good = pwa.issue_http_token(c, "dev_files");
+        let notok = pwa.issue_http_token(c, "dev_nofiles");
+        let denied = hpost(base + "/api/upload/tr_x/0", bearer(notok), bytes("abc"));
+        assert_eq(denied["status"], 403);
+        assert_eq(json_parse(denied["body"])["error"], "scope_denied");
+        // Files-scope token reaches the plan check and gets 404 (no such plan).
+        let noplan = hpost(base + "/api/upload/tr_x/0", bearer(good), bytes("abc"));
+        assert_eq(noplan["status"], 404);
+        assert_eq(json_parse(noplan["body"])["error"], "not_found");
+
+        // Revoked device: 401 auth_failed even with a live token.
+        store.revoke_device(c["db"], "dev_files");
+        let revoked = hpost(base + "/api/upload/tr_x/0", bearer(good), bytes("abc"));
+        assert_eq(revoked["status"], 401);
+        assert_eq(json_parse(revoked["body"])["error"], "auth_failed");
+
+        pwa.stop_pwa_server(c);
+        c["stop"] = true;
+        sleep_ms(150);
+        c["db"].close();
+    });
+
+    // ---- HTTP chunk upload + commit ---------------------------------------
+
+    t.case("HTTP upload reuses receive_chunk/finish_file and commits matching roots", fn(ctx) {
+        let c = base_c(47983, path_join(ctx["dir"], "u1"));
+        seed_device(c, "dev_phone", "Pixel 9", ["files"]);
+        seed_device(c, "dev_other", "Other", ["files"]);
+        let tok = pwa.issue_http_token(c, "dev_phone");
+        let tok_other = pwa.issue_http_token(c, "dev_other");
+        assert(pwa.start_pwa_server(c), "server started");
+        sleep_ms(250);
+        let base = "http://127.0.0.1:47983";
+
+        let CH = framing.CHUNK;
+        // random_bytes() is capped at 1 MiB per call; a 4 MiB chunk is four calls.
+        let mb = random_bytes(1048576).unwrap();
+        let c0 = bytes_concat([mb, mb, mb, mb]);
+        assert_eq(len(c0), CH);
+        let c1 = random_bytes(1000).unwrap();
+        let d0 = sha256(c0);
+        let d1 = sha256(c1);
+        let b0 = random_bytes(2000).unwrap();
+        let db0 = sha256(b0);
+        let tid = "tr_upload1";
+        let sess = sess_for("dev_phone", "files");
+        let off = transfer.handle_offer(c, sess, map(
+            "id", tid, "policy", "keep_both",
+            "files", [
+                map("path", "a.bin", "size", CH + 1000, "mtime", 0),
+                map("path", "b.bin", "size", 2000, "mtime", 0),
+                map("path", "c.txt", "size", 0, "mtime", 0)
+            ],
+            "total", CH + 1000 + 2000
+        ), unix_ms());
+        assert(off["ok"], "offer ok: " + json_write(off));
+        let acc = transfer.handle_accept(c, sess, map("id", tid), unix_ms());
+        assert(acc["ok"], "accept ok");
+
+        // Wrong owner is rejected before touching the plan.
+        let foreign = hpost(base + "/api/upload/" + tid + "/0", bearer(tok_other), c0);
+        assert_eq(foreign["status"], 403);
+        assert_eq(json_parse(foreign["body"])["error"], "conflict");
+
+        // Chunk 0 of a.bin (full 4 MiB).
+        let up0 = hpost(base + "/api/upload/" + tid + "/0", bearer(tok), c0);
+        assert_eq(up0["status"], 200, "chunk0: " + up0["body"]);
+        let j0 = json_parse(up0["body"]);
+        assert_eq(j0["ok"], true);
+        assert_eq(j0["received"], CH);
+        assert_eq(j0["size"], CH + 1000);
+
+        // Fast-fail header check: wrong digest is rejected and nothing is written.
+        let hbad = map("Authorization", "Bearer " + tok, "Content-Type", "application/octet-stream", "X-Chunk-Sha256", sha256(bytes("wrong")));
+        let bad = hpost(base + "/api/upload/" + tid + "/0", hbad, c1);
+        assert_eq(bad["status"], 400);
+        assert_eq(json_parse(bad["body"])["error"], "chunk_hash_mismatch");
+        assert_eq(int(c["plans"][tid]["files"][0]["received"]), CH, "offset unchanged after fast-fail");
+
+        // Oversize body (> 4 MiB) is rejected with 413.
+        let big = bytes_concat([c0, bytes("x")]);
+        let over = hpost(base + "/api/upload/" + tid + "/0", bearer(tok), big);
+        assert_eq(over["status"], 413);
+        assert_eq(json_parse(over["body"])["error"], "too_large");
+
+        // Last chunk of a.bin with the header digest.
+        let h1 = bearer(tok);
+        h1["X-Chunk-Sha256"] = d1;
+        let up1 = hpost(base + "/api/upload/" + tid + "/0", h1, c1);
+        assert_eq(up1["status"], 200, "chunk1: " + up1["body"]);
+        assert_eq(json_parse(up1["body"])["received"], CH + 1000);
+
+        // Complete with a wrong root is rejected; nothing is committed.
+        let badroot = hpost(base + "/api/upload/" + tid + "/complete", map("Authorization", "Bearer " + tok, "Content-Type", "application/json"), bytes(json_write(map("idx", 0, "root", sha256("nope")))));
+        assert_eq(badroot["status"], 400);
+        assert_eq(json_parse(badroot["body"])["error"], "root_hash_mismatch");
+        assert(not file_exists(path_join(c["dest_root"], "a.bin")), "not committed on bad root");
+        assert(c["plans"][tid]["files"][0]["done"] == false);
+
+        // Bad complete bodies.
+        let badbody = hpost(base + "/api/upload/" + tid + "/complete", map("Authorization", "Bearer " + tok, "Content-Type", "application/json"), bytes("not json"));
+        assert_eq(badbody["status"], 400);
+        assert_eq(json_parse(badbody["body"])["error"], "bad_request");
+        let shortroot = hpost(base + "/api/upload/" + tid + "/complete", map("Authorization", "Bearer " + tok, "Content-Type", "application/json"), bytes(json_write(map("idx", 0, "root", "abcd"))));
+        assert_eq(shortroot["status"], 400);
+
+        // Correct root: a.bin commits, transfer still has b.bin and c.txt open.
+        let rootA = sha256(d0 + d1);
+        let doneA = hpost(base + "/api/upload/" + tid + "/complete", map("Authorization", "Bearer " + tok, "Content-Type", "application/json"), bytes(json_write(map("idx", 0, "root", rootA))));
+        assert_eq(doneA["status"], 200, "complete a: " + doneA["body"]);
+        let jA = json_parse(doneA["body"]);
+        assert_eq(jA["all_done"], false);
+        assert_eq(jA["root"], rootA);
+        assert_eq(jA["path"], "a.bin");
+        let fa = path_join(c["dest_root"], "a.bin");
+        assert(file_exists(fa), "a.bin committed");
+        let stA = fs_stat(fa).unwrap();
+        assert_eq(int(stA["size"]), CH + 1000);
+        assert_eq(hash_file(fa), sha256(bytes_concat([c0, c1])), "a.bin bytes match");
+        assert_eq(store.get_file(c["db"], tid, 0)["root_hash"], rootA);
+        assert_eq(store.get_file(c["db"], tid, 0)["state"], "done");
+
+        // Second file b.bin.
+        let upb = hpost(base + "/api/upload/" + tid + "/1", bearer(tok), b0);
+        assert_eq(upb["status"], 200, "b chunk: " + upb["body"]);
+        // Root = sha256(hex digest string) — the journal stores hex digests.
+        let rootB = sha256(db0);
+        let doneB = hpost(base + "/api/upload/" + tid + "/complete", map("Authorization", "Bearer " + tok, "Content-Type", "application/json"), bytes(json_write(map("idx", 1, "root", rootB))));
+        assert_eq(doneB["status"], 200, "complete b: " + doneB["body"]);
+        assert_eq(json_parse(doneB["body"])["all_done"], false);
+
+        // Zero-byte file: no chunk, root = sha256("").
+        let doneC = hpost(base + "/api/upload/" + tid + "/complete", map("Authorization", "Bearer " + tok, "Content-Type", "application/json"), bytes(json_write(map("idx", 2, "root", sha256("")))));
+        assert_eq(doneC["status"], 200, "complete c: " + doneC["body"]);
+        let jC = json_parse(doneC["body"]);
+        assert_eq(jC["all_done"], true);
+        assert_eq(jC["done_bytes"], CH + 3000);
+        assert(file_exists(path_join(c["dest_root"], "c.txt")), "empty file committed");
+        assert_eq(int(fs_stat(path_join(c["dest_root"], "c.txt")).unwrap()["size"]), 0);
+        assert_eq(string(c["plans"][tid]["state"]), "done");
+        assert_eq(store.get_transfer(c["db"], tid)["state"], "done");
+        assert(not is_dir(transfer.staging_dir(c["dest_root"], tid)), "staging removed after finalize");
+
+        // A finished transfer refuses further chunks.
+        let late = hpost(base + "/api/upload/" + tid + "/0", bearer(tok), c0);
+        assert_eq(late["status"], 409);
+        assert_eq(json_parse(late["body"])["error"], "conflict");
+
+        // transfer.list lists the committed files for this device only.
+        let env = map("db", c["db"], "identity", c["identity"], "ctx", c, "name", "T", "version", "0.1.0");
+        let list = rpc_call(sess, env, "1", "transfer.list", map());
+        let files = list["result"]["files"];
+        assert_eq(len(files), 3, "three committed files: " + json_write(files));
+        assert_eq(files[0]["tid"], tid);
+        assert_eq(files[0]["idx"], 0);
+        assert_eq(files[0]["path"], "a.bin");
+        assert_eq(files[0]["name"], "a.bin");
+        assert_eq(files[0]["size"], CH + 1000);
+        assert_eq(files[0]["root"], rootA);
+        assert(files[0].has("updated_at"));
+        let other_list = rpc_call(sess_for("dev_other", "files"), env, "2", "transfer.list", map());
+        assert_eq(len(other_list["result"]["files"]), 0, "other device sees nothing");
+
+        // Paused and cancelled plans are refused with 409.
+        let tid2 = "tr_upload2";
+        let off2 = transfer.handle_offer(c, sess, map("id", tid2, "policy", "keep_both", "files", [map("path", "p.bin", "size", 10, "mtime", 0)]), unix_ms());
+        assert(off2["ok"]);
+        transfer.handle_accept(c, sess, map("id", tid2), unix_ms());
+        // transfer.list shows it as active with source paths (for resume matching).
+        let list2 = rpc_call(sess, env, "3", "transfer.list", map());
+        assert_eq(len(list2["result"]["active"]), 1);
+        let act = list2["result"]["active"][0];
+        assert_eq(act["id"], tid2);
+        assert_eq(act["state"], "accepted");
+        assert_eq(act["files"][0]["source"], "p.bin");
+        assert_eq(act["files"][0]["path"], "p.bin");
+        assert(transfer.handle_pause(c, sess, map("id", tid2), unix_ms())["ok"]);
+        let paused = hpost(base + "/api/upload/" + tid2 + "/0", bearer(tok), bytes("0123456789"));
+        assert_eq(paused["status"], 409);
+        assert_eq(json_parse(paused["body"])["error"], "paused");
+        assert(transfer.handle_resume(c, sess, map("id", tid2), unix_ms())["ok"]);
+        let resumed = hpost(base + "/api/upload/" + tid2 + "/0", bearer(tok), bytes("0123456789"));
+        assert_eq(resumed["status"], 200, "resumes after transfer.resume: " + resumed["body"]);
+        assert(transfer.handle_cancel(c, sess, map("id", tid2, "cleanup", true), unix_ms())["ok"]);
+        let cancelled = hpost(base + "/api/upload/" + tid2 + "/0", bearer(tok), bytes("0123456789"));
+        assert_eq(cancelled["status"], 409);
+        assert_eq(json_parse(cancelled["body"])["error"], "cancelled");
+
+        // Unknown file index / unknown transfer / unparsable index.
+        assert_eq(hpost(base + "/api/upload/" + tid + "/9", bearer(tok), bytes("x"))["status"], 409);
+        assert_eq(hpost(base + "/api/upload/tr_missing/0", bearer(tok), bytes("x"))["status"], 404);
+        let tid3 = "tr_upload3";
+        let off3 = transfer.handle_offer(c, sess, map("id", tid3, "policy", "keep_both", "files", [map("path", "q.bin", "size", 4, "mtime", 0)]), unix_ms());
+        assert(off3["ok"]);
+        transfer.handle_accept(c, sess, map("id", tid3), unix_ms());
+        let badidx = hpost(base + "/api/upload/" + tid3 + "/abc", bearer(tok), bytes("x"));
+        assert_eq(badidx["status"], 404);
+        assert_eq(json_parse(badidx["body"])["error"], "not_found");
+        let outofrange = hpost(base + "/api/upload/" + tid3 + "/3", bearer(tok), bytes("x"));
+        assert_eq(outofrange["status"], 404);
+        let empty = hpost(base + "/api/upload/" + tid3 + "/0", bearer(tok), bytes(""));
+        assert_eq(empty["status"], 400);
+        assert_eq(json_parse(empty["body"])["error"], "bad_request");
+
+        pwa.stop_pwa_server(c);
+        c["stop"] = true;
+        sleep_ms(150);
+        c["db"].close();
+    });
+
+    // ---- HTTP download + Range --------------------------------------------
+
+    t.case("HTTP download streams committed files with Range support", fn(ctx) {
+        let c = base_c(47984, path_join(ctx["dir"], "d1"));
+        seed_device(c, "dev_phone", "Pixel 9", ["files"]);
+        seed_device(c, "dev_other", "Other", ["files"]);
+        let tok = pwa.issue_http_token(c, "dev_phone");
+        let tok_other = pwa.issue_http_token(c, "dev_other");
+        assert(pwa.start_pwa_server(c), "server started");
+        sleep_ms(250);
+        let base = "http://127.0.0.1:47984";
+
+        let text = "";
+        for _i in 0..1000 { text = text + "0123456789"; }
+        let data = bytes(text);
+        let tid = "tr_down1";
+        let sess = sess_for("dev_phone", "files");
+        let off = transfer.handle_offer(c, sess, map("id", tid, "policy", "keep_both", "files", [map("path", "report.txt", "size", 10000, "mtime", 0)]), unix_ms());
+        assert(off["ok"]);
+        transfer.handle_accept(c, sess, map("id", tid), unix_ms());
+        assert_eq(hpost(base + "/api/upload/" + tid + "/0", bearer(tok), data)["status"], 200);
+        let done = hpost(base + "/api/upload/" + tid + "/complete", map("Authorization", "Bearer " + tok, "Content-Type", "application/json"), bytes(json_write(map("idx", 0, "root", sha256(sha256(data))))));
+        assert_eq(done["status"], 200, "complete: " + done["body"]);
+
+        // Auth: query token or bearer; missing/unknown -> 401, other device -> 403.
+        let url = base + "/api/download/" + tid + "/0";
+        let full = hget(url + "?token=" + tok, map());
+        assert_eq(full["status"], 200, "download: " + string(full["status"]));
+        assert_eq(full["body"], text, "full body matches");
+        assert_eq(len(full["bytes"]), 10000);
+        assert_eq(string(full["headers"]["content-type"]), "application/octet-stream");
+        assert_eq(string(full["headers"]["accept-ranges"]), "bytes");
+        assert_eq(string(full["headers"]["content-disposition"]), "attachment; filename=\"report.txt\"");
+        assert_eq(string(full["headers"]["x-content-type-options"]), "nosniff");
+        assert_eq(string(full["headers"]["content-length"]), "10000");
+        assert_eq(string(full["headers"]["cache-control"]), "no-store");
+
+        let via_bearer = hget(url, map("Authorization", "Bearer " + tok));
+        assert_eq(via_bearer["status"], 200);
+        assert_eq(via_bearer["body"], text);
+
+        assert_eq(hget(url, map())["status"], 401);
+        assert_eq(hget(url + "?token=deadbeef", map())["status"], 401);
+        let foreign = hget(url + "?token=" + tok_other, map());
+        assert_eq(foreign["status"], 403);
+        assert_eq(json_parse(foreign["body"])["error"], "conflict");
+
+        // Range: prefix, middle, suffix.
+        let r1 = hget(url + "?token=" + tok, map("Range", "bytes=0-99"));
+        assert_eq(r1["status"], 206);
+        assert_eq(string(r1["headers"]["content-range"]), "bytes 0-99/10000");
+        assert_eq(string(r1["headers"]["content-length"]), "100");
+        assert_eq(r1["body"], text.slice(0, 100));
+        let r2 = hget(url + "?token=" + tok, map("Range", "bytes=100-199"));
+        assert_eq(r2["status"], 206);
+        assert_eq(string(r2["headers"]["content-range"]), "bytes 100-199/10000");
+        assert_eq(r2["body"], text.slice(100, 200));
+        let r3 = hget(url + "?token=" + tok, map("Range", "bytes=-50"));
+        assert_eq(r3["status"], 206);
+        assert_eq(string(r3["headers"]["content-range"]), "bytes 9950-9999/10000");
+        assert_eq(r3["body"], text.slice(9950, 10000));
+        let r4 = hget(url + "?token=" + tok, map("Range", "bytes=9900-"));
+        assert_eq(r4["status"], 206);
+        assert_eq(string(r4["headers"]["content-range"]), "bytes 9900-9999/10000");
+        assert_eq(r4["body"], text.slice(9900, 10000));
+        // Open-ended range past the end clamps to size-1.
+        let r5 = hget(url + "?token=" + tok, map("Range", "bytes=9995-999999"));
+        assert_eq(r5["status"], 206);
+        assert_eq(string(r5["headers"]["content-range"]), "bytes 9995-9999/10000");
+        assert_eq(r5["body"], text.slice(9995, 10000));
+        // Unsatisfiable ranges -> 416.
+        let bad1 = hget(url + "?token=" + tok, map("Range", "bytes=20000-30000"));
+        assert_eq(bad1["status"], 416);
+        assert_eq(string(bad1["headers"]["content-range"]), "bytes */10000");
+        assert_eq(hget(url + "?token=" + tok, map("Range", "bytes=500-100"))["status"], 416);
+        assert_eq(hget(url + "?token=" + tok, map("Range", "chunks=0-1"))["status"], 416);
+
+        // Uncommitted file / unknown transfer / bad idx.
+        let tid2 = "tr_down2";
+        let off2 = transfer.handle_offer(c, sess, map("id", tid2, "policy", "keep_both", "files", [map("path", "pending.bin", "size", 10, "mtime", 0)]), unix_ms());
+        assert(off2["ok"]);
+        let notyet = hget(base + "/api/download/" + tid2 + "/0?token=" + tok, map());
+        assert_eq(notyet["status"], 404);
+        assert_eq(json_parse(notyet["body"])["error"], "not_found");
+        assert_eq(hget(base + "/api/download/" + tid + "/5?token=" + tok, map())["status"], 404);
+        assert_eq(hget(base + "/api/download/tr_missing/0?token=" + tok, map())["status"], 404);
+        assert_eq(hpost(url, map(), bytes("x"))["status"], 405);
+
+        // A revoked device loses downloads immediately.
+        store.revoke_device(c["db"], "dev_phone");
+        assert_eq(hget(url + "?token=" + tok, map())["status"], 401);
+
+        pwa.stop_pwa_server(c);
+        c["stop"] = true;
+        sleep_ms(150);
+        c["db"].close();
+    });
+
+    // ---- RPC: power.* + code-only pairing ---------------------------------
+
+    t.case("power.request/cancel/confirm over RPC with server ticks", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "p1"));
+        seed_device(c, "dev_phone", "Pixel 9", ["files", "power"]);
+        seed_device(c, "dev_files", "Files only", ["files"]);
+        let ticks = [];
+        let dones = [];
+        c["on_power_tick"] = fn(p) { ticks.push(p); return null; };
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let env = map("db", c["db"], "identity", c["identity"], "ctx", c, "name", "T", "version", "0.1.0");
+        let sess = sessions.new_session("dev_phone", "files,power", null, "ws", unix_ms());
+        sessions.sessions_add(c, sess);
+
+        let r = rpc_call(sess, env, "1", "power.request", map("action", "shutdown", "delay_ms", 10000));
+        assert(r.has("result"), "result envelope: " + json_write(r));
+        let res = r["result"];
+        assert_eq(res["ok"], true);
+        assert(res["ticket"].starts_with("pw_"), "ticket is the pending id");
+        assert_eq(res["ticket"], res["id"]);
+        assert_eq(res["seconds_left"], 10);
+        assert_eq(res["action"], "shutdown");
+        assert_eq(c["power"]["device_id"], "dev_phone");
+        assert(wait_until(fn() { return len(ticks) > 0; }, 2500), "tick emitted");
+        assert(ticks[0].has("remaining_s"));
+        assert(int(ticks[0]["remaining_ms"]) > 0);
+
+        let cancelled = rpc_call(sess, env, "2", "power.cancel", map("ticket", res["ticket"]));
+        assert_eq(cancelled["result"]["ok"], true);
+        assert_eq(cancelled["result"]["cancelled"], true);
+        assert(wait_until(fn() { return len(dones) > 0; }, 1500), "done emitted on cancel");
+        assert_eq(dones[0]["cancelled"], true);
+        assert_eq(dones[0]["executed"], false);
+        assert(c["power"] == null, "no pending action left");
+
+        // Confirm runs the action immediately (simulated: power_exec is off).
+        let r2 = rpc_call(sess, env, "3", "power.request", map("action", "lock"));
+        assert_eq(r2["result"]["ok"], true);
+        let cf = rpc_call(sess, env, "4", "power.confirm", map("ticket", r2["result"]["ticket"]));
+        assert_eq(cf["result"]["ok"], true);
+        assert_eq(cf["result"]["executed"], false);
+        assert_eq(cf["result"]["simulated"], true);
+        assert_eq(cf["result"]["ticket"], r2["result"]["id"]);
+        let again = rpc_call(sess, env, "5", "power.confirm", map());
+        assert_eq(again["result"]["ok"], false);
+        assert_eq(again["result"]["error"], "not_found");
+
+        // Unknown action.
+        let bad = rpc_call(sess, env, "6", "power.request", map("action", "explode"));
+        assert_eq(bad["result"]["ok"], false);
+        assert_eq(bad["result"]["error"], "bad_request");
+
+        // Active transfer -> conflict + need_confirm, unless confirm_active.
+        let off = transfer.handle_offer(c, sess, map("id", "tr_pw1", "policy", "keep_both", "files", [map("path", "x.bin", "size", 10, "mtime", 0)]), unix_ms());
+        assert(off["ok"]);
+        let blocked = rpc_call(sess, env, "7", "power.request", map("action", "shutdown"));
+        assert_eq(blocked["result"]["ok"], false);
+        assert_eq(blocked["result"]["error"], "conflict");
+        assert_eq(blocked["result"]["need_confirm"], true);
+        assert_eq(blocked["result"]["active_transfers"], 1);
+        let forced = rpc_call(sess, env, "8", "power.request", map("action", "shutdown", "confirm_active", true));
+        assert_eq(forced["result"]["ok"], true);
+        let c2 = rpc_call(sess, env, "9", "power.cancel", map("ticket", forced["result"]["ticket"]));
+        assert_eq(c2["result"]["cancelled"], true);
+        assert(transfer.handle_cancel(c, sess, map("id", "tr_pw1"), unix_ms())["ok"]);
+
+        // Scope guard: power.* needs the power scope.
+        let s2 = sessions.new_session("dev_files", "files", null, "ws", unix_ms());
+        let denied = rpc_call(s2, env, "10", "power.request", map("action", "lock"));
+        assert(denied.has("envelope_error"), "scope error envelope");
+        assert_eq(denied["envelope_error"]["code"], "scope_denied");
+
+        c["db"].close();
+    });
+
+    t.case("code-only pairing works inside the open window and is rate-limited", fn(ctx) {
+        let w = pairing.open_window(1700000000000);
+        let pub = rand_pub();
+        // Empty token -> the 6-digit code is the only secret; PC still must Allow.
+        let b = pairing.pair_begin(w, 1700000000500, "", w["code"], pub, "Phone-AB12", "web");
+        assert(b["ok"], "code-only pair_begin: " + json_write(b));
+        assert(w["pending"] != null);
+        assert_eq(w["pending"]["name"], "Phone-AB12");
+        assert_eq(w["pending"]["platform"], "web");
+        assert_eq(w["attempts"], 0);
+
+        // Wrong code burns attempts; the window rate-limits after MAX_ATTEMPTS.
+        let w2 = pairing.open_window(1700000000000);
+        let i = 0;
+        while i < pairing.MAX_ATTEMPTS {
+            let r = pairing.pair_begin(w2, 1700000000500, "", "000000", pub, "Phone", "web");
+            assert_eq(r["error"], "auth_failed");
+            assert(r["hint"].contains("tries left"), "hint shows remaining tries");
+            i = i + 1;
+        }
+        assert_eq(w2["attempts"], pairing.MAX_ATTEMPTS);
+        let locked = pairing.pair_begin(w2, 1700000000600, "", w2["code"], pub, "Phone", "web");
+        assert_eq(locked["error"], "rate_limited");
+        assert(locked["hint"].contains("Too many wrong codes"));
+
+        // A non-empty wrong token still fails without burning a code attempt.
+        let w3 = pairing.open_window(1700000000000);
+        let mismatch = pairing.pair_begin(w3, 1700000000500, "deadbeef", w3["code"], pub, "Phone", "web");
+        assert_eq(mismatch["error"], "auth_failed");
+        assert_eq(mismatch["hint"], "Pairing token mismatch");
+        assert_eq(w3["attempts"], 0);
+        // And the right token still pairs afterwards.
+        let ok = pairing.pair_begin(w3, 1700000000600, w3["token"], w3["code"], pub, "Phone", "web");
+        assert(ok["ok"]);
+
+        // Expired window refuses the code-only path too.
+        let w4 = pairing.open_window(1700000000000);
+        let late = pairing.pair_begin(w4, 1700000000000 + pairing.WINDOW_TTL_MS + 1, "", w4["code"], pub, "Phone", "web");
+        assert_eq(late["error"], "token_expired");
+    });
+
+    let rc = t.done();
+    if rc != 0 { return 1; }
+    return 0;
+}

@@ -10,3 +10,4 @@ bin/
 *.key
 *.log
 .yconnect/
+!ui/mobile/vendor/

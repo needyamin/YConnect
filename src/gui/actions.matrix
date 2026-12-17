@@ -82,7 +82,12 @@ public fn make_ctx(home: string) -> map {
         "on_power_tick", null,
         "on_power_done", null,
         "on_local_done", null,
-        "gateway", map("wss", false, "ws", false, "bulk", false, "cert_missing", false)
+        "http_tokens", map(),
+        "http_tokens_lock", mutex(1),
+        "pwa_listener", null,
+        "pwa_stop", false,
+        "mobile_dir", "ui/mobile",
+        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false)
     );
 }
 
@@ -127,7 +132,12 @@ public fn preview_ctx() -> map {
         "on_power_tick", null,
         "on_power_done", null,
         "on_local_done", null,
-        "gateway", map("wss", false, "ws", false, "bulk", false, "cert_missing", false)
+        "http_tokens", map(),
+        "http_tokens_lock", mutex(1),
+        "pwa_listener", null,
+        "pwa_stop", false,
+        "mobile_dir", "ui/mobile",
+        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false)
     );
 }
 
@@ -375,7 +385,7 @@ public fn handle_settings_set(ctx: map, args) -> map {
     return map(
         "ok", true, "settings", r["settings"], "changed", changed,
         "previous_trusted_lan", r["previous_trusted_lan"],
-        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "cert_missing", gw["cert_missing"]),
+        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "cert_missing", gw["cert_missing"]),
         "closed_sessions", closed
     );
 }
@@ -627,7 +637,7 @@ public fn app_state(ctx: map) -> map {
     let exp = null;
     if open { exp = w["expires_at"]; }
     let id = ctx["identity"];
-    let gw = map("wss", false, "ws", false, "bulk", false, "cert_missing", false);
+    let gw = map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false);
     if ctx.has("gateway") and ctx["gateway"] != null { gw = ctx["gateway"]; }
     let peers = [];
     if ctx.has("peers") and ctx["peers"] != null {
@@ -679,7 +689,7 @@ public fn app_state(ctx: map) -> map {
         "pairing_open", open,
         "pairing_expires_at", exp,
         "trusted_lan", string(s["trusted_lan"]),
-        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "cert_missing", gw["cert_missing"]),
+        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "cert_missing", gw["cert_missing"]),
         "peers", peers,
         "peer_count", len(peers),
         "settings", s,

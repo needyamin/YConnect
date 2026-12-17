@@ -5,6 +5,7 @@
 // env map: {db, name, version, ctx, revoke_sessions (closure, optional)}
 
 import "src/core/ids.matrix" as ids;
+import "src/gui/power.matrix" as power;
 import "src/core/paths.matrix" as paths;
 import "src/core/protocol.matrix" as proto;
 import "src/node/sessions.matrix" as sessions;
@@ -216,6 +217,78 @@ fn h_fs_mkdir(_sess, params, env) {
     return map("ok", true, "path", rel, "created", true);
 }
 
+// transfer.list -> committed files this device can download + transfers that
+// are still in flight (so the phone can resume its queue after a reload).
+fn h_transfer_list(sess, _params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null or ctx["db"] == null { return map("ok", false, "error", "internal", "hint", "Store is unavailable"); }
+    let files = [];
+    for r in store.list_done_files(ctx["db"], sess["device_id"], 100) {
+        files.push(map(
+            "tid", r["transfer_id"], "idx", r["idx"], "path", r["rel_path"],
+            "name", basename(string(r["rel_path"])), "size", r["size"],
+            "root", r["root_hash"], "updated_at", r["updated_at"]
+        ));
+    }
+    let active = [];
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    for id in ctx["plans"].keys() {
+        let p = ctx["plans"][id];
+        if string(p["device_id"]) != string(sess["device_id"]) { continue; }
+        let st = string(p["state"]);
+        if st == "done" or st == "cancelled" or st == "failed" { continue; }
+        let items = [];
+        for f in p["files"] {
+            items.push(map(
+                "idx", f["idx"], "path", f["final_rel"], "source", f["source"], "size", f["size"],
+                "received", f["received"], "done", f["done"], "skipped", f["skipped"]
+            ));
+        }
+        active.push(map(
+            "id", id, "state", st, "paused", p["paused"],
+            "done_bytes", p["done_bytes"], "total", p["total"], "files", items
+        ));
+    }
+    lock.unlock();
+    return map("files", files, "active", active);
+}
+
+// ---- power (phone side) ----------------------------------------------------
+// The desktop power guard is shared: the countdown, cancel window and audit
+// trail are identical, and ticks/done are pushed to the requesting device's
+// control sessions as power.tick / power.done events.
+
+fn h_power_request(sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null or ctx["db"] == null { return map("ok", false, "error", "internal", "hint", "Power is unavailable"); }
+    let p = map();
+    if params != null and type_of(params) == "map" { p = params; }
+    p["_device_id"] = sess["device_id"];
+    let r = power.request(ctx, p, unix_ms());
+    if r["ok"] {
+        r["ticket"] = r["id"];
+        r["seconds_left"] = r["seconds"];
+    }
+    return r;
+}
+
+fn h_power_cancel(_sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null or ctx["db"] == null { return map("ok", false, "error", "internal", "hint", "Power is unavailable"); }
+    let r = power.cancel(ctx, params);
+    if r["ok"] and r.has("id") { r["ticket"] = r["id"]; }
+    return r;
+}
+
+fn h_power_confirm(_sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null or ctx["db"] == null { return map("ok", false, "error", "internal", "hint", "Power is unavailable"); }
+    let r = power.confirm(ctx, params);
+    if r["ok"] and r.has("id") { r["ticket"] = r["id"]; }
+    return r;
+}
+
 // ---- dispatch --------------------------------------------------------------
 
 public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
@@ -251,6 +324,10 @@ public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
         if method == "transfer.pause" { return proto.ok_res(id, h_transfer_pause(sess, params, env)); }
         if method == "transfer.resume" { return proto.ok_res(id, h_transfer_resume(sess, params, env)); }
         if method == "transfer.cancel" { return proto.ok_res(id, h_transfer_cancel(sess, params, env)); }
+        if method == "transfer.list" { return proto.ok_res(id, h_transfer_list(sess, params, env)); }
+        if method == "power.request" { return proto.ok_res(id, h_power_request(sess, params, env)); }
+        if method == "power.cancel" { return proto.ok_res(id, h_power_cancel(sess, params, env)); }
+        if method == "power.confirm" { return proto.ok_res(id, h_power_confirm(sess, params, env)); }
         if method == "fs.list" { return proto.ok_res(id, h_fs_list(sess, params, env)); }
         if method == "fs.mkdir" { return proto.ok_res(id, h_fs_mkdir(sess, params, env)); }
     } catch (_e) {

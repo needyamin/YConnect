@@ -1,0 +1,106 @@
+// TEST HARNESS (Phase 6): runs a real YConnect node core (identity + store +
+// plain-WS gateway on 47902 + PWA HTTP host on 47890) with auto-allow, so a
+// headless browser can drive the phone PWA end-to-end without a human clicking
+// "Allow" on the desktop window. Not shipped; debug/test only.
+//
+// Usage:
+//   spid3r run tools/pwa_e2e_node.matrix
+// Control files under data/_pwa_e2e/:
+//   pair.json      current pairing window {seq, token, code, pc_pub, url}
+//   info.json      {ws_port, ui_port, pc_pub, name}
+//   allowed.json   written after each auto-allow
+//   cmd_ws_off     create -> trusted_lan off + close 47802, writes ws_off_ack
+//   cmd_ws_on      create -> trusted_lan on + reopen 47802, writes ws_on_ack
+//   stop           create -> exit cleanly
+
+import "src/gui/actions.matrix" as actions;
+import "src/node/gateway.matrix" as gateway;
+import "src/node/pwa_api.matrix" as pwa;
+import "src/node/store.matrix" as store;
+
+const HOME = "data/_pwa_e2e";
+const OUT = "data/_pwa_e2e";
+const WS_PORT = 47902;
+const UI_PORT = 47890;
+
+fn put(name: string, value) {
+    try { write_file_atomic(path_join(OUT, name), json_write(value)); } catch (_e) { }
+    return null;
+}
+
+fn main() {
+    if is_dir(HOME) { try { dir_remove(HOME); } catch (_e) { } }
+    dir_create(HOME);
+    let c = actions.make_ctx(HOME);
+    c["ws_port"] = WS_PORT;
+    c["ui_port"] = UI_PORT;
+    c["power_ttl_ms"] = 3000;
+    // Same scopes a phone gets when the user keeps the defaults.
+    store.set_setting(c["db"], "trusted_lan", "on");
+    let pub = c["identity"]["pub"];
+    if not gateway.start_plain_gateway(c) { println("E2E gateway failed on " + string(WS_PORT)); return 1; }
+    if not pwa.start_pwa_server(c) { println("E2E pwa failed on " + string(UI_PORT)); return 1; }
+    let name = "E2E-PC";
+    put("info.json", map("ws_port", WS_PORT, "ui_port", UI_PORT, "pc_pub", pub, "name", name));
+    println("E2E ready ws=" + string(WS_PORT) + " ui=" + string(UI_PORT) + " pub=" + pub);
+
+    let deadline = unix_ms() + 240000;
+    let seq = 0;
+    let last_allowed = "";
+    while unix_ms() < deadline {
+        if file_exists(path_join(OUT, "stop")) { break; }
+
+        if file_exists(path_join(OUT, "cmd_ws_off")) {
+            try { file_delete(path_join(OUT, "cmd_ws_off")); } catch (_e) { }
+            store.set_setting(c["db"], "trusted_lan", "off");
+            let cut = gateway.stop_plain_gateway(c);
+            println("E2E ws off, sessions cut=" + string(cut));
+            put("ws_off_ack", map("at", unix_ms(), "cut", cut));
+        }
+        if file_exists(path_join(OUT, "cmd_ws_on")) {
+            try { file_delete(path_join(OUT, "cmd_ws_on")); } catch (_e) { }
+            store.set_setting(c["db"], "trusted_lan", "on");
+            let ok = gateway.start_plain_gateway(c);
+            println("E2E ws on=" + string(ok));
+            put("ws_on_ack", map("at", unix_ms(), "ok", ok));
+        }
+
+        let w = c["window"];
+        // An expired window is dead: drop it so a fresh one opens below.
+        if w != null {
+            let exp = w["expires_at"];
+            if exp != null and unix_ms() > int(exp) { c["window"] = null; w = null; }
+        }
+        if w == null {
+            let o = actions.handle_pair_open(c, map());
+            seq = seq + 1;
+            put("pair.json", map(
+                "seq", seq, "token", o["token"], "code", o["code"], "pc_pub", o["pc_pub"],
+                "ws_port", WS_PORT, "ui_port", UI_PORT,
+                "url", "http://127.0.0.1:" + string(UI_PORT) + "/#pair=" + o["token"] + "&code=" + o["code"] + "&host=127.0.0.1&port=" + string(WS_PORT) + "&pub=" + o["pc_pub"]
+            ));
+            println("E2E pair window " + string(seq) + " code=" + o["code"]);
+        } else {
+            let cur = c["window"];
+            let pend = cur["pending"];
+            if pend != null and pend["id"] != last_allowed {
+                last_allowed = pend["id"];
+                sleep_ms(400);
+                let r = actions.handle_pair_allow(c, map("id", pend["id"], "scopes", ["files", "remote", "power"]));
+                if r["ok"] {
+                    println("E2E allowed " + pend["name"] + " device=" + r["device"]["id"]);
+                    put("allowed.json", map("device_id", r["device"]["id"], "name", pend["name"], "at", unix_ms()));
+                } else {
+                    println("E2E allow failed: " + string(r["error"]));
+                }
+            }
+        }
+        sleep_ms(120);
+    }
+    pwa.stop_pwa_server(c);
+    c["stop"] = true;
+    sleep_ms(300);
+    c["db"].close();
+    println("E2E done");
+    return 0;
+}

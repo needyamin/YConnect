@@ -1,0 +1,535 @@
+// Phone PWA host (Phase 6, steps 02, 07, 08).
+// Serves ui/mobile over plain HTTP on :47880 and exposes the small HTTP API
+// the phone needs on a non-secure LAN origin:
+//   GET  /                          static PWA (allowlisted files, no listing)
+//   GET  /api/ping                  {ok, name, trusted_lan, ws_port, ...}
+//   POST /api/upload/:tid/:idx      Bearer token; raw chunk body; X-Chunk-Sha256
+//   POST /api/upload/:tid/complete  Bearer token; {idx, root} -> finish_file
+//   GET  /api/download/:tid/:idx    ?token=... or Bearer; Range-capable stream
+// Uploads reuse the Phase 4 receiver (bulk.receive_chunk / finish_file /
+// finalize_transfer) so chunk digests, the journal, atomic rename and the
+// root hash are identical to the TLS bulk path. HTTP bearer tokens are issued
+// at auth/pair.accept and validated against the device row on every request
+// (revocation and scope changes apply immediately).
+
+import "src/core/framing.matrix" as framing;
+import "src/core/paths.matrix" as paths;
+import "src/gui/settings.matrix" as settings;
+import "src/node/bulk.matrix" as bulk;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+public const PWA_PORT = 47880;
+public const MAX_BODY_BYTES = 6291456;
+public const HTTP_TOKEN_TTL_MS = 2592000000;
+
+// ---- tokens ----------------------------------------------------------------
+
+public fn issue_http_token(ctx: map, device_id: string) -> string {
+    let tok = hex_encode(random_bytes(32).unwrap());
+    let lock = ctx["http_tokens_lock"];
+    lock.lock();
+    ctx["http_tokens"][tok] = map("device_id", device_id, "created_at", unix_ms());
+    lock.unlock();
+    return tok;
+}
+
+public fn revoke_http_tokens(ctx: map, device_id: string) -> int {
+    let lock = ctx["http_tokens_lock"];
+    lock.lock();
+    let gone = [];
+    for k in ctx["http_tokens"].keys() {
+        let t = ctx["http_tokens"][k];
+        if t["device_id"] == device_id { gone.push(k); }
+    }
+    for k in gone { ctx["http_tokens"].remove(k); }
+    lock.unlock();
+    return len(gone);
+}
+
+public fn token_device(ctx: map, token: string) -> string {
+    if token == "" { return ""; }
+    let lock = ctx["http_tokens_lock"];
+    lock.lock();
+    let dev = "";
+    if ctx["http_tokens"].has(token) {
+        let t = ctx["http_tokens"][token];
+        let age = unix_ms() - int(t["created_at"]);
+        if age >= 0 and age < HTTP_TOKEN_TTL_MS { dev = string(t["device_id"]); }
+        else { ctx["http_tokens"].remove(token); }
+    }
+    lock.unlock();
+    return dev;
+}
+
+// ---- HTTP helpers ----------------------------------------------------------
+
+fn status_text(code: int) -> string {
+    if code == 200 { return "OK"; }
+    if code == 201 { return "Created"; }
+    if code == 204 { return "No Content"; }
+    if code == 206 { return "Partial Content"; }
+    if code == 400 { return "Bad Request"; }
+    if code == 401 { return "Unauthorized"; }
+    if code == 403 { return "Forbidden"; }
+    if code == 404 { return "Not Found"; }
+    if code == 405 { return "Method Not Allowed"; }
+    if code == 409 { return "Conflict"; }
+    if code == 413 { return "Payload Too Large"; }
+    if code == 416 { return "Range Not Satisfiable"; }
+    if code == 501 { return "Not Implemented"; }
+    if code == 507 { return "Insufficient Storage"; }
+    return "Internal Server Error";
+}
+
+fn send_json(conn, code: int, body) {
+    try {
+        http_respond_json(conn, code, map("Content-Type", "application/json; charset=utf-8", "Cache-Control", "no-store"), body);
+    } catch (_e) { }
+    return null;
+}
+
+fn send_api_error(conn, code: int, err_code: string, hint: string) {
+    return send_json(conn, code, map("ok", false, "error", err_code, "hint", hint));
+}
+
+fn send_text(conn, code: int, text: string) {
+    try {
+        http_write_response(conn, code, map("Content-Type", "text/plain; charset=utf-8", "Cache-Control", "no-store"), bytes(text));
+    } catch (_e) { }
+    return null;
+}
+
+fn read_file_bytes(path: string, max: int) -> result {
+    let fr = file_open(path, "rb");
+    if fr.is_err() { return err(string(fr.unwrap_err())); }
+    let fh = fr.unwrap();
+    let all = bytes([]);
+    let more = true;
+    while more {
+        let rd = file_read(fh, 1048576);
+        if rd.is_err() { break; }
+        let chunk = rd.unwrap();
+        if len(chunk) == 0 { break; }
+        all = bytes_concat([all, chunk]);
+        if len(all) > max { break; }
+    }
+    file_close(fh);
+    return ok(all);
+}
+
+// Allowlisted static assets only: no directory listing, no path traversal.
+fn static_asset(path: string) {
+    if path == "/" or path == "/index.html" { return map("file", "index.html", "type", "text/html; charset=utf-8", "cache", "no-cache"); }
+    if path == "/app.js" { return map("file", "app.js", "type", "text/javascript; charset=utf-8", "cache", "no-cache"); }
+    if path == "/style.css" { return map("file", "style.css", "type", "text/css; charset=utf-8", "cache", "no-cache"); }
+    if path == "/manifest.webmanifest" { return map("file", "manifest.webmanifest", "type", "application/manifest+json; charset=utf-8", "cache", "no-cache"); }
+    if path == "/sw.js" { return map("file", "sw.js", "type", "text/javascript; charset=utf-8", "cache", "no-cache"); }
+    if path == "/vendor/nacl-fast.min.js" { return map("file", "vendor/nacl-fast.min.js", "type", "text/javascript; charset=utf-8", "cache", "public, max-age=86400"); }
+    if path == "/vendor/sha256.min.js" { return map("file", "vendor/sha256.min.js", "type", "text/javascript; charset=utf-8", "cache", "public, max-age=86400"); }
+    if path == "/icons/icon-192.png" { return map("file", "icons/icon-192.png", "type", "image/png", "cache", "public, max-age=86400"); }
+    if path == "/icons/icon-512.png" { return map("file", "icons/icon-512.png", "type", "image/png", "cache", "public, max-age=86400"); }
+    if path == "/favicon.ico" { return map("file", "icons/icon-192.png", "type", "image/png", "cache", "public, max-age=86400"); }
+    return null;
+}
+
+// ---- auth ------------------------------------------------------------------
+
+fn bearer_from(req: map) -> string {
+    let h = req["headers"];
+    if h == null or type_of(h) != "map" { return ""; }
+    if not h.has("authorization") { return ""; }
+    let v = string(h["authorization"]).trim();
+    if len(v) < 7 { return ""; }
+    if v.slice(0, 7).lower() != "bearer " { return ""; }
+    return v.slice(7, len(v)).trim();
+}
+
+// Validates a bearer token (or ?token= when allow_query is true) against the
+// live device row: unknown/expired token -> 401, revoked -> 401, missing
+// files scope -> 403.
+fn auth_http(ctx: map, req: map, query: map, allow_query: bool) -> map {
+    let token = bearer_from(req);
+    if token == "" and allow_query and query != null and query.has("token") {
+        token = string(query["token"]);
+    }
+    if token == "" { return map("ok", false, "status", 401, "error", "unauthorized", "hint", "Missing bearer token"); }
+    let device_id = token_device(ctx, token);
+    if device_id == "" { return map("ok", false, "status", 401, "error", "unauthorized", "hint", "Unknown or expired token — reconnect the phone"); }
+    if ctx["db"] == null { return map("ok", false, "status", 503, "error", "internal", "hint", "Store is unavailable"); }
+    let d = store.get_device(ctx["db"], device_id);
+    if d == null or d["revoked"] == 1 { return map("ok", false, "status", 401, "error", "auth_failed", "hint", "Device revoked"); }
+    if not store.has_scope(d["scopes"], "files") { return map("ok", false, "status", 403, "error", "scope_denied", "hint", "Grant files on the PC"); }
+    return map("ok", true, "device_id", device_id, "device", d);
+}
+
+// ---- upload ----------------------------------------------------------------
+
+fn upload_status(err: string) -> int {
+    if err == "offset_mismatch" { return 409; }
+    if err == "chunk_hash_mismatch" { return 400; }
+    if err == "too_large" { return 413; }
+    if err == "disk_full" { return 507; }
+    if err == "root_hash_mismatch" { return 400; }
+    if err == "not_found" { return 404; }
+    return 500;
+}
+
+fn parse_idx(s: string) -> int {
+    if s == "" or len(s) > 6 { return -1; }
+    for ch in s.chars() {
+        if not "0123456789".contains(ch) { return -1; }
+    }
+    try { return int(s); } catch (_e) { return -1; }
+}
+
+fn upload_complete(ctx: map, conn, req: map, tid: string, plan: map) {
+    let parsed = null;
+    try { parsed = json_parse(string(req["body"])); } catch (_e) { parsed = null; }
+    if parsed == null or type_of(parsed) != "map" {
+        send_api_error(conn, 400, "bad_request", "Body must be JSON: {idx, root}");
+        return null;
+    }
+    let idx = -1;
+    if parsed.has("idx") { idx = int(parsed["idx"]); }
+    let root = "";
+    if parsed.has("root") { root = string(parsed["root"]).trim().lower(); }
+    if idx < 0 or len(root) != 64 {
+        send_api_error(conn, 400, "bad_request", "idx and a 64-hex root are required");
+        return null;
+    }
+    let r = bulk.finish_file(ctx, plan, idx, root);
+    if not r["ok"] {
+        send_api_error(conn, upload_status(string(r["error"])), string(r["error"]), "File could not be committed");
+        return null;
+    }
+    if r["all_done"] {
+        bulk.finalize_transfer(ctx, plan);
+    } else {
+        transfer.emit_progress(ctx, plan, "transferring", idx, true);
+    }
+    send_json(conn, 200, map(
+        "ok", true, "id", tid, "idx", idx, "size", r["size"], "path", r["path"],
+        "root", r["root"], "all_done", r["all_done"], "done_bytes", r["done_bytes"]
+    ));
+    return null;
+}
+
+fn upload_chunk(ctx: map, conn, req: map, tid: string, plan: map, idx: int) {
+    let files = plan["files"];
+    if idx < 0 or idx >= len(files) {
+        send_api_error(conn, 404, "not_found", "No such file index");
+        return null;
+    }
+    let body = req["body_bytes"];
+    if body == null or len(body) == 0 {
+        send_api_error(conn, 400, "bad_request", "Chunk body is empty");
+        return null;
+    }
+    if len(body) > framing.CHUNK {
+        send_api_error(conn, 413, "too_large", "Chunk is larger than 4 MiB");
+        return null;
+    }
+    // The server hashes the bytes itself; X-Chunk-Sha256 is a fast-fail check.
+    let digest_hex = sha256(body);
+    let h = req["headers"];
+    if h != null and type_of(h) == "map" and h.has("x-chunk-sha256") {
+        let claimed = string(h["x-chunk-sha256"]).trim().lower();
+        if claimed != "" and claimed != digest_hex {
+            send_api_error(conn, 400, "chunk_hash_mismatch", "X-Chunk-Sha256 does not match the body");
+            return null;
+        }
+    }
+    let f = files[idx];
+    let offset = int(f["received"]);
+    let r = bulk.receive_chunk(ctx, plan, idx, offset, hex_decode(digest_hex), body);
+    if not r["ok"] {
+        let detail = "";
+        if r.has("detail") { detail = string(r["detail"]); }
+        send_api_error(conn, upload_status(string(r["error"])), string(r["error"]), detail);
+        return null;
+    }
+    transfer.emit_progress(ctx, plan, "transferring", idx, false);
+    send_json(conn, 200, map("ok", true, "id", tid, "idx", idx, "received", r["offset"], "size", r["size"]));
+    return null;
+}
+
+fn handle_upload(ctx: map, conn, req: map, parts: list, query: map) {
+    if len(parts) < 5 { send_api_error(conn, 404, "not_found", "Use /api/upload/<tid>/<idx|complete>"); return null; }
+    let tid = parts[3];
+    let tail = parts[4];
+    let auth = auth_http(ctx, req, query, false);
+    if not auth["ok"] { send_api_error(conn, int(auth["status"]), string(auth["error"]), string(auth["hint"])); return null; }
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let plan = null;
+    if ctx["plans"].has(tid) { plan = ctx["plans"][tid]; }
+    lock.unlock();
+    if plan == null { send_api_error(conn, 404, "not_found", "No such transfer — offer it over WS first"); return null; }
+    if string(plan["device_id"]) != string(auth["device_id"]) {
+        send_api_error(conn, 403, "conflict", "That transfer belongs to another device");
+        return null;
+    }
+    if plan["cancelled"] { send_api_error(conn, 409, "cancelled", "Transfer was cancelled"); return null; }
+    if plan["paused"] { send_api_error(conn, 409, "paused", "Transfer is paused"); return null; }
+    if string(plan["state"]) == "done" { send_api_error(conn, 409, "conflict", "Transfer already finished"); return null; }
+    if tail == "complete" { return upload_complete(ctx, conn, req, tid, plan); }
+    let idx = parse_idx(tail);
+    return upload_chunk(ctx, conn, req, tid, plan, idx);
+}
+
+// ---- download --------------------------------------------------------------
+
+fn safe_filename(rel: string) -> string {
+    let name = basename(rel);
+    if name == "" { name = "download.bin"; }
+    let out = "";
+    for ch in name.chars() {
+        if "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._- ".contains(ch) { out = out + ch; }
+        else { out = out + "_"; }
+    }
+    if out == "" { out = "download.bin"; }
+    return out;
+}
+
+fn parse_range(header: string, size: int) -> map {
+    // Returns {ok, start, end}; ok=false means unsatisfiable (416).
+    let v = header.trim().lower();
+    if not v.starts_with("bytes=") { return map("ok", false); }
+    let spec = v.slice(6, len(v)).trim();
+    // Spidr strings have no find(); split on the single dash instead.
+    let parts = spec.split("-");
+    if len(parts) != 2 { return map("ok", false); }
+    let a = parts[0].trim();
+    let b = parts[1].trim();
+    let start = 0;
+    let end = size - 1;
+    if a == "" {
+        // Suffix range: last N bytes.
+        let n = 0;
+        try { n = int(b); } catch (_e) { return map("ok", false); }
+        if n <= 0 { return map("ok", false); }
+        if n > size { n = size; }
+        start = size - n;
+        if start < 0 { start = 0; }
+    } else {
+        try { start = int(a); } catch (_e) { return map("ok", false); }
+        if b != "" {
+            try { end = int(b); } catch (_e) { return map("ok", false); }
+        }
+    }
+    if start < 0 or start >= size or end < start { return map("ok", false); }
+    if end >= size { end = size - 1; }
+    return map("ok", true, "start", start, "end", end);
+}
+
+fn stream_slice(conn, abs: string, start: int, count: int) {
+    if count <= 0 { return null; }
+    let fr = file_open(abs, "rb");
+    if fr.is_err() { return null; }
+    let fh = fr.unwrap();
+    if start > 0 {
+        let sk = file_seek(fh, start);
+        if sk.is_err() { file_close(fh); return null; }
+    }
+    let left = count;
+    while left > 0 {
+        let want = 1048576;
+        if left < want { want = left; }
+        let rd = file_read(fh, want);
+        if rd.is_err() { break; }
+        let chunk = rd.unwrap();
+        if len(chunk) == 0 { break; }
+        let wr = tcp_write_bytes(conn, chunk);
+        if wr.is_err() { break; }
+        left = left - len(chunk);
+    }
+    file_close(fh);
+    return null;
+}
+
+fn handle_download(ctx: map, conn, req: map, parts: list, query: map) {
+    if len(parts) < 5 { send_api_error(conn, 404, "not_found", "Use /api/download/<tid>/<idx>?token=..."); return null; }
+    let tid = parts[3];
+    let idx = parse_idx(parts[4]);
+    let auth = auth_http(ctx, req, query, true);
+    if not auth["ok"] { send_api_error(conn, int(auth["status"]), string(auth["error"]), string(auth["hint"])); return null; }
+    if ctx["db"] == null { send_api_error(conn, 503, "internal", "Store is unavailable"); return null; }
+    let row = store.get_transfer(ctx["db"], tid);
+    if row == null { send_api_error(conn, 404, "not_found", "No such transfer"); return null; }
+    if string(row["peer_id"]) != string(auth["device_id"]) {
+        send_api_error(conn, 403, "conflict", "That transfer belongs to another device");
+        return null;
+    }
+    let f = store.get_file(ctx["db"], tid, idx);
+    if f == null or string(f["state"]) != "done" {
+        send_api_error(conn, 404, "not_found", "File is not committed yet");
+        return null;
+    }
+    let rr = paths.resolve_under(string(row["dest_root"]), string(f["rel_path"]));
+    if not rr["ok"] { send_api_error(conn, 400, "invalid_path", "Rejected path"); return null; }
+    let abs = string(rr["path"]);
+    let st = fs_stat(abs);
+    if st.is_err() { send_api_error(conn, 404, "not_found", "File is missing on disk"); return null; }
+    let info = st.unwrap();
+    if info["is_symlink"] == true or info["is_dir"] == true { send_api_error(conn, 404, "not_found", "Not a regular file"); return null; }
+    let size = int(info["size"]);
+    let start = 0;
+    let end = size - 1;
+    let partial = false;
+    let h = req["headers"];
+    if h != null and type_of(h) == "map" and h.has("range") {
+        let rng = parse_range(string(h["range"]), size);
+        if not rng["ok"] {
+            let hdr = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + string(size) + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            try { tcp_write(conn, hdr); } catch (_e) { }
+            return null;
+        }
+        start = int(rng["start"]);
+        end = int(rng["end"]);
+        partial = true;
+    }
+    let count = 0;
+    if size > 0 { count = end - start + 1; }
+    let code = 200;
+    if partial { code = 206; }
+    let hdr = "HTTP/1.1 " + string(code) + " " + status_text(code) + "\r\n";
+    hdr = hdr + "Content-Type: application/octet-stream\r\n";
+    hdr = hdr + "Content-Length: " + string(count) + "\r\n";
+    hdr = hdr + "Content-Disposition: attachment; filename=\"" + safe_filename(string(f["rel_path"])) + "\"\r\n";
+    hdr = hdr + "Accept-Ranges: bytes\r\n";
+    hdr = hdr + "X-Content-Type-Options: nosniff\r\n";
+    hdr = hdr + "Cache-Control: no-store\r\n";
+    if partial { hdr = hdr + "Content-Range: bytes " + string(start) + "-" + string(end) + "/" + string(size) + "\r\n"; }
+    hdr = hdr + "Connection: close\r\n\r\n";
+    let w = tcp_write(conn, hdr);
+    if w.is_err() { return null; }
+    stream_slice(conn, abs, start, count);
+    return null;
+}
+
+// ---- router ----------------------------------------------------------------
+
+fn route_api(ctx: map, conn, method: string, path: string, query: map, req: map) {
+    if path == "/api/ping" {
+        if method != "GET" { send_api_error(conn, 405, "method_not_allowed", "GET only"); return null; }
+        let name = os_hostname();
+        let trusted = false;
+        if ctx["db"] != null {
+            name = settings.get_device_name(ctx);
+            trusted = settings.get_trusted_lan(ctx) == "on";
+        }
+        send_json(conn, 200, map(
+            "ok", true, "name", name, "trusted_lan", trusted,
+            "ws_port", ctx["ws_port"], "ui_port", ctx["ui_port"], "version", "0.1.0", "proto", 1
+        ));
+        return null;
+    }
+    let parts = path.split("/");
+    if len(parts) >= 3 and parts[2] == "upload" {
+        if method != "POST" { send_api_error(conn, 405, "method_not_allowed", "POST only"); return null; }
+        return handle_upload(ctx, conn, req, parts, query);
+    }
+    if len(parts) >= 3 and parts[2] == "download" {
+        if method != "GET" { send_api_error(conn, 405, "method_not_allowed", "GET only"); return null; }
+        return handle_download(ctx, conn, req, parts, query);
+    }
+    if path == "/api/events" {
+        send_api_error(conn, 501, "not_implemented", "Use the control socket on :47802 for live events");
+        return null;
+    }
+    send_api_error(conn, 404, "not_found", "Unknown API endpoint");
+    return null;
+}
+
+fn route(ctx: map, conn, req: map) {
+    let method = string(req["method"]).upper();
+    let path = string(req["path"]);
+    let query = map();
+    if req["query"] != null and type_of(req["query"]) == "map" { query = req["query"]; }
+    if path.starts_with("/api/") { return route_api(ctx, conn, method, path, query, req); }
+    if method != "GET" and method != "HEAD" {
+        send_text(conn, 405, "Method not allowed");
+        return null;
+    }
+    let asset = static_asset(path);
+    if asset == null {
+        send_text(conn, 404, "Not found");
+        return null;
+    }
+    let dir = "ui/mobile";
+    if ctx.has("mobile_dir") and ctx["mobile_dir"] != null and string(ctx["mobile_dir"]) != "" { dir = string(ctx["mobile_dir"]); }
+    let abs = path_join(dir, string(asset["file"]));
+    let br = read_file_bytes(abs, 16 * 1024 * 1024);
+    if br.is_err() {
+        send_text(conn, 404, "Not found");
+        return null;
+    }
+    try {
+        http_write_response(conn, 200, map(
+            "Content-Type", string(asset["type"]),
+            "Cache-Control", string(asset["cache"]),
+            "X-Content-Type-Options", "nosniff"
+        ), br.unwrap());
+    } catch (_e) { }
+    return null;
+}
+
+public fn handle_http(ctx: map, conn) {
+    try { tcp_set_timeout(conn, 30000); } catch (_e) { }
+    let r = http_read_request(conn);
+    if r.is_err() {
+        try { tcp_close(conn); } catch (_e) { }
+        return null;
+    }
+    let req = r.unwrap();
+    try { route(ctx, conn, req); } catch (_e) { }
+    try { tcp_close(conn); } catch (_e) { }
+    return null;
+}
+
+fn accept_loop(ctx: map, listener) {
+    while not ctx["stop"] and not ctx["pwa_stop"] {
+        let r = tcp_accept_timeout(listener, 400);
+        if r == null { continue; }
+        if r.is_ok() {
+            let conn = r.unwrap();
+            spawn fn() {
+                handle_http(ctx, conn);
+                return null;
+            };
+        } else {
+            sleep_ms(50);
+        }
+    }
+    ctx["pwa_listener"] = null;
+    try { tcp_close(listener); } catch (_e) { }
+    return null;
+}
+
+public fn start_pwa_server(ctx: map) -> bool {
+    if ctx.has("pwa_listener") and ctx["pwa_listener"] != null { return true; }
+    let port = PWA_PORT;
+    if ctx.has("ui_port") and ctx["ui_port"] != null { port = int(ctx["ui_port"]); }
+    let l = tcp_listen("0.0.0.0:" + string(port));
+    if l.is_err() { return false; }
+    let listener = l.unwrap();
+    ctx["pwa_listener"] = listener;
+    ctx["pwa_stop"] = false;
+    spawn fn() {
+        accept_loop(ctx, listener);
+        return null;
+    };
+    return true;
+}
+
+public fn stop_pwa_server(ctx: map) -> bool {
+    ctx["pwa_stop"] = true;
+    let waited = 0;
+    while waited < 2000 {
+        if not ctx.has("pwa_listener") or ctx["pwa_listener"] == null { break; }
+        sleep_ms(50);
+        waited = waited + 50;
+    }
+    return not ctx.has("pwa_listener") or ctx["pwa_listener"] == null;
+}

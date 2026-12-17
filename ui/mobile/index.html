@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10120D">
+<meta name="color-scheme" content="light">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="YConnect">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="YConnect phone PWA: pair with your PC on the local network, send and fetch files, and guard power actions.">
+<title>YConnect</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+  <defs>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 11L12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10.5 13.5M21 3l-6.5 18-4-8-8-4z"/></symbol>
+    <symbol id="i-mouse" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 7v4"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.8a8 8 0 1011.4 0"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 015.5 5H9l2 2.5h7.5A2.5 2.5 0 0121 10v7.5a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 017 0v3"/></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 016.6-1.6"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 019.5 4 8.5 8.5 0 1020 14.5z"/></symbol>
+    <symbol id="i-restart" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 6.3M20 4v7h-7"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5l9 15.5H3z"/><path d="M12 9v5M12 16.8h.01"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.4-3 7.4-7 9-4-1.6-7-4.6-7-9V6z"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l2.5 2.5M13.5 9.5L16 12"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3M14 20h6M20 20h.01"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7 14h10"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5V3h6v1.5M9 10h6M9 14h6"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6l-5 4zM16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-wake" viewBox="0 0 24 24"><path d="M3 18h18M12 4v4M5.6 7.6l2.2 2.2M18.4 7.6l-2.2 2.2M2.5 14.5a9.5 9.5 0 0119 0"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0113.7-5.3L20 8M20 4v4.5h-4.5M20 13a8 8 0 01-13.7 5.3L4 16M4 20v-4.5h4.5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12z"/></symbol>
+  </defs>
+</svg>
+
+<div id="app" data-conn="booting">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">Y</span>
+      <div class="brand-text"><b>YConnect</b><small id="topPc">Not paired</small></div>
+    </div>
+    <div class="top-right">
+      <span class="badge badge-lan" id="lanBadge" hidden><svg class="ic"><use href="#i-unlock"/></svg>Trusted LAN · unencrypted</span>
+      <span class="badge badge-conn" id="connBadge">Starting…</span>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" hidden role="status"></div>
+
+  <main id="body">
+
+    <!-- ============================ HOME ============================ -->
+    <section class="screen" id="scr-home" data-screen="home" hidden>
+      <div class="hello">
+        <div><small id="homeGreet">Hello</small><h1 id="homePc">—</h1></div>
+        <button class="iconbtn" type="button" data-goto="pair" aria-label="Pair a new PC"><svg class="ic"><use href="#i-plus"/></svg></button>
+      </div>
+
+      <div class="hero">
+        <div class="hero-top">
+          <span class="live" id="homeLive"><i></i> OFFLINE</span>
+          <button class="powerbtn" type="button" data-goto="power" aria-label="Open power options"><svg class="ic"><use href="#i-power"/></svg></button>
+        </div>
+        <div class="hero-stats">
+          <div><b id="stVer">—</b><span>YConnect</span></div>
+          <div><b id="stOs">—</b><span>System</span></div>
+          <div><b id="stPing">—</b><span>LAN ping</span></div>
+        </div>
+      </div>
+
+      <div class="quick">
+        <button class="quick-item" type="button" data-goto="files"><span class="qico lime"><svg class="ic"><use href="#i-send"/></svg></span><span>Send</span></button>
+        <button class="quick-item" type="button" data-goto="remote"><span class="qico blue"><svg class="ic"><use href="#i-mouse"/></svg></span><span>Remote</span></button>
+        <button class="quick-item" type="button" data-power="lock"><span class="qico"><svg class="ic"><use href="#i-lock"/></svg></span><span>Lock</span></button>
+        <button class="quick-item" type="button" data-power="sleep"><span class="qico"><svg class="ic"><use href="#i-moon"/></svg></span><span>Sleep</span></button>
+      </div>
+
+      <div id="homeActive"></div>
+
+      <div class="recent">
+        <div class="sec-head"><span>Recent on the PC</span><button type="button" data-goto="files" data-ftab="pc">View all</button></div>
+        <div id="homeRecent"></div>
+      </div>
+
+      <div class="relayrow" id="homeRelay">
+        <span class="relayico"><svg class="ic"><use href="#i-wake"/></svg></span>
+        <div><b>Wake relay</b><small>No relay online — wake from off arrives in Phase 7</small></div>
+        <span class="relay-tag off">OFFLINE</span>
+      </div>
+    </section>
+
+    <!-- ============================ FILES ============================ -->
+    <section class="screen" id="scr-files" data-screen="files" hidden>
+      <div class="title"><h2>Files</h2><span class="chip"><svg class="ic"><use href="#i-shield"/></svg> Ed25519 signed</span></div>
+      <div class="seg" role="tablist" aria-label="Files view">
+        <button type="button" class="on" role="tab" aria-selected="true" data-ftab="send">Send to PC</button>
+        <button type="button" role="tab" aria-selected="false" data-ftab="pc">On the PC</button>
+      </div>
+
+      <div id="paneSend">
+        <div class="dest"><span>SAVING TO</span><b>PC inbox folder (chosen by the PC)</b><svg class="ic"><use href="#i-folder"/></svg></div>
+        <div id="queue"></div>
+        <div id="queueEmpty" class="empty small">
+          <b>Nothing queued</b>
+          <span>Pick files below. They are cut into 4 MiB chunks, hashed with SHA-256 and verified on the PC before the file is committed.</span>
+        </div>
+        <input type="file" id="filePick" multiple hidden>
+        <button class="drop" type="button" id="pickBtn">
+          <span class="drop-ico"><svg class="ic"><use href="#i-upload"/></svg></span>
+          <span><b>Choose files or photos</b><small>Uploads over HTTP on port 47880 · pause and resume between chunks</small></span>
+        </button>
+        <p class="fineprint">Sharing into YConnect from other apps needs the native shell; in the browser pick files here.</p>
+      </div>
+
+      <div id="panePc" hidden>
+        <p class="fineprint left">Files this phone sent that are committed on the PC. Tapping Download uses your browser's normal download (Safari on iOS may open a viewer instead of saving).</p>
+        <div id="pcFiles"></div>
+      </div>
+    </section>
+
+    <!-- ============================ REMOTE ============================ -->
+    <section class="screen" id="scr-remote" data-screen="remote" hidden>
+      <div class="title"><h2>Remote</h2><span class="chip muted">Not built yet</span></div>
+      <div class="view" aria-hidden="true">
+        <div class="view-win"><span class="vw-dot"></span><div class="vw-lines"><i></i><i></i><i></i></div></div>
+        <span class="view-tag" id="remoteTag">Screen view · Phase 9</span>
+      </div>
+      <div class="notice">
+        <b><svg class="ic"><use href="#i-clock"/></svg> Remote control arrives in Phase 8, screen view in Phase 9</b>
+        <p>Nothing on this screen is wired to the PC yet, so every control below is disabled on purpose — no fake buttons.</p>
+      </div>
+      <div class="trackpad disabled" aria-hidden="true"><span class="cursor"></span><span class="tp-label">Trackpad · Phase 8</span></div>
+      <div class="remote-tools" aria-hidden="true">
+        <button type="button" disabled><svg class="ic"><use href="#i-keyboard"/></svg><span>Keyboard</span></button>
+        <button type="button" disabled><svg class="ic"><use href="#i-clipboard"/></svg><span>Paste</span></button>
+        <button type="button" disabled><svg class="ic"><use href="#i-volume"/></svg><span>Volume</span></button>
+        <button type="button" disabled><svg class="ic"><use href="#i-eye"/></svg><span>Quality</span></button>
+      </div>
+      <p class="fineprint">The PC will need the remote scope granted before this screen can wake up.</p>
+    </section>
+
+    <!-- ============================ POWER ============================ -->
+    <section class="screen" id="scr-power" data-screen="power" hidden>
+      <div class="title"><h2>Power</h2><span class="chip"><svg class="ic"><use href="#i-shield"/></svg> Guarded</span></div>
+      <div class="powercard">
+        <div><small id="pwName">PC</small><b id="pwState">Offline</b><span id="pwMeta">Not connected</span></div>
+        <span class="powerglyph"><svg class="ic"><use href="#i-power"/></svg></span>
+      </div>
+      <div class="powerlist" id="powerList">
+        <button class="pact" type="button" data-power="lock"><span class="pico"><svg class="ic"><use href="#i-lock"/></svg></span><span><b>Lock</b><small>Locks the screen after the 10s window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
+        <button class="pact" type="button" data-power="sleep"><span class="pico"><svg class="ic"><use href="#i-moon"/></svg></span><span><b>Sleep</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
+        <button class="pact" type="button" data-power="restart"><span class="pico"><svg class="ic"><use href="#i-restart"/></svg></span><span><b>Restart</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
+        <button class="pact danger" type="button" data-power="shutdown"><span class="pico"><svg class="ic"><use href="#i-power"/></svg></span><span><b>Shut down</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
+      </div>
+      <div class="wake">
+        <div class="wake-head">
+          <span class="wico"><svg class="ic"><use href="#i-wake"/></svg></span>
+          <div><b>Wake from off</b><small id="wakeWhy">No wake relay online — relays arrive in Phase 7</small></div>
+          <span class="relay-tag off">NO RELAY</span>
+        </div>
+        <button class="wakebtn" type="button" disabled>Wake unavailable</button>
+      </div>
+      <div class="actnote"><svg class="ic"><use href="#i-clock"/></svg><span id="powerNote">Power actions run on the PC after a 10-second cancelable window.</span></div>
+    </section>
+
+    <!-- ============================ PAIR ============================ -->
+    <section class="screen" id="scr-pair" data-screen="pair" hidden>
+      <div class="title">
+        <button class="iconbtn sm back" type="button" data-goto="home" id="pairBack" aria-label="Back to home"><svg class="ic"><use href="#i-chev"/></svg></button>
+        <h2>Add a PC</h2>
+        <span class="chip" id="pairChip">PAIR</span>
+      </div>
+
+      <div id="pairCurrent" hidden>
+        <div class="pccard">
+          <span class="pcico"><svg class="ic"><use href="#i-monitor"/></svg></span>
+          <div class="pcmeta"><b id="pcName">—</b><small id="pcAddr">—</small><small id="pcFp">—</small></div>
+          <span class="pctag" id="pcStateTag">PAIRED</span>
+        </div>
+        <div class="scopes" id="pcScopes"></div>
+        <div class="row2">
+          <button class="btn ghost" type="button" id="btnReconnect"><svg class="ic"><use href="#i-refresh"/></svg> Reconnect</button>
+          <button class="btn ghost danger-text" type="button" id="btnForget"><svg class="ic"><use href="#i-trash"/></svg> Forget PC</button>
+        </div>
+      </div>
+
+      <div id="pairOnboard">
+        <div class="scan-card">
+          <span class="scan-ico"><svg class="ic"><use href="#i-qr"/></svg></span>
+          <div><b>Scan the QR on your PC with your phone camera</b><small>The QR opens this page with a one-time pairing link. Browsers cannot open the camera on a plain-HTTP LAN page, so use the system camera app — no in-app scanner.</small></div>
+        </div>
+        <div class="or"><i></i><span>or pair with the 6-digit code</span><i></i></div>
+        <form id="manualForm" class="pform" autocomplete="off" novalidate>
+          <div class="frow">
+            <label class="field grow"><span>PC address</span><input id="inHost" name="host" inputmode="decimal" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" required></label>
+            <label class="field port"><span>WS port</span><input id="inPort" name="port" inputmode="numeric" value="47802" required></label>
+          </div>
+          <label class="field"><span>6-digit code from the PC</span><input id="inCode" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" class="code-input" required></label>
+          <button class="btn primary" type="submit" id="btnPair"><svg class="ic"><use href="#i-key"/></svg> Pair with code</button>
+        </form>
+        <p class="fineprint">The code only works while the pairing window is open on the PC (60 seconds) and still needs you to tap Allow on the PC. No account, no cloud — keys stay on your devices.</p>
+      </div>
+
+      <div class="pairstatus" id="pairStatus" hidden role="status"></div>
+      <div id="pairAnotherWrap" hidden>
+        <div class="or"><i></i><span>pair another PC (replaces this one)</span><i></i></div>
+        <form id="manualForm2" class="pform" autocomplete="off" novalidate>
+          <div class="frow">
+            <label class="field grow"><span>PC address</span><input id="inHost2" inputmode="decimal" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" required></label>
+            <label class="field port"><span>WS port</span><input id="inPort2" inputmode="numeric" value="47802" required></label>
+          </div>
+          <label class="field"><span>6-digit code from the PC</span><input id="inCode2" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" class="code-input" required></label>
+          <button class="btn primary" type="submit"><svg class="ic"><use href="#i-key"/></svg> Pair with code</button>
+        </form>
+      </div>
+    </section>
+
+  </main>
+
+  <nav class="tabbar" id="tabbar" aria-label="Phone app navigation" hidden>
+    <button type="button" class="on" data-goto="home"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
+    <button type="button" data-goto="files"><svg class="ic"><use href="#i-folder"/></svg><span>Files</span></button>
+    <button type="button" data-goto="remote"><svg class="ic"><use href="#i-monitor"/></svg><span>Remote</span></button>
+    <button type="button" data-goto="power"><svg class="ic"><use href="#i-power"/></svg><span>Power</span></button>
+  </nav>
+
+  <div class="sheet-back" id="sheetBack" hidden></div>
+  <div class="sheet" id="powerSheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" aria-hidden="true">
+    <div class="sheet-grab"></div>
+    <div class="sheet-ring" id="sheetRing"><span id="sheetSecs">10</span></div>
+    <b id="sheetTitle">Shut down?</b>
+    <small id="sheetNote">Cancel any time before zero. The timer runs on the PC, not on this phone.</small>
+    <div class="sheet-actions">
+      <button type="button" id="sheetCancel">Cancel</button>
+      <button type="button" class="danger" id="sheetConfirm">Do it now</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+</div>
+
+<script src="/vendor/nacl-fast.min.js"></script>
+<script src="/vendor/sha256.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

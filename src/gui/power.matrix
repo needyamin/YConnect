@@ -8,6 +8,7 @@
 // preview can never touch the machine; ctx["power_executor"] can inject a
 // closure for tests.
 
+import "src/node/sessions.matrix" as sessions;
 import "src/node/store.matrix" as store;
 
 public const ACTIONS = ["lock", "sleep", "restart", "shutdown"];
@@ -59,19 +60,46 @@ public fn view(ctx: map) -> map {
     return pend;
 }
 
-fn emit_tick(ctx: map, payload: map) {
-    if ctx.has("on_power_tick") and ctx["on_power_tick"] != null {
-        let cb = ctx["on_power_tick"];
-        try { cb(payload); } catch (_e) { }
+// Pushes an event to every open control session of the requesting device so
+// the phone's power sheet can drive its countdown ring from server ticks.
+fn push_to_device(ctx: map, device_id: string, method: string, params: map) {
+    if device_id == "" { return null; }
+    for s in sessions.sessions_for_device(ctx, device_id) {
+        try { ws_send(s["conn"], json_write(map("method", method, "params", params))); } catch (_e) { }
     }
     return null;
 }
 
-fn emit_done(ctx: map, payload: map) {
+fn emit_tick(ctx: map, pend: map, payload: map) {
+    if ctx.has("on_power_tick") and ctx["on_power_tick"] != null {
+        let cb = ctx["on_power_tick"];
+        try { cb(payload); } catch (_e) { }
+    }
+    let dev = "";
+    if pend.has("device_id") and pend["device_id"] != null { dev = string(pend["device_id"]); }
+    push_to_device(ctx, dev, "power.tick", map(
+        "ticket", pend["id"], "id", pend["id"], "action", pend["action"],
+        "remaining_ms", payload["remaining_ms"], "remaining_s", payload["remaining_s"],
+        "seconds_left", payload["remaining_s"], "deadline_ms", payload["deadline_ms"]
+    ));
+    return null;
+}
+
+fn emit_done(ctx: map, pend: map, payload: map) {
     if ctx.has("on_power_done") and ctx["on_power_done"] != null {
         let cb = ctx["on_power_done"];
         try { cb(payload); } catch (_e) { }
     }
+    let dev = "";
+    if pend.has("device_id") and pend["device_id"] != null { dev = string(pend["device_id"]); }
+    let params = map(
+        "ticket", pend["id"], "id", pend["id"], "action", pend["action"],
+        "cancelled", payload["cancelled"], "confirmed", payload["confirmed"],
+        "executed", payload["executed"], "simulated", payload["simulated"],
+        "detail", payload["detail"]
+    );
+    push_to_device(ctx, dev, "power.done", params);
+    if payload["cancelled"] == true { push_to_device(ctx, dev, "power.cancelled", params); }
     return null;
 }
 
@@ -138,7 +166,7 @@ fn finish(ctx: map, pend: map, cancelled: bool, confirmed: bool) {
         if confirmed { d = "confirmed; " + d; }
         audit(ctx, pend["action"], d);
     }
-    emit_done(ctx, map(
+    emit_done(ctx, pend, map(
         "id", pend["id"], "action", pend["action"],
         "cancelled", cancelled, "confirmed", confirmed,
         "executed", r["executed"], "simulated", r["simulated"], "detail", r["detail"]
@@ -155,7 +183,7 @@ fn countdown_loop(ctx: map, pend: map) {
         let left = int(pend["deadline_ms"]) - unix_ms();
         if pend["cancelled"] or pend["done"] { return null; }
         if left <= 0 { break; }
-        emit_tick(ctx, map(
+        emit_tick(ctx, pend, map(
             "id", pend["id"], "action", pend["action"],
             "remaining_ms", left, "remaining_s", int((left + 999) / 1000),
             "deadline_ms", pend["deadline_ms"]
@@ -209,8 +237,10 @@ public fn request(ctx: map, args, now_ms: int) -> map {
     }
     let ttl = ttl_ms(ctx);
     let id = "pw_" + hex_encode(random_bytes(6).unwrap());
+    let dev_id = "";
+    if args.has("_device_id") and args["_device_id"] != null { dev_id = string(args["_device_id"]); }
     let pend = map(
-        "id", id, "action", action,
+        "id", id, "action", action, "device_id", dev_id,
         "started_at", now_ms, "deadline_ms", now_ms + ttl, "ttl_ms", ttl,
         "cancelled", false, "done", false,
         "confirm_active", confirm_active, "active_transfers", active
@@ -218,7 +248,7 @@ public fn request(ctx: map, args, now_ms: int) -> map {
     ctx["power"] = pend;
     lock.unlock();
     if old != null {
-        emit_done(ctx, map("id", old["id"], "action", old["action"], "cancelled", true, "confirmed", false, "executed", false, "simulated", false, "detail", "replaced"));
+        emit_done(ctx, old, map("id", old["id"], "action", old["action"], "cancelled", true, "confirmed", false, "executed", false, "simulated", false, "detail", "replaced"));
     }
     audit(ctx, action, "requested");
     spawn fn() {
@@ -257,7 +287,7 @@ public fn cancel(ctx: map, _args) -> map {
     if pend == null { return map("ok", true, "cancelled", false); }
     if stopped {
         audit(ctx, pend["action"], "cancelled");
-        emit_done(ctx, map("id", pend["id"], "action", pend["action"], "cancelled", true, "confirmed", false, "executed", false, "simulated", false, "detail", "cancelled"));
+        emit_done(ctx, pend, map("id", pend["id"], "action", pend["action"], "cancelled", true, "confirmed", false, "executed", false, "simulated", false, "detail", "cancelled"));
     }
     return map("ok", true, "cancelled", stopped, "id", pend["id"], "action", pend["action"]);
 }
@@ -283,7 +313,7 @@ public fn confirm(ctx: map, _args) -> map {
     let r = execute(ctx, pend["action"]);
     let d = string(r["detail"]);
     audit(ctx, pend["action"], "confirmed; " + d);
-    emit_done(ctx, map(
+    emit_done(ctx, pend, map(
         "id", pend["id"], "action", pend["action"],
         "cancelled", false, "confirmed", true,
         "executed", r["executed"], "simulated", r["simulated"], "detail", r["detail"]

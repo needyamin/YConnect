@@ -10,6 +10,7 @@ import "src/gui/bridge.matrix" as bridge;
 import "src/node/bulk.matrix" as bulk;
 import "src/node/discovery.matrix" as discovery;
 import "src/node/gateway.matrix" as gateway;
+import "src/node/pwa_api.matrix" as pwa;
 
 fn boot_ctx() -> map {
     try {
@@ -38,6 +39,13 @@ fn boot_ctx() -> map {
         // Plain-WS fallback is off unless trusted_lan == "on".
         if gateway.trusted_lan_on(ctx) {
             ctx["gateway"]["ws"] = gateway.start_plain_gateway(ctx);
+        }
+
+        // Phone PWA host (static files + HTTP chunk upload/download) on 47880.
+        // It is plain HTTP by design (see Phase 6): the page loads even when
+        // Trusted LAN is off and explains why control is unavailable.
+        if pwa.start_pwa_server(ctx) {
+            ctx["gateway"]["pwa"] = true;
         }
 
         // Wire callbacks before any background task can fire them.

@@ -602,7 +602,7 @@
       '<div class="kv"><span>LAN address</span><b>' + esc(st.ip) + '</b></div>' +
       '<div class="kv"><span>Control (TLS)</span><b>wss://:' + '47800' + ' · ' + ((st.gateway && st.gateway.wss) ? 'listening' : 'off') + '</b></div>' +
       '<div class="kv"><span>Bulk transfer (TLS)</span><b>:' + '47801' + ' · ' + ((st.gateway && st.gateway.bulk) ? 'listening' : 'off') + '</b></div>' +
-      '<div class="kv"><span>Phone UI (HTTP)</span><b>:' + esc(st.ui_port) + ' · Phase 6</b></div>' +
+      '<div class="kv"><span>Phone UI (HTTP)</span><b>' + ((st.gateway && st.gateway.pwa) ? ('http://' + esc(st.ip) + ':' + esc(st.ui_port) + '/ · listening') : (':' + esc(st.ui_port) + ' · off')) + '</b></div>' +
       '<div class="kv"><span>Inbox</span><b>' + esc(st.inbox || '—') + '</b></div>' +
       '<div class="kv"><span>PC fingerprint</span><b>' + esc(st.fp) + '</b></div>' +
       '</div></div>' +

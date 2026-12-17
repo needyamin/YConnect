@@ -188,6 +188,15 @@ public fn get_files(db, transfer_id) -> list {
     return db.query("SELECT transfer_id, idx, rel_path, size, received, root_hash, state FROM files WHERE transfer_id = ? ORDER BY idx ASC", [transfer_id]);
 }
 
+// Committed files received from one device, newest transfer first (phone
+// download list). Only rows that finished and have a root hash qualify.
+public fn list_done_files(db, device_id, limit) -> list {
+    let n = limit;
+    if n < 1 { n = 1; }
+    if n > 200 { n = 200; }
+    return db.query("SELECT f.transfer_id, f.idx, f.rel_path, f.size, f.root_hash, t.created_at, t.updated_at FROM files f JOIN transfers t ON t.id = f.transfer_id WHERE t.peer_id = ? AND t.direction = 'recv' AND f.state = 'done' ORDER BY t.updated_at DESC, f.idx ASC LIMIT ?", [device_id, n]);
+}
+
 // ---- audit -----------------------------------------------------------------
 
 public fn log_audit(db, actor, action, detail, now) -> map {
