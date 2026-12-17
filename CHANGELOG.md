@@ -26,7 +26,14 @@ power between a Windows PC and a phone on the same network.
   bundled, first-run certificate bootstrap, private-profile firewall rules
   (add/remove from Settings or `tools\firewall.ps1`), clean uninstall with
   verification and `-KeepData`.
-- **Docs**: README, SECURITY (review checklist), TROUBLESHOOTING.
+- **Docs**: README (with screenshots and a how-it-works tour), SECURITY
+  (review checklist), TROUBLESHOOTING.
+
+### Fixes
+
+- Desktop **Activity** log now shows human-readable action names
+  ("Transfer offered", "Device paired", …) instead of `[object Object]` on
+  every row — `actionLabel` returned its lookup table instead of indexing it.
 
 ### Security changes in this release
 
@@ -45,7 +52,7 @@ power between a Windows PC and a phone on the same network.
   `pwa_api_test`, `remote_guard_test`, `screen_guard_test`, and more.
 - Live clean-room run on Windows: install → first-run cert → serve PWA →
   uninstall while running → verified no leftovers.
-- Desktop dashboard verified in Chromium (178 checks) and the phone PWA e2e
+- Desktop dashboard verified in Chromium (181 checks) and the phone PWA e2e
   harness (170 checks).
 
 ### Known limitations

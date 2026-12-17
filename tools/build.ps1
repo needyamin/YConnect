@@ -105,6 +105,7 @@ if (Test-Path (Join-Path $root "README.md")) { Copy-Item (Join-Path $root "READM
 if (Test-Path (Join-Path $root "SECURITY.md")) { Copy-Item (Join-Path $root "SECURITY.md") (Join-Path $appDir "SECURITY.md") -Force }
 if (Test-Path (Join-Path $root "TROUBLESHOOTING.md")) { Copy-Item (Join-Path $root "TROUBLESHOOTING.md") (Join-Path $appDir "TROUBLESHOOTING.md") -Force }
 if (Test-Path (Join-Path $root "CHANGELOG.md")) { Copy-Item (Join-Path $root "CHANGELOG.md") (Join-Path $appDir "CHANGELOG.md") -Force }
+if (Test-Path (Join-Path $root "docs")) { Copy-Item -Recurse -Force (Join-Path $root "docs") (Join-Path $appDir "docs") }
 $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 Set-Content -Path (Join-Path $appDir "VERSION.txt") -Value ("YConnect " + $Version + "`nbuilt " + $builtAt + "`nportable: data stays in .\data next to YConnect.exe`ninstalled: run install.ps1 (data goes to %LOCALAPPDATA%\YConnect)") -Encoding ascii
 

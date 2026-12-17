@@ -4,9 +4,90 @@ Private LAN mesh for files, remote control, and power — a Windows desktop app
 and a phone web app that talk to each other directly on your local network.
 No cloud account, no relay server, no traffic leaving the LAN.
 
-- **PC side:** YConnect.exe (Spid3r 1.7.2 desktop app, runtime bundled)
+- **PC side:** `YConnect.exe` (Spid3r 1.7.2 desktop app, runtime bundled)
 - **Phone side:** the PWA served by the PC at `http://<pc-ip>:47880/`
   (add to home screen; Android Chrome / Edge recommended)
+
+![YConnect desktop dashboard — network overview](docs/screenshots/dashboard-overview.png)
+
+> Screenshots are the real UI captured with demo data (a PC named Studio-PC
+> paired with a Pixel 9).
+
+## How it works (60-second tour)
+
+```
+Phone browser  ──HTTP 47880──►  PC: PWA files, upload/download API
+      │
+      └────WebSocket 47802────►  PC: control channel (plain WS, only when
+                                 Trusted LAN is ON)
+PC dashboard (WebView2 window)
+      ├─ TLS 47800 / WSS  ──►  native shell / PC↔PC control
+      ├─ TLS 47801        ──►  bulk file chunks
+      └─ UDP 47810        ──►  signed discovery beacons
+```
+
+1. **Start the PC app** — `start.bat` (workspace root), or `YConnect.exe` from
+   the portable folder, or the Start Menu shortcut after `install.ps1`.
+   First run creates a TLS certificate and an Ed25519 identity in the data
+   folder; the dashboard window opens.
+2. **Pair a phone** — click **Pair a phone** on the PC. A 60-second window
+   shows a QR code and a 6-digit code. On the phone open
+   `http://<pc-ip>:47880/`, type the code (or scan the QR with the system
+   camera app), then tick the scopes on the PC and press **Allow this phone**.
+3. **Send files** — phone: **Files → Send to PC** picks files and uploads
+   them to the PC inbox with resume. Phone: **Files → On the PC** downloads
+   files the phone sent (or that are shared). On the PC: **Transfers → Send
+   files**, or drop files/folders on the dashboard window.
+4. **Remote control** — phone: **Remote → Start remote control** gives you a
+   trackpad, keys and clipboard paste; the PC shows a coral banner with Stop.
+5. **Screen view** — optional and off by default: the PC must grant the
+   `screen_view` scope per device and confirm every session.
+6. **Power** — phone: **Power** (or the home quick buttons) locks, sleeps,
+   restarts or shuts down the PC after a 10-second cancelable countdown.
+   Wake-on-LAN works through another online YConnect PC on the network.
+7. **Settings** — device name, shared folders, Trusted LAN, start minimized,
+   Start with Windows, close-button behaviour, firewall rules and **Quit
+   YConnect**.
+
+## Screenshots
+
+### Pairing a phone
+
+| PC — Pair a device | Phone — waiting for approval |
+|---|---|
+| ![Pair a device dialog with QR code and 6-digit code](docs/screenshots/dashboard-pairing.png) | ![Phone pair screen waiting for approval](docs/screenshots/phone-pairing.png) |
+
+The QR link and the 6-digit code are single-use and expire after 60 seconds.
+The phone shows up on the PC as a pending request; nothing is trusted until
+you press **Allow this phone**.
+
+### Phone web app
+
+| Home | Files — send to PC | Files — on the PC |
+|---|---|---|
+| ![Phone home](docs/screenshots/phone-home.png) | ![Phone files send](docs/screenshots/phone-files-send.png) | ![Phone files on the PC](docs/screenshots/phone-files-pc.png) |
+
+| Remote | Screen view (consent-gated) | Power |
+|---|---|---|
+| ![Phone remote](docs/screenshots/phone-remote.png) | ![Phone screen view live](docs/screenshots/phone-screen-view.png) | ![Phone power](docs/screenshots/phone-power.png) |
+
+| Add / manage a PC (pair by code) |
+|---|
+| ![Phone pair screen](docs/screenshots/phone-pair.png) |
+
+### Desktop dashboard
+
+| Devices | Transfers |
+|---|---|
+| ![Devices](docs/screenshots/dashboard-devices.png) | ![Transfers](docs/screenshots/dashboard-transfers.png) |
+
+| Remote & screen view | Power & wake | Activity |
+|---|---|---|
+| ![Remote](docs/screenshots/dashboard-remote.png) | ![Power](docs/screenshots/dashboard-power.png) | ![Activity](docs/screenshots/dashboard-activity.png) |
+
+| Settings — startup, firewall, quit |
+|---|
+| ![Settings](docs/screenshots/dashboard-settings.png) |
 
 ## Install
 
@@ -33,9 +114,11 @@ No cloud account, no relay server, no traffic leaving the LAN.
 
 ### Option B — portable
 
-Run `YConnect.exe` straight from the extracted folder. Data lives in
-`.\data` next to the exe (handy for a USB stick or a quick test). Nothing is
-registered except the firewall rules you add from Settings.
+Run `YConnect.exe` straight from the extracted folder (or double-click
+`start.bat` in the workspace root, which finds the built exe or the installed
+copy and starts it). Data lives in `.\data` next to the exe (handy for a USB
+stick or a quick test). Nothing is registered except the firewall rules you
+add from Settings.
 
 ### First launch
 
@@ -59,7 +142,7 @@ Add `-KeepData` to keep devices and transfers. Firewall rules need an
 elevated prompt to be deleted; the script verifies each item and exits
 non-zero if anything is left behind.
 
-## Pairing a phone
+## Pairing a phone (details)
 
 1. On the PC click **Pair a phone**. A 60-second window opens with a QR code
    and a 6-digit code.
@@ -141,8 +224,8 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 `tools\build.ps1` type-checks, runs the test suites, compiles bytecode, builds
 the single-file `YConnect.exe` (runtime bundled, UI payload embedded), stages
-the files the node reads from disk (`ui/`, `tools/`, `bin/`), zips the
-portable folder and writes `dist\SHA256SUMS.txt`.
+the files the node reads from disk (`ui/`, `tools/`, `bin/`), copies the docs
+and screenshots, zips the portable folder and writes `dist\SHA256SUMS.txt`.
 
 Dev run without building: `spid3r gui src/main.matrix --html ui/desktop/index.html`
 (or add `--dry-run` for the sandboxed preview context, which needs no disk,
