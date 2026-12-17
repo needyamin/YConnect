@@ -18,6 +18,12 @@ No cloud account, no relay server, no traffic leaving the LAN.
 PC, the phone web app, pairing, files, remote control, screen view, power and
 the installer fit together, built from the real screenshots in this folder.
 
+🖥 **One-page product tour (HTML):** [docs/documents.html](docs/documents.html)
+— features, an architecture diagram, the video with clickable chapters, a
+seven-page dashboard tour, install options, security model and test numbers in
+a single self-contained page. Open it in any browser straight from the repo;
+it loads the screenshots and video from `docs/`.
+
 ## How it works (60-second tour)
 
 ```
@@ -253,5 +259,6 @@ Dev run without building: `spid3r gui src/main.matrix --html ui/desktop/index.ht
 (or add `--dry-run` for the sandboxed preview context, which needs no disk,
 env or network).
 
-More: [SECURITY.md](SECURITY.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ·
+More: [docs/documents.html](docs/documents.html) (product page) ·
+[SECURITY.md](SECURITY.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ·
 [CHANGELOG.md](CHANGELOG.md)

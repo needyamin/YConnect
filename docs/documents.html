@@ -1,0 +1,1593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>YConnect — Private LAN mesh for files, remote control &amp; power</title>
+<meta name="description" content="YConnect v0.1.0 is a Windows desktop app and a phone web app that pair directly on your local network: send files with resume, control the desktop, view the screen with consent, and manage power. No cloud, no account, no telemetry.">
+<meta property="og:title" content="YConnect — Your PC and your phone. One private network. No cloud.">
+<meta property="og:description" content="Private LAN mesh for files, remote control, screen view and power between a Windows PC and a phone. No account, no relay, nothing leaves the LAN.">
+<meta property="og:image" content="screenshots/dashboard-overview.png">
+<meta name="theme-color" content="#0D0F0B">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2310120D'/%3E%3Ctext x='16' y='22.5' font-family='Arial,Helvetica,sans-serif' font-size='19' font-weight='800' text-anchor='middle' fill='%23C7F24D'%3EY%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* ============================================================
+   YCONNECT — DESIGN TOKENS
+   ============================================================ */
+:root{
+  --paper:#F2EFE6;
+  --paper-2:#E9E5D8;
+  --surface:#FBFAF5;
+  --ink:#10120D;
+  --ink-2:#191C15;
+  --muted:#666A5E;
+  --muted-2:#858A7C;
+  --line:rgba(16,18,13,.12);
+  --line-strong:rgba(16,18,13,.22);
+  --lime:#C7F24D;
+  --lime-2:#A9DD25;
+  --lime-soft:#EAF8C4;
+  --blue:#4B5BFF;
+  --blue-soft:#E8EAFF;
+  --coral:#FF6A4A;
+  --coral-soft:#FFE6DE;
+  --amber:#F5B93B;
+  --amber-soft:#FDF0D2;
+  --amber-ink:#8a5a00;
+  --night:#0D0F0B;
+  --night-2:#151812;
+  --night-3:#1C2018;
+  --night-line:rgba(242,239,230,.12);
+  --night-muted:#9BA08F;
+  --r-xl:32px;
+  --r-lg:24px;
+  --r-md:16px;
+  --r-sm:12px;
+  --font-display:"Bricolage Grotesque","Segoe UI Variable Display","Segoe UI",sans-serif;
+  --font-body:"Manrope","Segoe UI Variable Text","Segoe UI",sans-serif;
+  --font-mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+  --maxw:1180px;
+  --shadow-card:0 1px 0 rgba(255,255,255,.7) inset, 0 20px 40px -30px rgba(16,18,13,.28);
+  --shadow-float:0 30px 70px -35px rgba(16,18,13,.45);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:86px;-webkit-text-size-adjust:100%}
+body{
+  margin:0;background:var(--paper);color:var(--ink);
+  font-family:var(--font-body);font-size:16px;line-height:1.6;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:hidden;
+}
+body::before{
+  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background-image:radial-gradient(rgba(16,18,13,.055) 1px, transparent 1px);
+  background-size:22px 22px;
+  -webkit-mask-image:linear-gradient(to bottom, rgba(0,0,0,.55), transparent 60%);
+  mask-image:linear-gradient(to bottom, rgba(0,0,0,.55), transparent 60%);
+}
+::selection{background:var(--lime);color:var(--ink)}
+a{color:inherit;text-decoration:none}
+img,svg,video{display:block;max-width:100%}
+h1,h2,h3,h4,p,figure{margin:0}
+button{font-family:inherit;cursor:pointer}
+.ic{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.mono{font-family:var(--font-mono)}
+.wrap{max-width:var(--maxw);margin:0 auto;padding:0 28px;position:relative}
+section{padding:104px 0;position:relative}
+.band{background:var(--paper-2)}
+.dark{background:var(--night);color:var(--paper)}
+.dark h2,.dark h3{color:var(--paper)}
+.dark::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(900px 420px at 82% 0%, rgba(199,242,77,.09), transparent 70%)}
+.dark>.wrap{position:relative;z-index:1}
+code{font-family:var(--font-mono);font-size:.86em;background:rgba(16,18,13,.07);padding:2px 6px;border-radius:6px;white-space:nowrap}
+.verify code,.qcard p code,.switches td code{white-space:normal}
+.dark code{background:rgba(242,239,230,.1)}
+
+/* reveal */
+.js .rv{opacity:0;transform:translateY(16px);transition:opacity .65s ease, transform .65s ease}
+.js .rv.in{opacity:1;transform:none}
+.js .rv.d1{transition-delay:.07s}
+.js .rv.d2{transition-delay:.14s}
+.js .rv.d3{transition-delay:.21s}
+
+/* ============================================================
+   SCROLL PROGRESS + NAV
+   ============================================================ */
+.prog{position:fixed;top:0;left:0;height:2px;width:0;background:var(--lime);z-index:130;transition:width .1s linear}
+.nav{
+  position:fixed;top:0;left:0;right:0;z-index:120;
+  background:rgba(242,239,230,.78);
+  backdrop-filter:blur(18px) saturate(1.3);-webkit-backdrop-filter:blur(18px) saturate(1.3);
+  border-bottom:1px solid transparent;transition:border-color .25s ease, background .25s ease;
+}
+.nav.scrolled{border-bottom-color:var(--line);background:rgba(242,239,230,.95)}
+.nav-inner{max-width:var(--maxw);margin:0 auto;padding:0 28px;height:68px;display:flex;align-items:center;justify-content:space-between;gap:22px}
+.brand{display:inline-flex;align-items:center;gap:10px;font-family:var(--font-display);font-weight:700;font-size:19px;letter-spacing:-.02em;flex:none}
+.brand-mark{width:34px;height:34px;border-radius:10px;background:var(--ink);color:var(--lime);display:grid;place-items:center;font-family:var(--font-display);font-weight:800;font-size:18px;line-height:1;position:relative}
+.brand-mark::after{content:"";position:absolute;width:5px;height:5px;border-radius:50%;background:var(--lime);right:-2px;top:-2px;box-shadow:0 0 0 3px var(--paper)}
+.nav-links{display:flex;align-items:center;gap:2px}
+.nav-links a{padding:8px 12px;border-radius:999px;font-size:13.5px;font-weight:600;color:#53574C;transition:background .18s ease,color .18s ease;white-space:nowrap}
+.nav-links a:hover{background:rgba(16,18,13,.06);color:var(--ink)}
+.nav-links a.active{background:var(--ink);color:var(--paper)}
+.nav-cta{display:inline-flex;align-items:center;gap:7px;padding:9px 15px;border-radius:999px;background:var(--ink);color:var(--lime);font-size:13px;font-weight:700;white-space:nowrap;transition:transform .18s ease, box-shadow .18s ease;flex:none}
+.nav-cta:hover{transform:translateY(-1px);box-shadow:0 12px 24px -14px rgba(16,18,13,.7)}
+.nav-cta .ic{width:14px;height:14px;stroke-width:2.2}
+
+/* ============================================================
+   BUTTONS / TAGS
+   ============================================================ */
+.btn{display:inline-flex;align-items:center;gap:9px;padding:14px 22px;border-radius:999px;font-weight:700;font-size:14.5px;border:1px solid transparent;transition:transform .18s ease, box-shadow .18s ease, background .18s ease;white-space:nowrap}
+.btn .ic{width:17px;height:17px}
+.btn-primary{background:var(--ink);color:var(--paper);box-shadow:0 16px 30px -18px rgba(16,18,13,.6)}
+.btn-primary:hover{transform:translateY(-2px);box-shadow:0 22px 36px -18px rgba(16,18,13,.55)}
+.btn-primary .ic{color:var(--lime)}
+.btn-ghost{background:var(--surface);border-color:var(--line-strong);color:var(--ink)}
+.btn-ghost:hover{transform:translateY(-2px);background:#fff}
+.dark .btn-ghost{background:transparent;border-color:var(--night-line);color:var(--paper)}
+.dark .btn-ghost:hover{background:rgba(242,239,230,.07)}
+.sec-tag{display:inline-flex;align-items:center;gap:9px;font-family:var(--font-mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.sec-tag b{background:var(--ink);color:var(--lime);padding:4px 8px;border-radius:6px;font-weight:600;letter-spacing:.08em}
+.dark .sec-tag{color:var(--night-muted)}
+.dark .sec-tag b{background:var(--lime);color:var(--ink)}
+.sec-head{max-width:780px;margin-bottom:48px}
+.sec-head h2{font-family:var(--font-display);font-weight:700;font-size:clamp(30px,3.6vw,46px);line-height:1.06;letter-spacing:-.03em;margin:16px 0 14px}
+.sec-lede{font-size:17px;color:var(--muted);max-width:660px}
+.dark .sec-lede{color:var(--night-muted)}
+
+/* ============================================================
+   HERO
+   ============================================================ */
+.hero{padding:150px 0 78px;overflow:hidden}
+.hero-grid{display:grid;grid-template-columns:1.04fr .96fr;gap:54px;align-items:center}
+.eyebrow{display:inline-flex;align-items:center;gap:9px;font-family:var(--font-mono);font-size:10.5px;letter-spacing:.13em;text-transform:uppercase;color:var(--muted);background:rgba(251,250,245,.75);border:1px solid var(--line);padding:7px 12px;border-radius:999px}
+.eyebrow i{width:6px;height:6px;border-radius:50%;background:var(--lime-2);box-shadow:0 0 0 3px rgba(169,221,37,.22);animation:pulseDot 2.2s ease-in-out infinite}
+@keyframes pulseDot{0%,100%{box-shadow:0 0 0 3px rgba(169,221,37,.22)}50%{box-shadow:0 0 0 6px rgba(169,221,37,.05)}}
+.hero h1{font-family:var(--font-display);font-weight:800;font-size:clamp(40px,5vw,66px);line-height:1.02;letter-spacing:-.038em;margin:22px 0 20px}
+.hero h1 .hl{background:var(--lime);padding:0 .1em;border-radius:.1em;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.hero-lede{font-size:17.5px;line-height:1.6;color:var(--muted);max-width:540px}
+.hero-lede b{color:var(--ink);font-weight:700}
+.hero-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:30px}
+.hero-meta{display:flex;gap:14px 30px;flex-wrap:wrap;margin-top:38px;padding-top:26px;border-top:1px solid var(--line)}
+.hm b{display:block;font-family:var(--font-display);font-size:22px;font-weight:800;letter-spacing:-.03em;line-height:1.15}
+.hm span{display:block;font-size:12px;color:var(--muted);margin-top:3px;max-width:160px;line-height:1.4}
+.hero-art{position:relative;padding:14px 0 20px}
+.glow{position:absolute;inset:6% 0 10% 0;background:radial-gradient(closest-side, rgba(199,242,77,.55), rgba(199,242,77,0) 72%);filter:blur(12px);z-index:0;pointer-events:none}
+.hero-win{position:relative;z-index:2}
+.win{background:var(--surface);border:1px solid var(--line-strong);border-radius:18px;overflow:hidden;box-shadow:var(--shadow-float)}
+.win-bar{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--paper-2);border-bottom:1px solid var(--line)}
+.dots{display:inline-flex;gap:6px}
+.dots i{width:9px;height:9px;border-radius:50%;background:var(--line-strong);display:block}
+.win-title{font-size:12px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.win-tag{margin-left:auto;font-family:var(--font-mono);font-size:10.5px;color:var(--muted);background:var(--surface);border:1px solid var(--line);padding:3px 9px;border-radius:999px;white-space:nowrap;flex:none}
+.win img{width:100%;height:auto}
+.float-phone{position:absolute;left:-22px;bottom:-30px;width:142px;z-index:3;border-radius:22px;overflow:hidden;border:1px solid var(--line-strong);box-shadow:var(--shadow-float);background:#fff}
+.float-phone img{width:100%;height:auto}
+.chip{position:absolute;z-index:4;display:inline-flex;align-items:center;gap:7px;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:8px 12px;font-size:12px;font-weight:700;box-shadow:var(--shadow-float);white-space:nowrap}
+.chip .ic{width:14px;height:14px;color:var(--ink);background:var(--lime);border-radius:50%;padding:2px;stroke-width:3;box-sizing:content-box}
+.chip .dot{width:7px;height:7px;border-radius:50%;background:var(--lime-2);box-shadow:0 0 0 3px rgba(169,221,37,.22)}
+.chip-a{top:-16px;right:14px}
+.chip-b{bottom:34px;right:-10px}
+
+/* ============================================================
+   FEATURES
+   ============================================================ */
+.feat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.feat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:26px 24px 24px;box-shadow:var(--shadow-card);position:relative;overflow:hidden;transition:transform .22s ease, box-shadow .22s ease}
+.feat:hover{transform:translateY(-3px);box-shadow:0 28px 50px -32px rgba(16,18,13,.4)}
+.feat-ic{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--lime-soft);color:var(--ink);margin-bottom:18px}
+.feat-ic.blue{background:var(--blue-soft);color:var(--blue)}
+.feat-ic.coral{background:var(--coral-soft);color:#c2411f}
+.feat-ic.amber{background:var(--amber-soft);color:var(--amber-ink)}
+.feat-ic.ink{background:var(--ink);color:var(--lime)}
+.feat .idx{position:absolute;top:24px;right:24px;font-family:var(--font-mono);font-size:11px;color:var(--muted-2)}
+.feat h3{font-family:var(--font-display);font-size:19px;font-weight:700;letter-spacing:-.02em;margin-bottom:8px}
+.feat p{font-size:14.5px;color:var(--muted);line-height:1.55}
+
+/* ============================================================
+   HOW IT WORKS
+   ============================================================ */
+.steps{display:grid;grid-template-columns:repeat(12,1fr);gap:14px}
+.step{grid-column:span 3;background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:22px 20px 20px;box-shadow:var(--shadow-card)}
+.step.wide{grid-column:span 4}
+.step .sn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:var(--ink);color:var(--lime);font-family:var(--font-mono);font-size:12px;font-weight:600;margin-bottom:14px}
+.step h3{font-family:var(--font-display);font-size:16.5px;font-weight:700;letter-spacing:-.015em;margin-bottom:6px}
+.step p{font-size:13.5px;color:var(--muted);line-height:1.55}
+.diagram{margin-top:34px;background:var(--night);border-radius:var(--r-xl);padding:20px 16px 8px;box-shadow:0 40px 80px -50px rgba(16,18,13,.7);position:relative;overflow:hidden}
+.diagram::before{content:"";position:absolute;inset:0;background:radial-gradient(700px 300px at 15% 10%, rgba(199,242,77,.1), transparent 70%);pointer-events:none}
+.diagram-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;position:relative}
+.diagram-svg{width:100%;min-width:820px;height:auto}
+.diagram-svg text{font-family:Manrope,"Segoe UI",sans-serif}
+.diagram-cap{display:flex;gap:16px;flex-wrap:wrap;justify-content:center;padding:6px 8px 12px;font-family:var(--font-mono);font-size:10.5px;letter-spacing:.06em;color:var(--night-muted);position:relative}
+.diagram-cap span{display:inline-flex;align-items:center;gap:7px}
+.diagram-cap i{width:16px;height:0;border-top:2px solid var(--lime);display:inline-block}
+.diagram-cap i.dash{border-top-style:dashed;border-color:#F5B93B}
+.diagram-cap i.blue{border-color:#8E9BFF}
+
+/* ============================================================
+   VIDEO
+   ============================================================ */
+.video-grid{display:grid;grid-template-columns:1.25fr .75fr;gap:36px;align-items:center}
+.video-wrap{border-radius:22px;overflow:hidden;border:1px solid var(--night-line);background:#000;box-shadow:0 40px 90px -45px rgba(0,0,0,.9);position:relative}
+.video-wrap video{width:100%;height:auto;aspect-ratio:16/9;display:block;background:#000}
+.video-side h2{font-family:var(--font-display);font-weight:700;font-size:clamp(28px,3.2vw,42px);line-height:1.06;letter-spacing:-.03em;margin:16px 0 14px}
+.video-side p{font-size:15.5px;color:var(--night-muted);line-height:1.6}
+.vmeta{list-style:none;margin:22px 0 24px;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:10px 18px}
+.vmeta li{display:flex;gap:9px;align-items:flex-start;font-size:13px;color:#D5D8CC;line-height:1.45}
+.vmeta .ic{width:15px;height:15px;margin-top:2px;color:var(--lime)}
+.vmeta b{display:block;color:var(--paper);font-weight:700;font-size:12.5px}
+.chapters{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:30px}
+.chap{display:flex;align-items:flex-start;gap:12px;text-align:left;background:var(--night-2);border:1px solid var(--night-line);border-radius:14px;padding:13px 14px;color:var(--paper);transition:background .18s ease, border-color .18s ease, transform .18s ease}
+.chap:hover{background:var(--night-3);border-color:rgba(199,242,77,.35);transform:translateY(-2px)}
+.chap time{font-family:var(--font-mono);font-size:11.5px;color:var(--lime);flex:none;padding-top:2px;min-width:38px}
+.chap b{display:block;font-size:13.5px;font-weight:700;line-height:1.3}
+.chap span{display:block;font-size:11.5px;color:var(--night-muted);line-height:1.4;margin-top:2px}
+.chap.playing{background:rgba(199,242,77,.09);border-color:rgba(199,242,77,.4)}
+
+/* ============================================================
+   DEEP DIVES
+   ============================================================ */
+.deeps{position:relative}
+.deep{padding:74px 0;border-top:1px solid var(--line)}
+.deep:first-child{border-top:0}
+.deep-head{max-width:800px;margin-bottom:34px}
+.deep-head h2{font-family:var(--font-display);font-weight:700;font-size:clamp(26px,3vw,38px);line-height:1.08;letter-spacing:-.03em;margin:14px 0 12px}
+.deep-head p{font-size:16.5px;color:var(--muted);max-width:700px}
+.deep-body{display:grid;grid-template-columns:330px minmax(0,1fr);gap:46px;align-items:start}
+.blist{list-style:none;margin:0;padding:0;display:grid;gap:14px}
+.blist li{display:flex;gap:11px;font-size:14.5px;line-height:1.52;color:var(--ink-2)}
+.blist li>span:last-child{min-width:0}
+.bk{width:20px;height:20px;border-radius:50%;background:var(--lime);display:grid;place-items:center;flex:none;margin-top:2px}
+.bk .ic{width:12px;height:12px;stroke-width:3;color:var(--ink)}
+.blist b{font-weight:700}
+.mcluster{display:grid;gap:18px;min-width:0}
+.feat,.step,.proto,.ncard,.limits,.video-side,.video-wrap,.stat,.gap,.warnbox>div,.proto-grid>*{min-width:0}
+.m-row{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+.m-row .shot{flex:1 1 340px;min-width:0}
+.shot{margin:0;background:var(--surface);border:1px solid var(--line-strong);border-radius:16px;overflow:hidden;box-shadow:var(--shadow-card)}
+.shot img{width:100%;height:auto}
+.shot figcaption{padding:10px 14px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);background:var(--surface);line-height:1.45}
+.shot figcaption b{color:var(--ink);font-weight:700}
+.pfig{margin:0;display:flex;flex-direction:column;align-items:center;gap:10px;flex:0 0 196px;min-width:0}
+.phone{margin:0;border-radius:26px;overflow:hidden;border:1px solid var(--line-strong);box-shadow:var(--shadow-float);background:#fff;width:100%}
+.phone img{width:100%;height:auto}
+.pcap{font-size:12px;color:var(--muted);text-align:center;line-height:1.4}
+.phones-row{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}
+.phones-row .pfig{flex:0 1 214px;width:214px;min-width:150px}
+.mock-consent{flex:1 1 300px;min-width:0;background:var(--surface);border:1px solid var(--line-strong);border-radius:20px;padding:24px;box-shadow:var(--shadow-card)}
+.mc-head{display:flex;gap:12px;align-items:center;margin-bottom:14px}
+.mc-ic{width:40px;height:40px;border-radius:12px;background:var(--coral-soft);color:#c2411f;display:grid;place-items:center;flex:none}
+.mc-head b{display:block;font-family:var(--font-display);font-size:16px;letter-spacing:-.01em}
+.mc-head span{display:block;font-size:12px;color:var(--muted);font-family:var(--font-mono)}
+.mock-consent p{font-size:13.5px;color:var(--muted);line-height:1.55}
+.mc-actions{display:flex;align-items:center;gap:10px;margin:18px 0 14px;flex-wrap:wrap}
+.mc-btn{display:inline-flex;align-items:center;padding:10px 16px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink)}
+.mc-btn.primary{background:var(--ink);color:var(--lime);border-color:transparent}
+.mc-timer{margin-left:auto;font-family:var(--font-mono);font-size:12px;color:var(--amber-ink);background:var(--amber-soft);border:1px solid rgba(183,121,31,.3);padding:5px 10px;border-radius:999px}
+.mc-note{display:block;font-size:11.5px;color:var(--muted-2);line-height:1.45;border-top:1px dashed var(--line-strong);padding-top:12px}
+
+/* ============================================================
+   TABBED TOUR
+   ============================================================ */
+.tour{display:grid;grid-template-columns:264px minmax(0,1fr);gap:28px;align-items:start}
+.tour-tabs{display:grid;gap:6px}
+.ttab{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:transparent;border:1px solid transparent;border-radius:14px;padding:11px 12px;color:var(--ink);transition:background .18s ease, border-color .18s ease}
+.ttab:hover{background:rgba(251,250,245,.7)}
+.ttab .tnum{font-family:var(--font-mono);font-size:11px;color:var(--muted-2);flex:none}
+.ttab .tmeta{min-width:0}
+.ttab b{display:block;font-size:14px;font-weight:700;letter-spacing:-.01em}
+.ttab span{display:block;font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:1px}
+.ttab.active{background:var(--ink);border-color:var(--ink);box-shadow:0 18px 30px -22px rgba(16,18,13,.7)}
+.ttab.active .tnum{color:var(--lime)}
+.ttab.active b{color:var(--paper)}
+.ttab.active span{color:var(--night-muted)}
+.tour-view{min-width:0}
+.tour-cap{margin-top:16px;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.tour-cap b{font-family:var(--font-display);font-size:17px;letter-spacing:-.01em}
+.tour-cap span{font-size:13.5px;color:var(--muted);line-height:1.5}
+.tour-note{margin-top:14px;font-size:12.5px;color:var(--muted-2)}
+
+/* ============================================================
+   PHONE TOUR (dark)
+   ============================================================ */
+.phones-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:30px 22px}
+.phones-grid .pfig{flex:none;width:100%;max-width:236px;margin:0 auto}
+.dark .phone{box-shadow:0 0 0 1px rgba(242,239,230,.1), 0 30px 60px -30px rgba(0,0,0,.85)}
+.dark .pcap{color:var(--night-muted);text-align:left;width:100%}
+.dark .pcap b{display:block;color:var(--paper);font-size:13.5px;font-weight:700;margin-bottom:3px}
+.dark .pcap span{display:block;font-size:12px;line-height:1.45}
+
+/* ============================================================
+   ARCHITECTURE / TABLES
+   ============================================================ */
+.arch-grid{display:grid;grid-template-columns:1.08fr .92fr;gap:34px;align-items:start}
+.table-card{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden;box-shadow:var(--shadow-card)}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:520px}
+th{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);text-align:left;padding:14px 16px;border-bottom:1px solid var(--line);font-weight:500;background:rgba(16,18,13,.03);white-space:nowrap}
+td{padding:13px 16px;border-bottom:1px solid var(--line);vertical-align:top;line-height:1.5}
+tbody tr:last-child td{border-bottom:0}
+td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11px;padding:3px 8px;border-radius:999px;background:var(--paper-2);border:1px solid var(--line);white-space:nowrap}
+.pill.warn{background:var(--amber-soft);border-color:rgba(183,121,31,.3);color:var(--amber-ink)}
+.pill.ok{background:var(--lime-soft);border-color:rgba(120,160,20,.3);color:#3f5a00}
+.table-note{padding:13px 18px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--line);background:rgba(16,18,13,.02);line-height:1.5}
+.proto-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.proto{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:18px 18px 16px;box-shadow:var(--shadow-card)}
+.proto .ic{width:18px;height:18px;margin-bottom:10px;color:var(--ink);background:var(--lime);border-radius:8px;padding:4px;box-sizing:content-box;stroke-width:2.2}
+.proto h3{font-family:var(--font-display);font-size:15px;font-weight:700;letter-spacing:-.01em;margin-bottom:5px}
+.proto p{font-size:12.5px;color:var(--muted);line-height:1.5}
+.warnbox{display:flex;gap:14px;background:#FFF7E6;border:1px solid rgba(183,121,31,.35);border-radius:18px;padding:20px 22px;margin-top:26px}
+.warnbox .ic{color:var(--amber-ink);width:22px;height:22px;margin-top:2px}
+.warnbox b{display:block;font-size:14.5px;margin-bottom:4px}
+.warnbox p{font-size:13.5px;color:#5c4a1e;line-height:1.55}
+
+/* ============================================================
+   SECURITY (dark)
+   ============================================================ */
+.sec-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.ncard{background:var(--night-2);border:1px solid var(--night-line);border-radius:var(--r-lg);padding:26px 24px}
+.ncard h3{font-family:var(--font-display);font-size:19px;font-weight:700;letter-spacing:-.02em;margin-bottom:18px;display:flex;align-items:center;gap:10px}
+.ncard h3 .ic{width:18px;height:18px;color:var(--lime)}
+.nlist{list-style:none;margin:0;padding:0;display:grid;gap:12px;font-size:13.5px;color:#D5D8CC;line-height:1.5}
+.nlist li{display:flex;gap:10px}
+.nlist .ic{width:15px;height:15px;margin-top:3px;color:var(--lime);stroke-width:2.4}
+.nlist.bad .ic{color:var(--coral)}
+.nlist b{color:var(--paper);font-weight:700}
+.nstats{display:grid;grid-template-columns:1fr 1fr;gap:16px 18px;margin-bottom:18px}
+.nstat b{display:block;font-family:var(--font-display);font-size:42px;font-weight:800;letter-spacing:-.04em;line-height:1;color:var(--lime)}
+.nstat.coral b{color:var(--coral)}
+.nstat span{display:block;font-size:12px;color:var(--night-muted);margin-top:6px;line-height:1.4}
+.ncard .nmore{display:inline-flex;align-items:center;gap:7px;margin-top:18px;font-size:13px;font-weight:700;color:var(--lime)}
+.ncard .nmore .ic{width:15px;height:15px}
+.ncard .nmore:hover{text-decoration:underline}
+.gap-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:20px}
+.gap{background:rgba(255,106,74,.06);border:1px solid rgba(255,106,74,.22);border-radius:18px;padding:18px}
+.gap .gn{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.1em;color:var(--coral);display:block;margin-bottom:8px}
+.gap b{display:block;font-size:13.5px;font-weight:700;margin-bottom:4px}
+.gap p{font-size:12.5px;color:var(--night-muted);line-height:1.5}
+
+/* ============================================================
+   INSTALL
+   ============================================================ */
+.dl-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:24px}
+.dl{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:24px;box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:11px}
+.dl-top{display:flex;align-items:center;gap:12px}
+.dl-ic{width:40px;height:40px;border-radius:12px;background:var(--ink);color:var(--lime);display:grid;place-items:center;flex:none}
+.dl-ic .ic{width:18px;height:18px}
+.dl h3{font-family:var(--font-display);font-size:17.5px;font-weight:700;letter-spacing:-.02em}
+.dl .dl-meta{font-family:var(--font-mono);font-size:11px;color:var(--muted);letter-spacing:.02em;word-break:break-all}
+.dl p{font-size:13.5px;color:var(--muted);line-height:1.5}
+.dl .dl-link{margin-top:auto;display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:700;color:var(--ink)}
+.dl .dl-link .ic{width:15px;height:15px}
+.dl .dl-link:hover{text-decoration:underline}
+.hash{display:flex;align-items:center;gap:8px;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-family:var(--font-mono);font-size:10.5px;line-height:1.5;color:var(--ink-2)}
+.hash code{flex:1;min-width:0;white-space:normal;word-break:break-all;background:none;padding:0;font-size:inherit;font-family:inherit}
+.copy{flex:none;display:inline-flex;align-items:center;gap:5px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:11px;font-weight:700;color:var(--ink);transition:background .15s ease,color .15s ease;white-space:nowrap}
+.copy:hover{background:var(--ink);color:var(--paper)}
+.copy.ok{background:var(--lime);color:var(--ink);border-color:transparent}
+.verify{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(251,250,245,.7);border:1px dashed var(--line-strong);border-radius:14px;padding:12px 16px;font-size:13px;color:var(--muted);margin-bottom:40px}
+.verify code{background:var(--ink);color:var(--lime);padding:4px 8px;border-radius:7px;font-size:12px}
+.opt-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+.opt{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:28px;box-shadow:var(--shadow-card)}
+.opt-head{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.opt-badge{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;background:var(--lime);color:var(--ink);padding:4px 9px;border-radius:999px;font-weight:600}
+.opt-badge.ghost{background:var(--paper-2);border:1px solid var(--line);color:var(--muted)}
+.opt h3{font-family:var(--font-display);font-size:22px;font-weight:700;letter-spacing:-.025em}
+.opt>p{font-size:14px;color:var(--muted);line-height:1.55}
+.opt ol{margin:14px 0 0;padding:0 0 0 20px;display:grid;gap:9px;font-size:14px;color:var(--ink-2);line-height:1.55}
+.opt ol li::marker{font-family:var(--font-mono);font-size:12px;color:var(--muted)}
+.opt ol b{font-weight:700}
+.code{position:relative;background:var(--night);color:#E9ECDF;border-radius:14px;padding:14px 54px 14px 16px;font-family:var(--font-mono);font-size:12.5px;line-height:1.6;overflow-x:auto;white-space:pre;margin:12px 0}
+.code code{background:none;padding:0;font:inherit;color:inherit;white-space:inherit}
+.code .copy{position:absolute;top:8px;right:8px;background:rgba(242,239,230,.08);border-color:var(--night-line);color:var(--paper)}
+.code .copy:hover{background:var(--lime);color:var(--ink);border-color:transparent}
+.code .copy.ok{background:var(--lime);color:var(--ink)}
+.code.wrap{white-space:pre-wrap;word-break:break-word}
+.switches{width:100%;min-width:0;margin-top:16px;font-size:13px}
+.switches th{padding:9px 12px;font-size:10px}
+.switches td{padding:9px 12px}
+.switches td:first-child{font-family:var(--font-mono);font-size:11.5px;font-weight:600;white-space:nowrap}
+.switches tr:last-child td{border-bottom:0}
+.extra-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:18px}
+.xcard{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:24px;box-shadow:var(--shadow-card)}
+.xcard h3{font-family:var(--font-display);font-size:17px;font-weight:700;letter-spacing:-.015em;margin-bottom:10px;display:flex;align-items:center;gap:9px}
+.xcard h3 .ic{width:17px;height:17px;color:var(--ink);background:var(--lime);border-radius:8px;padding:4px;box-sizing:content-box;stroke-width:2.2}
+.xcard p{font-size:13.5px;color:var(--muted);line-height:1.55;margin-bottom:8px}
+.xcard p:last-child{margin-bottom:0}
+.xcard code{white-space:normal;word-break:break-word}
+.xcard ul{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:8px;font-size:13.5px;color:var(--ink-2);line-height:1.5}
+.xcard ul li{display:flex;gap:9px}
+.xcard ul .bk{width:17px;height:17px;margin-top:2px}
+.xcard ul .bk .ic{width:10px;height:10px}
+.live-wrap{margin-top:36px}
+.live-head{display:flex;align-items:baseline;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+.live-head h3{font-family:var(--font-display);font-size:22px;font-weight:700;letter-spacing:-.025em}
+.live-head span{font-size:13px;color:var(--muted)}
+
+/* ============================================================
+   PLATFORMS
+   ============================================================ */
+.plat-grid{display:grid;grid-template-columns:1.12fr .88fr;gap:34px;align-items:start}
+.limits{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:26px 24px;box-shadow:var(--shadow-card)}
+.limits h3{font-family:var(--font-display);font-size:19px;font-weight:700;letter-spacing:-.02em;margin-bottom:16px;display:flex;align-items:center;gap:9px}
+.limits h3 .ic{width:18px;height:18px;color:var(--coral)}
+.limits ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.limits li{display:flex;gap:11px;font-size:13.5px;color:var(--ink-2);line-height:1.52}
+.limits li .ic{width:15px;height:15px;margin-top:3px;color:var(--coral);stroke-width:2.2}
+.limits li b{font-weight:700}
+.pill.ok{white-space:normal}
+
+/* ============================================================
+   QUALITY (dark)
+   ============================================================ */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:22px}
+.stat{background:var(--night-2);border:1px solid var(--night-line);border-radius:var(--r-lg);padding:22px 22px 20px}
+.stat b{display:block;font-family:var(--font-display);font-size:40px;font-weight:800;letter-spacing:-.04em;line-height:1;color:var(--lime)}
+.stat span{display:block;margin-top:9px;font-size:13px;color:var(--night-muted);line-height:1.45}
+.q-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+.qcard{min-width:0;background:var(--night-2);border:1px solid var(--night-line);border-radius:var(--r-lg);padding:26px 24px}
+.qcard h3{font-family:var(--font-display);font-size:18px;font-weight:700;letter-spacing:-.015em;margin-bottom:12px}
+.qcard p{font-size:13.5px;color:var(--night-muted);line-height:1.6}
+.qcard p+p{margin-top:10px}
+.qcard code{background:rgba(242,239,230,.09);color:#E9ECDF}
+.qcard .code{margin:12px 0;background:#090B07;border:1px solid var(--night-line)}
+.pills{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}
+.qpill{font-family:var(--font-mono);font-size:11px;color:#D5D8CC;background:var(--night-3);border:1px solid var(--night-line);padding:5px 9px;border-radius:8px}
+
+/* ============================================================
+   DOCS
+   ============================================================ */
+.doc-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.doc{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:24px;box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:8px;transition:transform .2s ease, box-shadow .2s ease}
+.doc:hover{transform:translateY(-3px);box-shadow:0 28px 50px -32px rgba(16,18,13,.4)}
+.doc-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.doc-ic{width:38px;height:38px;border-radius:11px;background:var(--paper-2);color:var(--ink);display:grid;place-items:center}
+.doc-ic .ic{width:18px;height:18px}
+.doc .ext{font-family:var(--font-mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)}
+.doc h3{font-family:var(--font-display);font-size:17.5px;font-weight:700;letter-spacing:-.015em}
+.doc p{font-size:13.5px;color:var(--muted);line-height:1.55}
+.doc .go{margin-top:auto;padding-top:10px;display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:700}
+.doc .go .ic{width:15px;height:15px;transition:transform .2s ease}
+.doc:hover .go .ic{transform:translateX(3px)}
+
+/* ============================================================
+   FOOTER
+   ============================================================ */
+.foot{background:var(--night);color:var(--night-muted);padding:58px 0 36px;border-top:1px solid var(--night-line)}
+.foot-top{display:flex;justify-content:space-between;gap:34px;flex-wrap:wrap;align-items:flex-start}
+.foot .brand{color:var(--paper)}
+.foot .brand-mark::after{box-shadow:0 0 0 3px var(--night)}
+.foot-tag{margin-top:14px;font-size:13.5px;line-height:1.6;max-width:380px}
+.foot-links{display:flex;gap:8px 20px;flex-wrap:wrap;font-size:13px;max-width:460px}
+.foot-links a{transition:color .15s ease}
+.foot-links a:hover{color:var(--paper)}
+.foot-bot{margin-top:36px;padding-top:22px;border-top:1px solid var(--night-line);display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;font-size:12px}
+.foot-bot a{color:var(--paper);font-weight:600}
+
+/* ============================================================
+   RESPONSIVE
+   ============================================================ */
+@media (max-width:1040px){
+  .nav-links{display:none}
+  .hero-grid{grid-template-columns:1fr;gap:48px}
+  .hero{padding:132px 0 64px}
+  .hero-lede{max-width:620px}
+  .hero-art{max-width:640px}
+  .feat-grid{grid-template-columns:repeat(2,1fr)}
+  .step,.step.wide{grid-column:span 6}
+  .deep-body{grid-template-columns:1fr;gap:28px}
+  .blist{grid-template-columns:1fr 1fr;gap:12px 26px}
+  .arch-grid,.plat-grid{grid-template-columns:1fr}
+  .dl-grid{grid-template-columns:minmax(0,1fr)}
+  .extra-grid{grid-template-columns:minmax(0,1fr)}
+  .sec-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .gap-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tour{grid-template-columns:minmax(0,1fr);gap:18px}
+  .tour-tabs{display:flex;overflow-x:auto;gap:8px;padding-bottom:4px}
+  .ttab{flex:0 0 auto;width:auto;white-space:nowrap;border-color:var(--line);background:rgba(251,250,245,.6)}
+  .ttab span{display:none}
+  .video-grid{grid-template-columns:1fr;gap:28px}
+  .stats{grid-template-columns:1fr 1fr}
+  .doc-grid{grid-template-columns:1fr 1fr}
+}
+@media (max-width:820px){
+  .chapters{grid-template-columns:1fr 1fr}
+  .phones-grid{grid-template-columns:repeat(2,1fr)}
+  .opt-grid{grid-template-columns:minmax(0,1fr)}
+  .q-grid{grid-template-columns:minmax(0,1fr)}
+  .sec-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:680px){
+  section{padding:76px 0}
+  .wrap,.nav-inner{padding-left:20px;padding-right:20px}
+  .hero{padding:118px 0 56px}
+  .hero-meta{gap:16px 22px}
+  .hm b{font-size:19px}
+  .float-phone,.chip{display:none}
+  .hero-art{padding:0}
+  .feat-grid{grid-template-columns:minmax(0,1fr)}
+  .step,.step.wide{grid-column:span 12}
+  .blist{grid-template-columns:minmax(0,1fr)}
+  .deep{padding:58px 0}
+  .chapters{grid-template-columns:minmax(0,1fr)}
+  .vmeta{grid-template-columns:minmax(0,1fr)}
+  .proto-grid{grid-template-columns:minmax(0,1fr)}
+  .doc-grid{grid-template-columns:minmax(0,1fr)}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stat b{font-size:32px}
+  .gap-grid{grid-template-columns:minmax(0,1fr)}
+  .phones-grid{gap:24px 14px}
+  .pfig{flex-basis:150px}
+  .m-row{gap:14px}
+  .m-row .pfig{flex:0 1 190px;margin:0 auto}
+  .nav-cta{padding:8px 12px;font-size:12px}
+}
+@media (max-width:420px){
+  .phones-grid{grid-template-columns:1fr}
+  .phones-grid .pfig{max-width:220px}
+  .sec-head h2{font-size:28px}
+  .btn{padding:12px 18px;font-size:13.5px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .js .rv{opacity:1;transform:none;transition:none}
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body id="top">
+
+<!-- icon sprite -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3M2 2l20 20"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-mouse" viewBox="0 0 24 24"><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><path d="M12 2v10"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 24 24"><path d="M22 12H2M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01M10 16h.01"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M4 19.5V4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M22 8l-6 4 6 4V8z"/></symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+  </defs>
+</svg>
+
+<div class="prog" id="prog" aria-hidden="true"></div>
+
+<!-- ============================================================ NAV -->
+<header class="nav" id="nav">
+  <div class="nav-inner">
+    <a class="brand" href="#top" aria-label="YConnect — back to top"><span class="brand-mark">Y</span><span>YConnect</span></a>
+    <nav class="nav-links" aria-label="Page sections">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#video">Video</a>
+      <a href="#tour">Tour</a>
+      <a href="#install">Install</a>
+      <a href="#security">Security</a>
+    </nav>
+    <a class="nav-cta" href="#download"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Download v0.1.0</a>
+  </div>
+</header>
+
+<main>
+
+<!-- ============================================================ HERO -->
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap">
+    <div class="hero-grid">
+      <div>
+        <span class="eyebrow"><i></i>v0.1.0 · Windows 10/11 x64 · MIT licensed</span>
+        <h1 id="hero-title">Your PC and your phone.<br><span class="hl">One private network.</span><br>No cloud.</h1>
+        <p class="hero-lede">YConnect is a <b>Windows desktop app</b> plus a <b>phone web app</b> that talk to each other directly on your local network — pair once, move files drive-to-drive, control the desktop, view the screen with consent, and manage power. No account, no relay server, nothing leaves the LAN.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#download"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Download v0.1.0</a>
+          <a class="btn btn-ghost" href="#video"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Watch the 1:40 tour</a>
+        </div>
+        <div class="hero-meta">
+          <div class="hm"><b>0</b><span>Cloud accounts, relays or telemetry</span></div>
+          <div class="hm"><b>5</b><span>LAN ports, private firewall profile only</span></div>
+          <div class="hm"><b>26.6 MB</b><span>Single exe, Spid3r runtime bundled</span></div>
+          <div class="hm"><b>41 / 41</b><span>Security checklist items verified OK</span></div>
+        </div>
+      </div>
+      <div class="hero-art" aria-label="YConnect desktop dashboard and phone app">
+        <div class="glow" aria-hidden="true"></div>
+        <div class="win hero-win">
+          <div class="win-bar">
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="win-title">YConnect — Studio-PC</span>
+            <span class="win-tag">WSS 47800</span>
+          </div>
+          <img src="screenshots/dashboard-overview.png" width="1280" height="820" alt="YConnect desktop dashboard on the Network overview page: Studio-PC online, a paired Pixel 9, an active transfer at 59.1 MB/s and three drives.">
+        </div>
+        <div class="float-phone" aria-hidden="true">
+          <img src="screenshots/phone-home.png" width="780" height="1688" alt="">
+        </div>
+        <div class="chip chip-a"><i class="dot" aria-hidden="true"></i>Pixel 9 paired · 2 ms ping</div>
+        <div class="chip chip-b"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Transfer verified · 1.7 GB</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ FEATURES -->
+<section id="features" aria-labelledby="features-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>01</b>Capabilities</span>
+      <h2 id="features-title">Everything a local network can do, without the cloud in the middle.</h2>
+      <p class="sec-lede">Nine capabilities, one mental model: the PC is the server, the phone is the client, and every action is scoped, consented and logged.</p>
+    </div>
+    <div class="feat-grid">
+      <article class="feat rv">
+        <span class="idx">01</span>
+        <div class="feat-ic"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg></div>
+        <h3>Pair once, never again</h3>
+        <p>A 60-second window shows a QR code and a 6-digit code. The phone proves the code, you pick its scopes, and both sides keep Ed25519 keys — no passwords, no accounts.</p>
+      </article>
+      <article class="feat rv d1">
+        <span class="idx">02</span>
+        <div class="feat-ic blue"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg></div>
+        <h3>Files like a local copy</h3>
+        <p>Drive-to-drive over TLS bulk chunks with chunk hashes, a root hash and atomic commit. Drop Wi-Fi mid-transfer and it resumes; conflicts resolve as keep both, overwrite or skip.</p>
+      </article>
+      <article class="feat rv d2">
+        <span class="idx">03</span>
+        <div class="feat-ic ink"><svg class="ic" aria-hidden="true"><use href="#i-mouse"/></svg></div>
+        <h3>Remote control in the browser</h3>
+        <p>Trackpad, keys, modifiers and clipboard paste from the phone. Moves coalesce at 60 Hz, input is capped at 120 events/s, and the session stops after 10 idle minutes.</p>
+      </article>
+      <article class="feat rv">
+        <span class="idx">04</span>
+        <div class="feat-ic coral"><svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg></div>
+        <h3>Screen view with two yeses</h3>
+        <p>Never granted at pairing. Enable it per device on the PC, and every session still waits for a 60-second consent prompt — with a banner that stops it instantly.</p>
+      </article>
+      <article class="feat rv d1">
+        <span class="idx">05</span>
+        <div class="feat-ic amber"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg></div>
+        <h3>Power with a safety net</h3>
+        <p>Lock, sleep, restart or shut down after a 10-second cancelable countdown. If a transfer is running, YConnect asks again before it pulls the plug.</p>
+      </article>
+      <article class="feat rv d2">
+        <span class="idx">06</span>
+        <div class="feat-ic"><svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg></div>
+        <h3>Wake a sleeping PC</h3>
+        <p>Send Wake-on-LAN magic packets to known MACs, relayed through another online YConnect PC on the same network when the target is asleep.</p>
+      </article>
+      <article class="feat rv">
+        <span class="idx">07</span>
+        <div class="feat-ic blue"><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg></div>
+        <h3>Activity in plain English</h3>
+        <p>Pairings, transfers, remote sessions, screen consents and power actions land in an audit log with human-readable labels — counters, never content.</p>
+      </article>
+      <article class="feat rv d1">
+        <span class="idx">08</span>
+        <div class="feat-ic ink"><svg class="ic" aria-hidden="true"><use href="#i-cloud-off"/></svg></div>
+        <h3>No cloud, by construction</h3>
+        <p>No account, no relay, no port forwarding, no telemetry. Firewall rules are private-profile only, and Trusted LAN's plain-WebSocket mode is off until you confirm it.</p>
+      </article>
+      <article class="feat rv d2">
+        <span class="idx">09</span>
+        <div class="feat-ic amber"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg></div>
+        <h3>Two screens, one model</h3>
+        <p>A seven-page desktop dashboard for the PC and a phone web app served by the PC at <code>http://&lt;pc-ip&gt;:47880/</code> — add it to the home screen and it behaves like an app.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ HOW IT WORKS -->
+<section class="band" id="how" aria-labelledby="how-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>02</b>How it works</span>
+      <h2 id="how-title">The PC is the server. The phone is the client. Nothing else is involved.</h2>
+      <p class="sec-lede">A 60-second tour of the whole system, from first launch to shutting the PC down from the sofa.</p>
+    </div>
+    <div class="steps">
+      <div class="step rv"><span class="sn">01</span><h3>Start the PC app</h3><p>Run <code>start.bat</code>, <code>YConnect.exe</code> or the Start Menu shortcut. First launch generates a TLS certificate and an Ed25519 identity, then opens the dashboard.</p></div>
+      <div class="step rv d1"><span class="sn">02</span><h3>Pair a phone</h3><p>Click <b>Pair a phone</b>. A 60-second window shows a QR code and a 6-digit code; open <code>http://&lt;pc-ip&gt;:47880/</code> on the phone and enter it.</p></div>
+      <div class="step rv d2"><span class="sn">03</span><h3>Choose the scopes</h3><p>The phone appears as a pending request on the PC. Tick Files, Remote control and Power — then press <b>Allow this phone</b>.</p></div>
+      <div class="step rv d3"><span class="sn">04</span><h3>Send files</h3><p>Phone: <b>Files → Send to PC</b>, or <b>Files → On the PC</b> to download. PC: <b>Transfers → Send files</b>, or drop files and folders on the dashboard window.</p></div>
+      <div class="step wide rv"><span class="sn">05</span><h3>Take control</h3><p>Phone: <b>Remote → Start remote control</b> gives you a trackpad, keys and clipboard paste. The PC shows a coral banner with Stop; the session ends on Stop, lock, disconnect or after 10 idle minutes.</p></div>
+      <div class="step wide rv d1"><span class="sn">06</span><h3>View the screen — opt-in only</h3><p>Enable <code>screen_view</code> per device under <b>Devices → Manage</b>. Every session still needs a 60-second Allow on the PC, and nothing is captured while the prompt is pending.</p></div>
+      <div class="step wide rv d2"><span class="sn">07</span><h3>Power &amp; settings</h3><p>Lock, sleep, restart or shut down from the phone; tune device name, shared folders, Trusted LAN, start minimized, Start with Windows, firewall rules and <b>Quit YConnect</b> in Settings.</p></div>
+    </div>
+
+    <div class="diagram rv">
+      <div class="diagram-scroll">
+        <svg class="diagram-svg" viewBox="0 0 1100 460" role="img" aria-label="Architecture diagram. Phone browser connects to the Windows PC app over HTTP 47880, and optionally a plain WebSocket on 47802 only when Trusted LAN is on. The PC app connects to a second PC over TLS 47800 and 47801 and UDP 47810 discovery. Wake-on-LAN magic packets go out on UDP 9 and 7.">
+          <defs>
+            <marker id="ar-lime" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#C7F24D"/></marker>
+            <marker id="ar-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#F5B93B"/></marker>
+            <marker id="ar-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8E9BFF"/></marker>
+          </defs>
+
+          <!-- Phone -->
+          <rect x="16" y="72" width="220" height="128" rx="18" fill="#C7F24D"/>
+          <text x="126" y="110" text-anchor="middle" font-size="17" font-weight="700" fill="#10120D">Phone browser</text>
+          <text x="126" y="134" text-anchor="middle" font-size="12" fill="#10120D" opacity=".72">PWA · Chrome / Edge</text>
+          <text x="126" y="164" text-anchor="middle" font-size="12" font-weight="600" fill="#10120D" font-family="JetBrains Mono,Consolas,monospace">http://&lt;pc-ip&gt;:47880</text>
+
+          <!-- WoL note -->
+          <rect x="16" y="286" width="220" height="132" rx="16" fill="rgba(242,239,230,.03)" stroke="rgba(242,239,230,.18)" stroke-dasharray="4 4"/>
+          <text x="34" y="316" font-size="13.5" font-weight="700" fill="#F2EFE6">Wake-on-LAN</text>
+          <text x="34" y="340" font-size="11.5" fill="#C7F24D" font-family="JetBrains Mono,Consolas,monospace">UDP 9 / 7 magic packets</text>
+          <text x="34" y="364" font-size="11.5" fill="#9BA08F">to known MACs on the LAN,</text>
+          <text x="34" y="382" font-size="11.5" fill="#9BA08F">relayed via another online</text>
+          <text x="34" y="400" font-size="11.5" fill="#9BA08F">YConnect PC if asleep.</text>
+
+          <!-- Phone -> PC links -->
+          <line x1="236" y1="106" x2="426" y2="118" stroke="#C7F24D" stroke-width="2" marker-end="url(#ar-lime)"/>
+          <text x="332" y="96" text-anchor="middle" font-size="12" fill="#C7F24D" font-family="JetBrains Mono,Consolas,monospace">HTTP 47880</text>
+          <line x1="236" y1="152" x2="426" y2="180" stroke="#F5B93B" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#ar-amber)"/>
+          <text x="332" y="199" text-anchor="middle" font-size="10.5" fill="#F5B93B" font-family="JetBrains Mono,Consolas,monospace">WS 47802 · Trusted LAN ON</text>
+
+          <!-- PC box -->
+          <rect x="430" y="22" width="290" height="416" rx="22" fill="#151812" stroke="rgba(242,239,230,.2)" stroke-width="1.5"/>
+          <text x="452" y="56" font-size="16" font-weight="700" fill="#F2EFE6">Windows PC</text>
+          <text x="452" y="76" font-size="11.5" fill="#9BA08F">YConnect.exe · single file</text>
+
+          <rect x="450" y="92" width="250" height="40" rx="10" fill="#1F2419"/>
+          <text x="466" y="117" font-size="13" font-weight="600" fill="#E8EADF">Desktop dashboard (WebView2)</text>
+          <rect x="450" y="140" width="250" height="40" rx="10" fill="#1F2419"/>
+          <text x="466" y="165" font-size="13" font-weight="600" fill="#E8EADF">HTTP :47880 · phone UI + API</text>
+          <rect x="450" y="188" width="250" height="40" rx="10" fill="#1F2419"/>
+          <text x="466" y="213" font-size="13" font-weight="600" fill="#E8EADF">Control :47800 · TLS / WSS</text>
+          <rect x="450" y="236" width="250" height="40" rx="10" fill="#1F2419"/>
+          <text x="466" y="261" font-size="13" font-weight="600" fill="#E8EADF">Bulk files :47801 · TLS</text>
+          <rect x="450" y="284" width="250" height="40" rx="10" fill="#1F2419"/>
+          <text x="466" y="309" font-size="13" font-weight="600" fill="#E8EADF">Discovery :47810 · UDP</text>
+          <rect x="450" y="332" width="250" height="40" rx="10" fill="rgba(245,185,59,.14)" stroke="rgba(245,185,59,.4)"/>
+          <text x="466" y="357" font-size="13" font-weight="600" fill="#F5C46B">Trusted LAN :47802 · opt-in</text>
+
+          <text x="452" y="398" font-size="11" fill="#9BA08F">identity · certs · inbox</text>
+          <text x="452" y="414" font-size="11" fill="#9BA08F">yconnect.db · audit log</text>
+
+          <!-- Second PC -->
+          <rect x="862" y="118" width="222" height="196" rx="18" fill="#1C2018" stroke="rgba(242,239,230,.2)" stroke-width="1.5"/>
+          <text x="973" y="156" text-anchor="middle" font-size="16" font-weight="700" fill="#F2EFE6">Second PC</text>
+          <text x="973" y="178" text-anchor="middle" font-size="12" fill="#9BA08F">YConnect.exe</text>
+          <text x="973" y="200" text-anchor="middle" font-size="11.5" fill="#9BA08F">PC ↔ PC mesh</text>
+          <text x="973" y="234" text-anchor="middle" font-size="12" fill="#C7F24D" font-family="JetBrains Mono,Consolas,monospace">TLS 47800 · 47801</text>
+          <text x="973" y="254" text-anchor="middle" font-size="11.5" fill="#A9B4FF" font-family="JetBrains Mono,Consolas,monospace">UDP 47810 beacons</text>
+          <text x="973" y="284" text-anchor="middle" font-size="11.5" fill="#9BA08F">paired key required</text>
+
+          <!-- PC -> second PC links -->
+          <line x1="720" y1="232" x2="858" y2="196" stroke="#C7F24D" stroke-width="2" marker-end="url(#ar-lime)"/>
+          <text x="790" y="180" text-anchor="middle" font-size="11" fill="#C7F24D" font-family="JetBrains Mono,Consolas,monospace">TLS 47800/47801</text>
+          <line x1="720" y1="300" x2="858" y2="264" stroke="#8E9BFF" stroke-width="2" stroke-dasharray="5 5" marker-start="url(#ar-blue)" marker-end="url(#ar-blue)"/>
+          <text x="790" y="316" text-anchor="middle" font-size="11" fill="#A9B4FF" font-family="JetBrains Mono,Consolas,monospace">UDP 47810</text>
+        </svg>
+      </div>
+      <div class="diagram-cap" aria-hidden="true">
+        <span><i></i>TLS / HTTP</span>
+        <span><i class="dash"></i>Plain WebSocket, only while Trusted LAN is on</span>
+        <span><i class="dash blue"></i>Signed UDP discovery beacons</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ VIDEO -->
+<section class="dark" id="video" aria-labelledby="video-title">
+  <div class="wrap">
+    <div class="video-grid">
+      <div class="video-wrap rv">
+        <video id="tourVideo" controls preload="metadata" playsinline poster="screenshots/dashboard-overview.png">
+          <source src="media/yconnect-overview.mp4" type="video/mp4">
+          Your browser cannot play this MP4. <a href="media/yconnect-overview.mp4">Open the video file</a> instead.
+        </video>
+      </div>
+      <div class="video-side rv d1">
+        <span class="sec-tag"><b>03</b>Video walkthrough</span>
+        <h2 id="video-title">Watch the whole system in 1:40.</h2>
+        <p>A narrated tour built from the real screenshots in this folder: how the PC, the phone web app, pairing, files, remote control, screen view, power and the installer fit together.</p>
+        <ul class="vmeta">
+          <li><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><span><b>1:40 · 9 chapters</b>English narration</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg><span><b>1280×720 · 30 fps</b>H.264 video, AAC audio</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg><span><b>Real UI</b>Captured with demo data</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>4.4 MB MP4</b>Plays offline, no streaming</span></li>
+        </ul>
+        <a class="btn btn-ghost" href="media/yconnect-overview.mp4" target="_blank" rel="noopener"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Open the MP4 directly</a>
+      </div>
+    </div>
+    <div class="chapters rv" aria-label="Video chapters — click to jump">
+      <button type="button" class="chap" data-t="0"><time>0:00</time><span><b>Intro</b><span>What YConnect is</span></span></button>
+      <button type="button" class="chap" data-t="12"><time>0:12</time><span><b>How it works</b><span>PC as server, phone as client, ports</span></span></button>
+      <button type="button" class="chap" data-t="29"><time>0:29</time><span><b>Pairing</b><span>QR / 6-digit code, scopes, Allow</span></span></button>
+      <button type="button" class="chap" data-t="40"><time>0:40</time><span><b>Files</b><span>Send, download, resume, verification</span></span></button>
+      <button type="button" class="chap" data-t="51"><time>0:51</time><span><b>Remote control</b><span>Trackpad, keys, paste, limits</span></span></button>
+      <button type="button" class="chap" data-t="63"><time>1:03</time><span><b>Screen view</b><span>Opt-in, PC consent, instant stop</span></span></button>
+      <button type="button" class="chap" data-t="73"><time>1:13</time><span><b>Power</b><span>10 s cancelable countdown, Wake-on-LAN</span></span></button>
+      <button type="button" class="chap" data-t="82"><time>1:22</time><span><b>Install &amp; uninstall</b><span>Startup, firewall, clean removal</span></span></button>
+      <button type="button" class="chap" data-t="94"><time>1:34</time><span><b>Outro</b><span>Recap and where to go next</span></span></button>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ DEEP DIVES -->
+<div class="deeps">
+
+  <!-- 01 PAIRING -->
+  <section class="deep" id="pairing" aria-labelledby="pairing-title">
+    <div class="wrap">
+      <div class="deep-head rv">
+        <span class="sec-tag"><b>04</b>Pairing</span>
+        <h2 id="pairing-title">Pair once. Nothing is trusted until you say so.</h2>
+        <p>Click <b>Pair a phone</b> on the PC and a 60-second window opens with a QR code and a 6-digit code. The phone opens the PC's web app, sends the code and waits — the PC decides what it is allowed to do.</p>
+      </div>
+      <div class="deep-body">
+        <ul class="blist rv">
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>60-second window</b>, one device per window, single-use 256-bit token plus a 6-digit code.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>5 wrong codes</b> per window; a token mismatch does not burn code attempts.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Scopes chosen at Allow</b> — Files, Remote control, Power. Screen view is never granted at pairing.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Ed25519 challenge–response</b> keys with a per-connection nonce; revoked devices are refused at every handshake.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Re-pairing is allowed</b> for a revoked phone with the same key — its row is reactivated and the audit history is kept.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>30-day bearer tokens</b> for the phone's HTTP API live in memory only; a restart drops them and revoking the device kills them.</span></li>
+        </ul>
+        <div class="mcluster rv d1">
+          <div class="m-row">
+            <figure class="shot">
+              <img src="screenshots/dashboard-pairing.png" width="1280" height="820" loading="lazy" alt="PC dialog titled Pair a device showing a QR code and a 6-digit pairing code with a countdown.">
+              <figcaption><b>PC — Pair a device.</b> QR code and 6-digit code, single-use, expiring after 60 seconds.</figcaption>
+            </figure>
+            <figure class="pfig">
+              <div class="phone"><img src="screenshots/phone-pairing.png" width="780" height="1688" loading="lazy" alt="Phone screen saying waiting for the PC to approve this phone."></div>
+              <figcaption class="pcap">Phone — waiting for approval</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 FILES -->
+  <section class="deep" id="files" aria-labelledby="files-title">
+    <div class="wrap">
+      <div class="deep-head rv">
+        <span class="sec-tag"><b>05</b>Files</span>
+        <h2 id="files-title">Files move like a local copy, not an upload.</h2>
+        <p>Send files from the phone to the PC inbox, pull files back, or push folders PC-to-PC over the TLS bulk channel. Drop files or folders onto the dashboard window and YConnect offers them to a paired device.</p>
+      </div>
+      <div class="deep-body">
+        <ul class="blist rv">
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Chunk digests, a root hash and atomic commit</b> — a file only becomes visible once it verifies.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Resume after a Wi-Fi drop</b> from 20 / 50 / 80% checkpoints instead of starting over.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Conflict policies:</b> keep both, overwrite or skip. The PC inbox keeps whatever the phone sends.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Path jail:</b> traversal, control characters and symlinks are rejected, and a remote device can never choose the destination root.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Pause, resume or cancel</b> from the dashboard with live progress, rate and ETA.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Disk full</b> is reported cleanly (HTTP 507 on the phone API) instead of leaving a half-written file.</span></li>
+        </ul>
+        <div class="mcluster rv d1">
+          <figure class="shot">
+            <img src="screenshots/dashboard-transfers.png" width="1280" height="820" loading="lazy" alt="Transfers page of the desktop dashboard listing active and finished transfers with progress bars, speed, ETA and pause buttons.">
+            <figcaption><b>Transfers.</b> Live rate, ETA, pause / resume / cancel, and the conflict policy for each offer.</figcaption>
+          </figure>
+          <div class="phones-row">
+            <figure class="pfig">
+              <div class="phone"><img src="screenshots/phone-files-send.png" width="780" height="1688" loading="lazy" alt="Phone Files screen with the Send to PC tab and an upload in progress."></div>
+              <figcaption class="pcap">Phone — Files → Send to PC</figcaption>
+            </figure>
+            <figure class="pfig">
+              <div class="phone"><img src="screenshots/phone-files-pc.png" width="780" height="1688" loading="lazy" alt="Phone Files screen showing files on the PC with download buttons."></div>
+              <figcaption class="pcap">Phone — Files → On the PC</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 REMOTE -->
+  <section class="deep" id="remote" aria-labelledby="remote-title">
+    <div class="wrap">
+      <div class="deep-head rv">
+        <span class="sec-tag"><b>06</b>Remote control</span>
+        <h2 id="remote-title">A trackpad, a keyboard and a clipboard in your browser.</h2>
+        <p>Remote control turns the phone into a trackpad and keyboard for the PC. The PC shows a coral banner the whole time, and the session stops on its own after 10 minutes of idle.</p>
+      </div>
+      <div class="deep-body">
+        <ul class="blist rv">
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Pointer Events trackpad</b> with 60 Hz move coalescing and a 120 input events/s cap per session.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Keys, modifiers and media keys</b>, plus clipboard paste that is write-only — it never reads the PC clipboard.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Native input helper:</b> <code>bin/yconnect-input.exe</code> on Windows, <code>xdotool</code> on Linux; hidden on macOS in 0.1.0.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Helper death stops the session</b> immediately — no auto-restart in the middle of a gesture.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Remote control needs the <code>remote</code> scope</b>, checked on every RPC; unknown methods are refused.</span></li>
+        </ul>
+        <div class="mcluster rv d1">
+          <div class="m-row">
+            <figure class="shot">
+              <img src="screenshots/dashboard-remote.png" width="1280" height="820" loading="lazy" alt="Remote and screen view page of the desktop dashboard showing session state, the coral control banner and per-device screen scope.">
+              <figcaption><b>Remote &amp; screen view.</b> Active session state, per-device screen scope and the consent controls.</figcaption>
+            </figure>
+            <figure class="pfig">
+              <div class="phone"><img src="screenshots/phone-remote.png" width="780" height="1688" loading="lazy" alt="Phone remote control screen with a trackpad area, modifier keys and clipboard paste."></div>
+              <figcaption class="pcap">Phone — trackpad, keys, paste</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 SCREEN VIEW -->
+  <section class="deep" id="screen" aria-labelledby="screen-title">
+    <div class="wrap">
+      <div class="deep-head rv">
+        <span class="sec-tag"><b>07</b>Screen view</span>
+        <h2 id="screen-title">Watching the screen takes two yeses.</h2>
+        <p>Screen view is off by default and never part of pairing. Enable it per device on the PC, and every session still waits for a 60-second consent prompt on the PC.</p>
+      </div>
+      <div class="deep-body">
+        <ul class="blist rv">
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>1280×720 JPEG frames at up to 4 fps</b> — a live preview, not a video stream.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Frames are deleted right after they are sent</b>; the audit log stores counters, never pixels or input events.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Paused while the pairing card is open</b> — the pairing code is never captured.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Stops on Stop, lock, disconnect, revoke or shutdown</b>; nothing is captured while consent is pending, and an expired prompt denies.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Capture workers:</b> <code>tools/capture_worker.ps1</code> on Windows, <code>ffmpeg x11grab</code> on Linux; hidden on macOS in 0.1.0.</span></li>
+        </ul>
+        <div class="mcluster rv d1">
+          <div class="m-row">
+            <figure class="pfig">
+              <div class="phone"><img src="screenshots/phone-screen-view.png" width="780" height="1688" loading="lazy" alt="Phone screen view page showing a live consent-gated preview of the PC desktop."></div>
+              <figcaption class="pcap">Phone — consent-gated preview</figcaption>
+            </figure>
+            <div class="mock-consent" role="group" aria-label="Illustration of the consent prompt shown on the PC">
+              <div class="mc-head">
+                <span class="mc-ic"><svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg></span>
+                <div><b>Screen view request</b><span>Pixel 9 · 192.168.0.31</span></div>
+              </div>
+              <p>Allow this phone to view this screen for the next session? A banner stays on screen while it is active, and you can stop it at any time.</p>
+              <div class="mc-actions">
+                <span class="mc-btn primary">Allow for this session</span>
+                <span class="mc-btn">Deny</span>
+                <span class="mc-timer">0:60</span>
+              </div>
+              <span class="mc-note">Illustration of the prompt on the PC. Nothing is captured while it is pending, and it expires after 60 seconds.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 POWER -->
+  <section class="deep" id="power" aria-labelledby="power-title">
+    <div class="wrap">
+      <div class="deep-head rv">
+        <span class="sec-tag"><b>08</b>Power &amp; wake</span>
+        <h2 id="power-title">Shut it down from the sofa. Change your mind in ten seconds.</h2>
+        <p>Lock, sleep, restart or shut down the PC from the phone. Every action is allow-listed, runs behind a 10-second cancelable countdown on the PC, and asks again if a transfer is running.</p>
+      </div>
+      <div class="deep-body">
+        <ul class="blist rv">
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Power actions need the <code>power</code> scope</b>; <code>power.cancel</code> stops the countdown without executing anything.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Active transfers require explicit confirmation</b> before the PC will go down.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Allow-listed actions only:</b> lock, sleep, restart, shut down — nothing arbitrary reaches the shell.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Wake-on-LAN</b> sends magic packets on UDP 9 / 7 to known MACs only, relayed through another online YConnect PC when the target is asleep.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Every action is audited</b> in Activity with who, what and when.</span></li>
+        </ul>
+        <div class="mcluster rv d1">
+          <div class="m-row">
+            <figure class="shot">
+              <img src="screenshots/dashboard-power.png" width="1280" height="820" loading="lazy" alt="Power and wake page of the desktop dashboard listing lock, sleep, restart and shut down with the countdown and wake targets.">
+              <figcaption><b>Power &amp; wake.</b> Allow-listed actions, the cancelable countdown and wake targets on the LAN.</figcaption>
+            </figure>
+            <figure class="pfig">
+              <div class="phone"><img src="screenshots/phone-power.png" width="780" height="1688" loading="lazy" alt="Phone power screen with lock, sleep, restart and shut down buttons."></div>
+              <figcaption class="pcap">Phone — Power with countdown</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ============================================================ DASHBOARD TOUR -->
+<section class="band" id="tour" aria-labelledby="tour-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>09</b>Desktop dashboard</span>
+      <h2 id="tour-title">Seven pages. One native window.</h2>
+      <p class="sec-lede">The PC app is a WebView2 window with a left rail: Overview, Devices, Transfers, Remote, Power, Activity and Settings. Close it and it waits in the taskbar; quit for real from Settings. Pick a page to preview it.</p>
+    </div>
+    <div class="tour rv">
+      <div class="tour-tabs" role="tablist" aria-label="Desktop dashboard pages">
+        <button type="button" class="ttab active" role="tab" aria-selected="true" data-img="screenshots/dashboard-overview.png" data-w="1280" data-h="820" data-title="Overview" data-desc="This PC, nearby devices, active transfers, drive space and the node's key fingerprint." data-alt="Overview page: Studio-PC online, a paired Pixel 9, an active transfer at 59.1 MB/s and drive space."><span class="tnum">01</span><span class="tmeta"><b>Overview</b><span>This PC, devices, transfers, drives</span></span></button>
+        <button type="button" class="ttab" role="tab" aria-selected="false" data-img="screenshots/dashboard-devices.png" data-w="1280" data-h="820" data-title="Devices" data-desc="Paired phones and PCs, their granted scopes, online state, and Manage / Revoke actions." data-alt="Devices page listing the paired Pixel 9 with its scopes and management buttons."><span class="tnum">02</span><span class="tmeta"><b>Devices</b><span>Paired phones, scopes, revoke</span></span></button>
+        <button type="button" class="ttab" role="tab" aria-selected="false" data-img="screenshots/dashboard-transfers.png" data-w="1280" data-h="820" data-title="Transfers" data-desc="Every transfer with progress, rate, ETA, pause, resume, cancel and the conflict policy for each offer." data-alt="Transfers page with active and finished transfers, progress bars and pause buttons."><span class="tnum">03</span><span class="tmeta"><b>Transfers</b><span>Progress, rate, pause, resume</span></span></button>
+        <button type="button" class="ttab" role="tab" aria-selected="false" data-img="screenshots/dashboard-remote.png" data-w="1280" data-h="820" data-title="Remote" data-desc="Remote control session state, the screen-view scope per device and the consent controls." data-alt="Remote and screen view page with session state and consent controls."><span class="tnum">04</span><span class="tmeta"><b>Remote</b><span>Control sessions and screen consent</span></span></button>
+        <button type="button" class="ttab" role="tab" aria-selected="false" data-img="screenshots/dashboard-power.png" data-w="1280" data-h="820" data-title="Power" data-desc="Allow-listed power actions, the 10-second cancelable countdown and Wake-on-LAN targets." data-alt="Power and wake page with lock, sleep, restart, shut down and wake targets."><span class="tnum">05</span><span class="tmeta"><b>Power</b><span>Actions, countdown, wake targets</span></span></button>
+        <button type="button" class="ttab" role="tab" aria-selected="false" data-img="screenshots/dashboard-activity.png" data-w="1280" data-h="820" data-title="Activity" data-desc="A plain-language audit of pairings, transfers, remote sessions, screen consents and power actions." data-alt="Activity page showing an audit log of pairings, transfers and power actions with readable labels."><span class="tnum">06</span><span class="tmeta"><b>Activity</b><span>Plain-language audit log</span></span></button>
+        <button type="button" class="ttab" role="tab" aria-selected="false" data-img="screenshots/dashboard-settings.png" data-w="1280" data-h="1220" data-title="Settings" data-desc="Device name, shared folders, Trusted LAN, start minimized, Start with Windows, close-button behaviour, Windows Firewall rules and Quit YConnect." data-alt="Settings page with device name, shared folders, Trusted LAN, startup options, Windows Firewall card and Quit YConnect."><span class="tnum">07</span><span class="tmeta"><b>Settings</b><span>Startup, firewall, Trusted LAN, quit</span></span></button>
+      </div>
+      <div class="tour-view">
+        <figure>
+          <div class="win">
+            <div class="win-bar">
+              <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="win-title" id="tourTitle">Overview</span>
+              <span class="win-tag" id="tourTag">Page 1 / 7</span>
+            </div>
+            <img id="tourImg" src="screenshots/dashboard-overview.png" width="1280" height="820" alt="Overview page: Studio-PC online, a paired Pixel 9, an active transfer at 59.1 MB/s and drive space.">
+          </div>
+          <figcaption class="tour-cap" aria-live="polite"><b id="tourCapTitle">Overview</b><span id="tourCapDesc">This PC, nearby devices, active transfers, drive space and the node's key fingerprint.</span></figcaption>
+        </figure>
+        <p class="tour-note">Screenshots are the real UI captured with demo data: a PC named Studio-PC paired with a Pixel 9.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ PHONE TOUR -->
+<section class="dark" id="phone" aria-labelledby="phone-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>10</b>Phone web app</span>
+      <h2 id="phone-title">No app store. No install. Just the PC's address.</h2>
+      <p class="sec-lede">Open <code>http://&lt;pc-ip&gt;:47880/</code> on the same Wi-Fi and add it to your home screen. The PWA is served by the PC itself — Android Chrome or Edge recommended. Eight screens, one thumb-friendly flow.</p>
+    </div>
+    <div class="phones-grid">
+      <figure class="pfig rv">
+        <div class="phone"><img src="screenshots/phone-home.png" width="780" height="1688" loading="lazy" alt="Phone home screen with node status, LAN ping, quick actions for Send, Remote, Lock and Sleep, and recent files."></div>
+        <figcaption class="pcap"><b>Home</b><span>Node status, LAN ping, quick actions and recent files.</span></figcaption>
+      </figure>
+      <figure class="pfig rv d1">
+        <div class="phone"><img src="screenshots/phone-files-send.png" width="780" height="1688" loading="lazy" alt="Phone Files screen on the Send to PC tab with an upload in progress."></div>
+        <figcaption class="pcap"><b>Files → Send to PC</b><span>Pick files and upload them to the PC inbox with resume.</span></figcaption>
+      </figure>
+      <figure class="pfig rv d2">
+        <div class="phone"><img src="screenshots/phone-files-pc.png" width="780" height="1688" loading="lazy" alt="Phone Files screen on the On the PC tab with files available to download."></div>
+        <figcaption class="pcap"><b>Files → On the PC</b><span>Download what you sent, or what the PC shares.</span></figcaption>
+      </figure>
+      <figure class="pfig rv d3">
+        <div class="phone"><img src="screenshots/phone-remote.png" width="780" height="1688" loading="lazy" alt="Phone remote control screen with a trackpad, modifier keys and clipboard paste."></div>
+        <figcaption class="pcap"><b>Remote</b><span>Trackpad, keys, modifiers and clipboard paste.</span></figcaption>
+      </figure>
+      <figure class="pfig rv">
+        <div class="phone"><img src="screenshots/phone-screen-view.png" width="780" height="1688" loading="lazy" alt="Phone screen view page showing a consent-gated live preview of the PC screen."></div>
+        <figcaption class="pcap"><b>Screen view</b><span>Live preview only after the PC consents.</span></figcaption>
+      </figure>
+      <figure class="pfig rv d1">
+        <div class="phone"><img src="screenshots/phone-power.png" width="780" height="1688" loading="lazy" alt="Phone power screen with lock, sleep, restart and shut down actions."></div>
+        <figcaption class="pcap"><b>Power</b><span>Lock, sleep, restart, shut down — with a countdown.</span></figcaption>
+      </figure>
+      <figure class="pfig rv d2">
+        <div class="phone"><img src="screenshots/phone-pairing.png" width="780" height="1688" loading="lazy" alt="Phone pairing screen waiting for the PC to approve this phone."></div>
+        <figcaption class="pcap"><b>Pairing</b><span>Waiting for the PC to approve this phone.</span></figcaption>
+      </figure>
+      <figure class="pfig rv d3">
+        <div class="phone"><img src="screenshots/phone-pair.png" width="780" height="1688" loading="lazy" alt="Phone add a PC screen with a 6-digit code entry field."></div>
+        <figcaption class="pcap"><b>Add a PC</b><span>Enter the 6-digit code shown on the PC.</span></figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ ARCHITECTURE -->
+<section id="architecture" aria-labelledby="arch-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>11</b>Architecture</span>
+      <h2 id="arch-title">Five ports. Private profile only.</h2>
+      <p class="sec-lede">Everything runs on the PC and talks over the LAN. The phone talks HTTP to the PWA server and — only when you turn on Trusted LAN — a plain WebSocket for control. There is no server on the internet.</p>
+    </div>
+    <div class="arch-grid">
+      <div class="table-card rv">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Port</th><th scope="col">Proto</th><th scope="col">Purpose</th><th scope="col">Firewall rule</th></tr></thead>
+            <tbody>
+              <tr><td class="port">47800</td><td>TCP</td><td>Control channel (TLS / WSS) — native shell, PC ↔ PC</td><td><span class="pill">YConnect Control (private)</span></td></tr>
+              <tr><td class="port">47801</td><td>TCP</td><td>Bulk file transfer (TLS)</td><td><span class="pill">YConnect Control (private)</span></td></tr>
+              <tr><td class="port">47880</td><td>TCP</td><td>Phone UI + HTTP upload / download API</td><td><span class="pill">YConnect UI (private)</span></td></tr>
+              <tr><td class="port">47810</td><td>UDP</td><td>Signed discovery beacons</td><td><span class="pill">YConnect Discovery (private)</span></td></tr>
+              <tr><td class="port">47802</td><td>TCP</td><td>Plain-WS control — <b>only while Trusted LAN is on</b></td><td><span class="pill warn">YConnect Trusted LAN (private)</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note"><b>Outbound:</b> UDP 9 / 7 for Wake-on-LAN magic packets. No other ports. Every firewall rule is asserted to be <code>profile=private</code> — never public, never any.</p>
+      </div>
+      <div class="proto-grid">
+        <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><h3>Transport</h3><p>TLS on the control channel (47800) and bulk channel (47801). The phone UI and its API are plain HTTP on 47880 in 0.1.0.</p></div>
+        <div class="proto rv d1"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg><h3>Identity</h3><p>An Ed25519 key pair per PC and per phone in <code>&lt;data&gt;\identity</code>; the TLS certificate is generated on first run by <code>tools\make-cert.ps1</code>.</p></div>
+        <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-wifi"/></svg><h3>Discovery</h3><p>Signed UDP beacons on 47810. Tampered or foreign beacons are rejected; nothing is broadcast beyond the LAN.</p></div>
+        <div class="proto rv d1"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><h3>Transfer engine</h3><p>Chunk digests, a root hash, atomic commit and resume checkpoints at 20 / 50 / 80%. Symlinks are never followed.</p></div>
+        <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><h3>Sessions</h3><p>Control idle 15 min, remote control 10 min, pairing window 60 s, screen consent 60 s. One live session per device — the oldest is evicted.</p></div>
+        <div class="proto rv d1"><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg><h3>Limits</h3><p>Pairing: 5 wrong codes per window. Remote input: 120 events/s per session. Power: 10 s countdown. Revoking a device kills sessions, transfers and tokens.</p></div>
+      </div>
+    </div>
+    <div class="warnbox rv">
+      <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+      <div>
+        <b>Trusted LAN mode is off by default — turn it on only on a network you trust.</b>
+        <p>Turning it on opens plain, unencrypted WebSocket port 47802 so phones that cannot validate the self-signed TLS certificate can still control the PC. Anyone on the same network can then read and inject that traffic. Turning it off closes the port, cuts every plain-WS session immediately and removes the 47802 firewall rule.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ SECURITY -->
+<section class="dark" id="security" aria-labelledby="sec-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>12</b>Security</span>
+      <h2 id="sec-title">Built for a LAN you already trust. Guarded like you don't.</h2>
+      <p class="sec-lede">YConnect assumes the PC and the phone share a network you trust at least as much as your Wi-Fi password — then still checks scopes, consent and keys on every single call.</p>
+    </div>
+    <div class="sec-grid">
+      <div class="ncard rv">
+        <h3><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>Defends against</h3>
+        <ul class="nlist">
+          <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Other devices on the LAN that are not paired — no access without a paired device key, signed discovery, no default credentials.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>A paired device exceeding its scopes — every RPC checks the granted scopes; unknown methods are refused.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Revoked devices — sessions, remote control, screen view, unfinished transfers, staging files and HTTP tokens all die immediately.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Path traversal and symlink escapes in file offers, manifests and downloads.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>A phone silently watching the screen or running power actions — consent per session, cancelable countdown.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Accidental exposure on public networks — private-profile firewall rules, Trusted LAN off by default with explicit confirmation.</span></li>
+        </ul>
+      </div>
+      <div class="ncard rv d1">
+        <h3><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>Doesn't pretend to stop</h3>
+        <ul class="nlist bad">
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Someone with access to the PC's user account or files.</b> YConnect runs as you; it cannot defend the machine from its own user.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>A compromised phone that was legitimately paired.</b> Revoke it on the PC — that cuts everything at once.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>A network attacker reading plain HTTP</b> on port 47880. The phone UI is plain HTTP by design in 0.1.0 — do not use it on public Wi-Fi.</span></li>
+        </ul>
+        <p style="margin-top:16px;font-size:12.5px;color:var(--night-muted);line-height:1.55">Screen view, remote input and clipboard paste are never written to logs: the audit trail stores actions and counters only.</p>
+      </div>
+      <div class="ncard rv d2">
+        <h3><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Phase 10 review</h3>
+        <div class="nstats">
+          <div class="nstat"><b>41</b><span>checklist items verified OK across 10 areas</span></div>
+          <div class="nstat coral"><b>1</b><span>accepted risk: plain HTTP phone UI in 0.1.0</span></div>
+          <div class="nstat"><b>0</b><span>secrets in logs, audit or app state</span></div>
+          <div class="nstat"><b>4</b><span>documented gaps for the next release</span></div>
+        </div>
+        <a class="nmore" href="../SECURITY.md">Read SECURITY.md — full checklist &amp; threat model <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </div>
+    </div>
+    <div class="gap-grid">
+      <div class="gap rv"><span class="gn">GAP 01</span><b>Plain HTTP phone UI</b><p>The PWA shell, upload and download API on :47880 are unencrypted. TLS with a trusted certificate is the next planned step.</p></div>
+      <div class="gap rv d1"><span class="gn">GAP 02</span><b>30-day bearer tokens</b><p>HTTP tokens live in memory only — cleared on restart and revoked with the device — but are not hashed at rest because they never reach disk.</p></div>
+      <div class="gap rv d2"><span class="gn">GAP 03</span><b>Trusted LAN is unencrypted</b><p>Plain WebSocket on 47802 is protected only by being off by default and requiring an explicit confirmation with warning.</p></div>
+      <div class="gap rv d3"><span class="gn">GAP 04</span><b>Firewall needs admin</b><p>A non-elevated session cannot add rules; the app reports <code>needs_admin</code> with the exact <code>netsh</code> commands to run.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ INSTALL -->
+<section class="band" id="install" aria-labelledby="install-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>13</b>Install</span>
+      <h2 id="install-title">Running in under a minute. No admin needed.</h2>
+      <p class="sec-lede">Three ways to get it: the portable zip with a per-user installer, the single executable, or the source. Everything is checksummed in <code>dist\SHA256SUMS.txt</code>.</p>
+    </div>
+
+    <div class="dl-grid" id="download">
+      <article class="dl rv">
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></span><div><h3>Portable zip</h3><div class="dl-meta">YConnect-0.1.0-portable-win-x64.zip · 24.0 MB</div></div></div>
+        <p>Extract anywhere, then run <code>install.ps1</code> for the per-user install or launch <code>YConnect.exe</code> straight from the folder.</p>
+        <div class="hash"><code>dc1a007080fa6232140a63b61f9b3c74ef203e1044a99a8f9ca1f0ba6924cbd1</code><button type="button" class="copy" data-copy="dc1a007080fa6232140a63b61f9b3c74ef203e1044a99a8f9ca1f0ba6924cbd1">Copy</button></div>
+        <a class="dl-link" href="https://github.com/needyamin/YConnect/releases" target="_blank" rel="noopener">Download from GitHub <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </article>
+      <article class="dl rv d1">
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-cpu"/></svg></span><div><h3>Single executable</h3><div class="dl-meta">YConnect-0.1.0-win-x64/YConnect.exe · 26.6 MB</div></div></div>
+        <p>One file with the Spid3r 1.7.2 runtime bundled and the UI payload embedded. Data lives in <code>.\data</code> next to it.</p>
+        <div class="hash"><code>5c5c5ea6fc90188e50c013cd84fa42d73cdb8508917aeb313bf4f188790643df</code><button type="button" class="copy" data-copy="5c5c5ea6fc90188e50c013cd84fa42d73cdb8508917aeb313bf4f188790643df">Copy</button></div>
+        <a class="dl-link" href="https://github.com/needyamin/YConnect/releases" target="_blank" rel="noopener">Download from GitHub <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </article>
+      <article class="dl rv d2">
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg></span><div><h3>Source · MIT</h3><div class="dl-meta">github.com/needyamin/YConnect · tag v0.1.0</div></div></div>
+        <p>Built in Spid3r 1.7.2. Clone, check, test and package with <code>tools\build.ps1</code> — the whole pipeline is three commands.</p>
+        <div class="hash"><code>git clone https://github.com/needyamin/YConnect.git</code><button type="button" class="copy" data-copy="git clone https://github.com/needyamin/YConnect.git">Copy</button></div>
+        <a class="dl-link" href="https://github.com/needyamin/YConnect" target="_blank" rel="noopener">Open the repository <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </article>
+    </div>
+    <div class="verify rv">
+      <span>Verify before you run:</span>
+      <code>certutil -hashfile YConnect-0.1.0-portable-win-x64.zip SHA256</code>
+      <span>and compare with <code>dist\SHA256SUMS.txt</code>.</span>
+    </div>
+
+    <div class="opt-grid">
+      <div class="opt rv">
+        <div class="opt-head"><span class="opt-badge">Recommended</span><h3>Option A — installer</h3></div>
+        <p>Per-user install to <code>%LOCALAPPDATA%\Programs\YConnect</code> with an install marker, a Start Menu shortcut and data in <code>%LOCALAPPDATA%\YConnect</code>. <b>No administrator rights are needed.</b></p>
+        <ol>
+          <li>Download the portable zip and verify it against <code>SHA256SUMS.txt</code>.</li>
+          <li>Extract the zip anywhere and run:</li>
+        </ol>
+        <div class="code"><code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code><button type="button" class="copy" data-copy="powershell -ExecutionPolicy Bypass -File .\install.ps1">Copy</button></div>
+        <ol start="3">
+          <li>Firewall rules (private profile only) need elevation. The installer tries and, if the prompt is not elevated, tells you what to run — or open <b>Settings → Windows Firewall → Add rules</b> later.</li>
+        </ol>
+        <div class="table-wrap" style="margin-top:16px;border:1px solid var(--line);border-radius:14px">
+          <table class="switches">
+            <thead><tr><th scope="col">Switch</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><td>-Autostart</td><td>Start with Windows, minimized (writes the per-user Run entry).</td></tr>
+              <tr><td>-TrustedLan</td><td>Also add the 47802 plain-WebSocket firewall rule.</td></tr>
+              <tr><td>-NoFirewall</td><td>Skip adding firewall rules entirely.</td></tr>
+              <tr><td>-NoStartMenu</td><td>Do not create the Start Menu shortcut.</td></tr>
+              <tr><td>-Dir &lt;path&gt;</td><td>Install to a custom folder instead of <code>%LOCALAPPDATA%\Programs\YConnect</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="opt rv d1">
+        <div class="opt-head"><span class="opt-badge ghost">Zero footprint</span><h3>Option B — portable</h3></div>
+        <p>Run <code>YConnect.exe</code> straight from the extracted folder, or double-click <code>start.bat</code> in the workspace root — it finds the built exe or the installed copy, refuses to start a second instance, and opens the app.</p>
+        <ul class="blist" style="margin-top:16px">
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Data lives in <code>.\data</code></b> next to the exe — handy for a USB stick or a quick test.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Nothing is registered</b> except the firewall rules you add from Settings.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>First launch</b> creates the TLS certificate with <code>tools\make-cert.ps1</code> (current user only) into <code>&lt;data&gt;\certs\</code>, then opens the dashboard.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Phone side needs nothing installed</b> — just the browser at <code>http://&lt;pc-ip&gt;:47880/</code>.</span></li>
+        </ul>
+        <div class="code wrap" style="margin-top:18px"><code>start.bat                  :: workspace root — finds the exe or installed copy
+YConnect.exe               :: portable folder, data in .\data
+YConnect.exe --minimized   :: start in the taskbar</code></div>
+      </div>
+    </div>
+
+    <div class="extra-grid">
+      <div class="xcard rv">
+        <h3><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>Startup &amp; window</h3>
+        <ul>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Close button minimizes</b> to the taskbar by default; quit for real from <b>Settings → Quit YConnect</b>.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Start with Windows</b> is per-user, off by default and disabled until installed: <code>HKCU\…\Run\YConnect</code> = <code>"&lt;exe&gt;" --minimized</code>.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Single instance</b> — launching again just focuses the running app.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Demo data</b> only appears in these screenshots; a real install starts empty.</span></li>
+        </ul>
+      </div>
+      <div class="xcard rv d1">
+        <h3><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>Windows Firewall</h3>
+        <p>Private-profile rules named <code>YConnect *</code>: Control (47800 + 47801), UI (47880), Discovery (47810) and Trusted LAN (47802, only while Trusted LAN is on).</p>
+        <ul>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Settings → Windows Firewall</b> has Check, Add rules and Remove, shows the exact <code>netsh</code> preview, and tells you when elevation is needed.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Scriptable too:</b> <code>tools\firewall.ps1 status | add [-TrustedLan] | remove</code>.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Never public:</b> rules are created for the private profile only and tests assert it.</span></li>
+        </ul>
+      </div>
+      <div class="xcard rv d2">
+        <h3><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>Uninstall cleanly</h3>
+        <p>Removes running processes, the HKCU Run entry, the YConnect firewall rules, the Start Menu shortcut, the install folder and <code>%LOCALAPPDATA%\YConnect</code>.</p>
+        <div class="code wrap"><code>powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\YConnect\uninstall.ps1"</code><button type="button" class="copy" data-copy="powershell -ExecutionPolicy Bypass -File &quot;$env:LOCALAPPDATA\Programs\YConnect\uninstall.ps1&quot;">Copy</button></div>
+        <ul>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b><code>-KeepData</code></b> keeps devices and transfers; <b><code>-KeepFirewall</code></b> leaves the rules.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Verified:</b> the script checks each item and exits non-zero if anything is left behind.</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="live-wrap rv">
+      <div class="live-head">
+        <h3>Where things live</h3>
+        <span><code>YCONNECT_HOME</code> overrides the data folder · <code>YCONNECT_APP_DIR</code> overrides the app folder (used by tests)</span>
+      </div>
+      <div class="table-card">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">What</th><th scope="col">Installed</th><th scope="col">Portable / dev</th></tr></thead>
+            <tbody>
+              <tr><td><b>App files</b></td><td><code>%LOCALAPPDATA%\Programs\YConnect</code></td><td>extracted folder / repo</td></tr>
+              <tr><td><b>Data</b></td><td><code>%LOCALAPPDATA%\YConnect</code></td><td><code>.\data</code></td></tr>
+              <tr><td><b>Certs</b></td><td><code>&lt;data&gt;\certs</code> — server.p12, server.cer, pass.txt</td><td>same</td></tr>
+              <tr><td><b>Identity</b></td><td><code>&lt;data&gt;\identity</code> — Ed25519 key pair</td><td>same</td></tr>
+              <tr><td><b>Inbox</b></td><td><code>&lt;data&gt;\inbox</code></td><td>same</td></tr>
+              <tr><td><b>Database</b></td><td><code>&lt;data&gt;\yconnect.db</code> — devices, transfers, audit</td><td>same</td></tr>
+              <tr><td><b>Autostart</b></td><td><code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YConnect</code></td><td>—</td></tr>
+              <tr><td><b>Firewall</b></td><td>Rules named <code>YConnect *</code>, private profile only</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ PLATFORMS -->
+<section id="platforms" aria-labelledby="plat-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>14</b>Platforms &amp; limits</span>
+      <h2 id="plat-title">Windows first. Linux and macOS run from source.</h2>
+      <p class="sec-lede">The release artifacts are Windows x64 only. The same source runs on Linux and macOS through Spid3r, with a few features hidden where the native adapters are not finished yet.</p>
+    </div>
+    <div class="plat-grid">
+      <div class="table-card rv">
+        <div class="table-wrap">
+          <table style="min-width:640px">
+            <thead><tr><th scope="col">Platform</th><th scope="col">Desktop app</th><th scope="col">Installer</th><th scope="col">Phone PWA</th><th scope="col">Remote control</th><th scope="col">Screen view</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><b>Windows 10/11 x64</b></td>
+                <td><span class="pill ok">Yes — bundled exe</span></td>
+                <td><code>install.ps1</code></td>
+                <td><span class="pill ok">Yes — HTTP :47880</span></td>
+                <td><code>bin/yconnect-input.exe</code></td>
+                <td><code>tools/capture_worker.ps1</code></td>
+              </tr>
+              <tr>
+                <td><b>Linux</b></td>
+                <td>Source only — <code>spid3r run</code></td>
+                <td>No</td>
+                <td><span class="pill ok">Yes</span></td>
+                <td><code>xdotool</code></td>
+                <td><code>ffmpeg x11grab</code></td>
+              </tr>
+              <tr>
+                <td><b>macOS</b></td>
+                <td>Source only — <code>spid3r run</code></td>
+                <td>No</td>
+                <td><span class="pill ok">Yes</span></td>
+                <td><span class="pill warn">Hidden in 0.1.0</span></td>
+                <td><span class="pill warn">Hidden in 0.1.0</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note"><b>Release artifacts:</b> Windows x64 only — <code>YConnect-0.1.0-win-x64\YConnect.exe</code> and <code>YConnect-0.1.0-portable-win-x64.zip</code>.</p>
+      </div>
+      <div class="limits rv d1">
+        <h3><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>Known limitations (v0.1.0)</h3>
+        <ul>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Phone UI is plain HTTP</b> on the LAN — no installable HTTPS PWA or offline service worker yet. Camera QR scanning needs HTTPS, so type the 6-digit code on the phone.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>No access from outside the LAN:</b> no relay, no port forwarding, no cloud.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>The executable is not code-signed,</b> so SmartScreen may warn on first run — <i>More info → Run anyway</i>.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Firewall rules need an elevated prompt;</b> the app reports this and shows the exact <code>netsh</code> commands when it cannot add them.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>macOS:</b> remote control and screen view are hidden in 0.1.0.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Only Windows x64 release builds</b> are produced.</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ QUALITY -->
+<section class="dark" id="quality" aria-labelledby="quality-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>15</b>Quality</span>
+      <h2 id="quality-title">Tested like a release, not a demo.</h2>
+      <p class="sec-lede">Sixteen automated suites, two browser harnesses and a clean-room install/uninstall run on Windows back every claim on this page.</p>
+    </div>
+    <div class="stats">
+      <div class="stat rv"><b>16</b><span>automated test suites in the matrix runner</span></div>
+      <div class="stat rv d1"><b>217</b><span>test cases, all passing on v0.1.0</span></div>
+      <div class="stat rv d2"><b>181</b><span>desktop dashboard checks in Chromium</span></div>
+      <div class="stat rv d3"><b>170</b><span>phone PWA end-to-end checks against a live harness</span></div>
+    </div>
+    <div class="q-grid">
+      <div class="qcard rv">
+        <h3>What the suites cover</h3>
+        <p>Pairing, discovery and RPC, protocol and framing, the path jail, transfer planning, remote guard, screen guard, power guard, the PWA API, packaging, live packaging, fault injection and a smoke run — plus the desktop dashboard in Chromium and the phone PWA end to end against a real running node.</p>
+        <p>A clean-room run on Windows exercised install → first-run certificate → serve the PWA → uninstall while running → verified no leftovers.</p>
+        <div class="pills">
+          <span class="qpill">desktop_test</span><span class="qpill">package_test</span><span class="qpill">package_live_test</span><span class="qpill">fault_test</span><span class="qpill">transfer_plan_test</span><span class="qpill">pairing_test</span><span class="qpill">pwa_api_test</span><span class="qpill">remote_guard_test</span><span class="qpill">screen_guard_test</span><span class="qpill">power_guard_test</span><span class="qpill">path_jail_test</span><span class="qpill">discovery_rpc_test</span><span class="qpill">protocol_test</span><span class="qpill">framing_test</span><span class="qpill">manifest_test</span><span class="qpill">smoke_test</span>
+        </div>
+      </div>
+      <div class="qcard rv d1">
+        <h3>Build from source</h3>
+        <p>Requires Spid3r 1.7.2 on PATH (or <code>%LOCALAPPDATA%\Programs\Spid3r\spid3r.exe</code>).</p>
+        <div class="code"><code>spid3r check src
+spid3r run tests/desktop_test.matrix
+powershell -ExecutionPolicy Bypass -File tools\build.ps1</code><button type="button" class="copy" data-copy="spid3r check src&#10;spid3r run tests/desktop_test.matrix&#10;powershell -ExecutionPolicy Bypass -File tools\build.ps1">Copy</button></div>
+        <p><code>tools\build.ps1</code> type-checks, runs the suites, compiles bytecode, builds the single-file <code>YConnect.exe</code> (runtime bundled, UI embedded), stages <code>ui\</code>, <code>tools\</code> and <code>bin\</code>, copies the docs and screenshots, zips the portable folder and writes <code>dist\SHA256SUMS.txt</code>.</p>
+        <p>Dev run without building: <code>spid3r gui src/main.matrix --html ui/desktop/index.html</code> — add <code>--dry-run</code> for the sandboxed preview context, which needs no disk, env or network.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ DOCS -->
+<section class="band" id="docs" aria-labelledby="docs-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-tag"><b>16</b>Documentation</span>
+      <h2 id="docs-title">Everything written down, next to the app.</h2>
+      <p class="sec-lede">The same files ship inside the portable folder under <code>docs\</code>, so the help travels with the software.</p>
+    </div>
+    <div class="doc-grid">
+      <a class="doc rv" href="../README.md">
+        <div class="doc-top"><span class="doc-ic"><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg></span><span class="ext">Markdown</span></div>
+        <h3>README</h3>
+        <p>The 60-second tour, video chapters, all screenshots, install and uninstall, pairing details, ports, where things live, OS support and limitations.</p>
+        <span class="go">Open README.md <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+      </a>
+      <a class="doc rv d1" href="../SECURITY.md">
+        <div class="doc-top"><span class="doc-ic"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg></span><span class="ext">Markdown</span></div>
+        <h3>SECURITY</h3>
+        <p>Threat model, the 41-item Phase 10 review checklist across secrets, Trusted LAN, auth, pairing, paths, HTTP API, power, remote, screen view and network, plus the known gaps.</p>
+        <span class="go">Open SECURITY.md <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+      </a>
+      <a class="doc rv d2" href="../TROUBLESHOOTING.md">
+        <div class="doc-top"><span class="doc-ic"><svg class="ic" aria-hidden="true"><use href="#i-wrench"/></svg></span><span class="ext">Markdown</span></div>
+        <h3>TROUBLESHOOTING</h3>
+        <p>Install and uninstall, starting and autostart, certificates, phone cannot connect, transfers, remote control / screen view / power, and where the logs live.</p>
+        <span class="go">Open TROUBLESHOOTING.md <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+      </a>
+      <a class="doc rv" href="../CHANGELOG.md">
+        <div class="doc-top"><span class="doc-ic"><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg></span><span class="ext">Markdown</span></div>
+        <h3>CHANGELOG</h3>
+        <p>0.1.0 highlights, the Activity log fix, security changes in the release, testing summary and known limitations — dated 2026-12-17.</p>
+        <span class="go">Open CHANGELOG.md <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+      </a>
+      <a class="doc rv d1" href="media/yconnect-overview.mp4" target="_blank" rel="noopener">
+        <div class="doc-top"><span class="doc-ic"><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg></span><span class="ext">MP4 · 1:40</span></div>
+        <h3>Overview video</h3>
+        <p>The narrated walkthrough in 1280×720 H.264/AAC — intro, how it works, pairing, files, remote, screen view, power, install and outro.</p>
+        <span class="go">Play yconnect-overview.mp4 <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+      </a>
+      <a class="doc rv d2" href="https://github.com/needyamin/YConnect" target="_blank" rel="noopener">
+        <div class="doc-top"><span class="doc-ic"><svg class="ic" aria-hidden="true"><use href="#i-globe"/></svg></span><span class="ext">GitHub · MIT</span></div>
+        <h3>Source &amp; issues</h3>
+        <p>Repository, tag v0.1.0, build scripts and the issue tracker. Report bugs with the version from Settings → About this node.</p>
+        <span class="go">github.com/needyamin/YConnect <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+      </a>
+    </div>
+  </div>
+</section>
+</main>
+
+<!-- ============================================================ FOOTER -->
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-top">
+      <div>
+        <a class="brand" href="#top"><span class="brand-mark">Y</span><span>YConnect</span></a>
+        <p class="foot-tag">Private LAN mesh for files, remote control, screen view and power — a Windows desktop app and a phone web app that talk to each other directly on your local network.</p>
+      </div>
+      <nav class="foot-links" aria-label="Footer">
+        <a href="#features">Features</a>
+        <a href="#how">How it works</a>
+        <a href="#video">Video</a>
+        <a href="#tour">Tour</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#security">Security</a>
+        <a href="#install">Install</a>
+        <a href="#platforms">Platforms</a>
+        <a href="#quality">Quality</a>
+        <a href="#docs">Docs</a>
+      </nav>
+    </div>
+    <div class="foot-bot">
+      <span>YConnect v0.1.0 · Released 2026-12-17 · MIT license · Built with Spid3r 1.7.2</span>
+      <span>Screenshots and video use demo data (Studio-PC + Pixel 9). <a href="#top">Back to top ↑</a></span>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var doc=document.documentElement; doc.classList.add('js');
+
+  /* scroll progress + nav state */
+  var bar=document.getElementById('prog'), nav=document.getElementById('nav');
+  var links=[].slice.call(document.querySelectorAll('.nav-links a'));
+  var secs=links.map(function(a){ return document.querySelector(a.getAttribute('href')); });
+  function updateActive(){
+    var y=(window.pageYOffset||doc.scrollTop||0)+window.innerHeight*0.38;
+    var cur=-1, best=-1;
+    for(var i=0;i<secs.length;i++){
+      var s=secs[i]; if(!s) continue;
+      var top=s.getBoundingClientRect().top+(window.pageYOffset||doc.scrollTop||0);
+      if(top<=y && top>best){ best=top; cur=i; }
+    }
+    links.forEach(function(l,j){ l.classList.toggle('active', j===cur); });
+  }
+  function onScroll(){
+    var y=window.pageYOffset||doc.scrollTop||0;
+    var h=doc.scrollHeight-window.innerHeight;
+    bar.style.width=(h>0?(y/h*100):0)+'%';
+    if(nav) nav.classList.toggle('scrolled', y>8);
+    updateActive();
+  }
+  window.addEventListener('scroll', onScroll, {passive:true}); onScroll();
+
+  /* reveal on scroll */
+  var rv=[].slice.call(document.querySelectorAll('.rv'));
+  if('IntersectionObserver' in window){
+    var io=new IntersectionObserver(function(es){
+      es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); } });
+    },{rootMargin:'0px 0px -6% 0px', threshold:.06});
+    rv.forEach(function(el){ io.observe(el); });
+  } else { rv.forEach(function(el){ el.classList.add('in'); }); }
+
+  /* copy buttons */
+  function fallbackCopy(txt, done){
+    var ta=document.createElement('textarea'); ta.value=txt;
+    ta.setAttribute('readonly',''); ta.style.position='fixed'; ta.style.top='-1000px'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); }catch(e){}
+    document.body.removeChild(ta); done();
+  }
+  document.addEventListener('click', function(ev){
+    var b=ev.target.closest ? ev.target.closest('.copy') : null;
+    if(!b) return;
+    var txt=b.getAttribute('data-copy')||'';
+    var done=function(){
+      if(b._t) clearTimeout(b._t);
+      b.textContent='Copied'; b.classList.add('ok');
+      b._t=setTimeout(function(){ b.textContent='Copy'; b.classList.remove('ok'); }, 1500);
+    };
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(txt).then(done, function(){ fallbackCopy(txt, done); });
+    } else { fallbackCopy(txt, done); }
+  });
+
+  /* video chapters */
+  var v=document.getElementById('tourVideo');
+  var chaps=[].slice.call(document.querySelectorAll('.chap'));
+  if(v && chaps.length){
+    chaps.forEach(function(c){
+      c.addEventListener('click', function(){
+        var t=parseFloat(c.getAttribute('data-t'))||0;
+        try{ v.currentTime=t; }catch(e){}
+        var p=v.play(); if(p && p.catch) p.catch(function(){});
+        chaps.forEach(function(x){ x.classList.remove('playing'); });
+        c.classList.add('playing');
+      });
+    });
+    v.addEventListener('timeupdate', function(){
+      var t=v.currentTime||0, cur=-1;
+      chaps.forEach(function(c,i){ if(t+0.05>=parseFloat(c.getAttribute('data-t'))) cur=i; });
+      chaps.forEach(function(c,i){ c.classList.toggle('playing', i===cur); });
+    });
+  }
+
+  /* dashboard tour tabs */
+  var tabs=[].slice.call(document.querySelectorAll('.ttab'));
+  var tImg=document.getElementById('tourImg');
+  if(tabs.length && tImg){
+    var tTitle=document.getElementById('tourTitle'), tTag=document.getElementById('tourTag');
+    var tCapT=document.getElementById('tourCapTitle'), tCapD=document.getElementById('tourCapDesc');
+    tabs.forEach(function(tb,i){
+      tb.addEventListener('click', function(){
+        tabs.forEach(function(x){ x.classList.remove('active'); x.setAttribute('aria-selected','false'); });
+        tb.classList.add('active'); tb.setAttribute('aria-selected','true');
+        tImg.src=tb.getAttribute('data-img');
+        tImg.alt=tb.getAttribute('data-alt')||'';
+        tImg.width=parseInt(tb.getAttribute('data-w'),10)||1280;
+        tImg.height=parseInt(tb.getAttribute('data-h'),10)||820;
+        var title=tb.getAttribute('data-title')||'';
+        tTitle.textContent=title; tTag.textContent='Page '+(i+1)+' / '+tabs.length;
+        tCapT.textContent=title; tCapD.textContent=tb.getAttribute('data-desc')||'';
+      });
+    });
+  }
+})();
+</script>
+</body>
+</html>
