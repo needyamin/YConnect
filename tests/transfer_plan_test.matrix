@@ -402,6 +402,63 @@ fn main() {
         stop_ctx(c);
     });
 
+    // Phase 10, step 06: the Wi-Fi-pull row of the fault table. One 10-chunk
+    // file is interrupted at ~20%, ~50% and ~80%; each resume continues from
+    // the acknowledged chunk boundary and the final file is byte-identical.
+    t.case("Wi-Fi drops at ~20%, ~50% and ~80% resume from the acked offset", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "resume3", 47985);
+        let s = c["test_sess"];
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let data = rand_bytes(framing.CHUNK * 9 + 12345); // 10 chunks
+        let total = len(data);
+        let src = make_src(ctx, "resume3", [map("path", "movie.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+        let tid = ids.new_transfer_id();
+        let acked = 0;
+        let last_pct = 0;
+        for pct in [20, 50, 80] {
+            let want_chunks = int((total * pct) / (100 * framing.CHUNK));
+            let want_bytes = want_chunks * framing.CHUNK;
+            assert(want_bytes > acked, "drop point advances past the previous one");
+            let resume_of = null;
+            if acked > 0 { resume_of = tid; }
+            let off = transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", resume_of), unix_ms());
+            assert(off["ok"], "offer at " + string(pct) + "%: " + json_write(off));
+            assert_eq(off["files"][0]["resume_from"], acked);
+            let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+            assert(acc["ok"], "accept at " + string(pct) + "%");
+            let drop_n = want_chunks - int(acked / framing.CHUNK);
+            let r = bulk.send_bulk("127.0.0.1:47985", CA, tid, acc["ticket"], acc["files"], src, map("drop_after", drop_n, "timeout_ms", 15000));
+            assert(not r["ok"], "transfer must drop at " + string(pct) + "%");
+            assert_eq(r["state"], "dropped");
+            assert_eq(r["done_bytes"], want_bytes, "acked prefix at " + string(pct) + "%");
+            sleep_ms(250);
+            // DB acknowledged offset + staged .part match the drop point exactly
+            assert_eq(store.get_file(c["db"], tid, 0)["received"], want_bytes);
+            assert_eq(file_size(transfer.part_path(c["dest_root"], tid, 0)).unwrap(), want_bytes);
+            assert(not file_exists(path_join(c["dest_root"], "movie.bin")), "not committed mid-flight");
+            acked = want_bytes;
+            last_pct = pct;
+        }
+
+        // Final resume: only the suffix after the last drop crosses the wire.
+        let off2 = transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", tid), unix_ms());
+        assert(off2["ok"], "final resume offer");
+        assert_eq(off2["files"][0]["resume_from"], acked);
+        let acc2 = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc2["ok"]);
+        let r2 = bulk.send_bulk("127.0.0.1:47985", CA, tid, acc2["ticket"], acc2["files"], src, map("timeout_ms", 30000));
+        assert(r2["ok"], "resumed transfer finishes: " + json_write(r2));
+        assert_eq(r2["state"], "done");
+        assert_eq(r2["bytes_sent"], total - acked, "prefix after " + string(last_pct) + "% was not resent");
+        assert(wait_state(c, tid, "done", 3000), "receiver done");
+        assert_eq(sha256(read_bytes(path_join(c["dest_root"], "movie.bin")).unwrap()), sha256(data));
+        assert_eq(walk_parts(c["dest_root"]), 0);
+        stop_ctx(c);
+    });
+
     t.case("receiver-side drop (YCONNECT_DROP_AFTER / ctx hook) resumes too", fn(ctx) {
         if not certs_present() { return null; }
         let c = setup(ctx, "resume2", 47984);

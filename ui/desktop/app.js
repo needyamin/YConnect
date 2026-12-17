@@ -4,7 +4,8 @@
              transfer.offer/pause/resume/cancel, fs.pick_folder/pick_files,
              power.request/cancel/confirm, power.wol, remote.stop,
              screen.stop, screen.consent,
-             settings.get/set, activity.list, drives.list
+             settings.get/set, activity.list, drives.list,
+             firewall.status/apply/remove, autostart.status, app.quit
      events: app.state, state.changed, pair.pending, pair.closed, device.seen/gone,
              transfer.progress/done/error, power.tick/done, remote.session,
              screen.state, screen.request,
@@ -34,7 +35,7 @@
     restart: 'This PC will restart. Save your work.',
     shutdown: 'This PC will shut down. Save your work.'
   };
-  var KNOWN_ERRORS = ['bad_request', 'not_found', 'conflict', 'token_expired', 'rate_limited', 'internal', 'not_supported', 'cert_missing', 'port_in_use', 'symlink', 'too_many', 'io_error', 'invalid_path', 'scope_denied', 'need_confirm'];
+  var KNOWN_ERRORS = ['bad_request', 'not_found', 'conflict', 'token_expired', 'rate_limited', 'internal', 'not_supported', 'cert_missing', 'port_in_use', 'symlink', 'too_many', 'io_error', 'invalid_path', 'scope_denied', 'need_confirm', 'not_installed', 'autostart_failed', 'firewall_failed'];
 
   var VIEWS = {
     overview: { title: 'Network overview', icon: 'i-grid', label: 'Overview' },
@@ -64,6 +65,7 @@
     settingsDraft: null,
     settingsDirty: false,
     settingsError: '',
+    firewall: { busy: false, ok: false, msg: '', commands: [] },
     toasts: [],
     toastSeq: 1,
     refreshTimer: null
@@ -852,6 +854,34 @@
     var d = settingsDraft();
     var trusted = s.trusted_lan === 'on';
     var minOn = s.start_minimized === 'on';
+    var closeOn = s.close_to_background !== 'off';
+    var installed = !!st.installed;
+    var auto = st.autostart || { supported: false, enabled: false, command: '', entry: '', detail: '' };
+    var fw = st.firewall || { available: false, rules: [] };
+
+    // Windows Firewall card: one line per rule, private-profile only.
+    var fwBody = '';
+    if (!fw.available) {
+      fwBody = '<p class="note-line" style="margin:0">' + esc(fw.reason || 'Not checked yet.') + '</p>';
+    } else {
+      var fwRows = '';
+      (fw.rules || []).forEach(function (r) {
+        var bad = r.present && !r.private_only;
+        var fwState = r.present ? (bad ? 'present · NOT private-only' : 'present · ' + (r.profiles || 'Private')) : 'missing';
+        fwRows += '<div class="kv"><span>' + esc(r.name) + ' · ' + esc(r.protocol) + ' ' + esc(r.port) + '</span><b>' + esc(fwState) + '</b></div>';
+      });
+      fwBody = fwRows + '<p class="note-line" style="margin:8px 0 0">Private networks only — never the public profile. Adding or removing rules needs administrator rights; if this window is not elevated, run <b>tools\\firewall.ps1 add</b> from an administrator PowerShell.</p>';
+    }
+    var fwMsg = S.firewall.msg ? '<p class="msg ' + (S.firewall.ok ? 'ok' : 'err') + '">' + esc(S.firewall.msg) + '</p>' : '';
+    var fwCmds = (S.firewall.commands && S.firewall.commands.length)
+      ? '<pre style="margin:8px 0 0;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.55);font-family:var(--font-mono);font-size:10.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all">' + esc(S.firewall.commands.join('\n')) + '</pre>'
+      : '';
+    var fwDisabled = S.firewall.busy ? ' disabled' : '';
+    var autoChip = auto.enabled ? 'Entry present' : (installed ? 'Not registered' : 'Install first');
+    var autoNote = installed
+      ? 'Adds a per-user startup entry (HKCU Run → YConnect.exe --minimized). No administrator needed. Off by default.'
+      : 'Autostart needs the installed copy (tools\\install.ps1). This portable / dev checkout has no YConnect.exe to register.';
+
     var rootsHtml = d.shared_roots.length === 0
       ? '<p class="note-line" style="margin:0">No shared folders yet — nothing is browsable from phones.</p>'
       : d.shared_roots.map(function (r, i) {
@@ -870,14 +900,33 @@
       '</div>' +
 
       '<div class="set-card">' +
-      '<div class="set-row"><div><h5>Trusted LAN mode</h5><p>Off by default. Turning it on opens plain, unencrypted WebSocket port ' + esc(st.ws_port) + ' for phones on this network. Turning it off closes the port and cuts those sessions immediately.</p></div>' +
+      '<div class="set-row"><div><h5>Trusted LAN mode</h5><p>Off by default. Turning it on opens plain, unencrypted WebSocket port ' + esc(st.ws_port) + ' for phones on this network. Turning it off closes the port and cuts those sessions immediately. The firewall rule for :47802 (private profile only) follows the setting.</p></div>' +
       '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="trustedToggle"' + (trusted ? ' checked' : '') + ' aria-label="Trusted LAN mode"><span class="switch"></span></label>' +
       '<span class="chip-xs' + (trusted ? ' warn' : '') + '">' + (trusted ? 'Listening on :' + esc(st.ws_port) + ' · unencrypted' : 'Off') + '</span></div></div>' +
       '</div>' +
 
       '<div class="set-card">' +
-      '<div class="set-row"><div><h5>Start minimized</h5><p>Open YConnect minimized to the taskbar. The preference is stored now; autostart is wired in Phase 10.</p></div>' +
+      '<div class="set-row"><div><h5>Start minimized</h5><p>Open YConnect minimized to the taskbar whenever it launches, including at login.</p></div>' +
       '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="minToggle"' + (minOn ? ' checked' : '') + ' aria-label="Start minimized"><span class="switch"></span></label></div></div>' +
+      '<div class="set-row"><div><h5>Start with Windows</h5><p>' + autoNote + '</p></div>' +
+      '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="autostartToggle"' + (auto.enabled ? ' checked' : '') + (installed ? '' : ' disabled') + ' aria-label="Start with Windows"><span class="switch"></span></label>' +
+      '<span class="chip-xs' + (auto.enabled ? ' on' : '') + '">' + esc(autoChip) + '</span></div></div>' +
+      '<div class="set-row"><div><h5>Close button minimizes to the taskbar</h5><p>Closing the window keeps YConnect running in the taskbar and reachable from your phones. Use Quit YConnect below to exit for real.</p></div>' +
+      '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="closeToBgToggle"' + (closeOn ? ' checked' : '') + ' aria-label="Close button minimizes to the taskbar"><span class="switch"></span></label></div></div>' +
+      '</div>' +
+
+      '<div class="set-card">' +
+      '<div class="set-row" style="display:block"><h5 style="margin-bottom:8px">Windows Firewall</h5>' + fwBody +
+      '<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">' +
+      '<button class="btn ghost sm" type="button" data-action="firewall-check"' + fwDisabled + '>' + ic('i-shield') + ' Check rules</button>' +
+      (fw.available ? '<button class="btn dark sm" type="button" data-action="firewall-apply"' + fwDisabled + '>Add rules</button>' +
+      '<button class="btn ghost sm" type="button" data-action="firewall-remove"' + fwDisabled + '>Remove rules</button>' : '') +
+      '</div>' + fwMsg + fwCmds + '</div>' +
+      '</div>' +
+
+      '<div class="set-card">' +
+      '<div class="set-row"><div><h5>Quit YConnect</h5><p>Stops the node and closes the window for real. Phones lose access until you start YConnect again.</p></div>' +
+      '<div class="set-ctl"><button class="btn ghost sm" type="button" data-action="app-quit">' + ic('i-power') + ' Quit YConnect</button></div></div>' +
       '</div>' +
 
       '<div class="set-card">' +
@@ -889,6 +938,10 @@
       '<div class="kv"><span>Bulk transfer (TLS)</span><b>:' + '47801' + ' · ' + ((st.gateway && st.gateway.bulk) ? 'listening' : 'off') + '</b></div>' +
       '<div class="kv"><span>Phone UI (HTTP)</span><b>' + ((st.gateway && st.gateway.pwa) ? ('http://' + esc(st.ip) + ':' + esc(st.ui_port) + '/ · listening') : (':' + esc(st.ui_port) + ' · off')) + '</b></div>' +
       '<div class="kv"><span>Inbox</span><b>' + esc(st.inbox || '—') + '</b></div>' +
+      '<div class="kv"><span>Installed</span><b>' + (installed ? esc(st.app_dir || 'yes') : 'Portable / dev checkout') + '</b></div>' +
+      '<div class="kv"><span>Data folder</span><b>' + esc(st.data_home || st.inbox || '—') + '</b></div>' +
+      '<div class="kv"><span>Firewall</span><b>' + (fw.available ? (fw.all_present ? 'rules present · private only' : (fw.base_present ? 'base rules present · :47802 off' : 'rules missing')) : 'not checked') + '</b></div>' +
+      '<div class="kv"><span>Startup entry</span><b>' + (auto.enabled ? esc(auto.command || 'present') : 'not registered') + '</b></div>' +
       '<div class="kv"><span>PC fingerprint</span><b>' + esc(st.fp) + '</b></div>' +
       '</div></div>' +
       '</div>';
@@ -1602,6 +1655,42 @@
     }).catch(function (e) { toast(friendlyError(e), 'err'); });
   }
 
+  // Windows Firewall card: check / add / remove through the bridge. The
+  // backend caches the fresh status in app.state, so the card updates on the
+  // next refresh; the message line shows the immediate outcome.
+  function firewallRun(kind) {
+    if (S.firewall.busy) { return; }
+    S.firewall.busy = true;
+    S.firewall.msg = '';
+    renderView();
+    var p = kind === 'status' ? invoke('firewall.status') : invoke(kind === 'apply' ? 'firewall.apply' : 'firewall.remove', {});
+    p.then(function (r) {
+      S.firewall.busy = false;
+      S.firewall.ok = true;
+      if (S.state && r && r.firewall) { S.state.firewall = r.firewall; }
+      if (r && Array.isArray(r.commands)) { S.firewall.commands = r.commands; }
+      if (kind === 'apply') {
+        var n = (r && r.added) ? r.added.length : 0;
+        S.firewall.msg = n + ' firewall ' + (n === 1 ? 'rule' : 'rules') + ' added (private profile only).';
+        toast('Firewall rules added', 'ok');
+      } else if (kind === 'remove') {
+        var m = (r && r.removed) ? r.removed.length : 0;
+        S.firewall.msg = m + ' firewall ' + (m === 1 ? 'rule' : 'rules') + ' removed.';
+        toast('Firewall rules removed', 'ok');
+      } else {
+        S.firewall.msg = '';
+      }
+      refresh();
+      renderView();
+    }).catch(function (e) {
+      S.firewall.busy = false;
+      S.firewall.ok = false;
+      S.firewall.msg = friendlyError(e);
+      toast(friendlyError(e), 'err');
+      renderView();
+    });
+  }
+
   function saveSetting(args, okMsg, errTarget) {
     return invoke('settings.set', args).then(function (r) {
       S.settingsDirty = false;
@@ -1764,6 +1853,23 @@
         saveSetting({ shared_roots: d3.shared_roots }, 'Shared folders saved', 'settings').catch(function () { });
         break;
 
+      case 'firewall-check':
+        firewallRun('status');
+        break;
+      case 'firewall-apply':
+        firewallRun('apply');
+        break;
+      case 'firewall-remove':
+        askConfirm('Remove YConnect firewall rules?', 'This deletes the four private-profile rules: Control 47800-47801 (TLS + bulk), Phone UI 47880, Discovery 47810 UDP and Trusted LAN 47802. Windows Firewall may block phones until you add them again.', 'Remove rules', true, function () {
+          firewallRun('remove');
+        });
+        break;
+      case 'app-quit':
+        askConfirm('Quit YConnect?', 'The node stops and this window closes. Phones lose access until you start YConnect again.', 'Quit YConnect', true, function () {
+          invoke('app.quit').catch(function (e) { toast(friendlyError(e), 'err'); });
+        });
+        break;
+
       case 'remote-stop':
         if (S.remoteStopBusy) { break; }
         S.remoteStopBusy = true;
@@ -1893,7 +1999,19 @@
       return;
     }
     if (t.id === 'minToggle') {
-      saveSetting({ start_minimized: t.checked ? 'on' : 'off' }, 'Preference saved — autostart arrives in Phase 10').catch(function () { renderView(); });
+      saveSetting({ start_minimized: t.checked ? 'on' : 'off' }, 'Start minimized saved').catch(function () { renderView(); });
+      return;
+    }
+    if (t.id === 'autostartToggle') {
+      saveSetting({ autostart: t.checked ? 'on' : 'off' }, function () {
+        return t.checked ? 'YConnect will start with Windows, minimized' : 'Start with Windows off';
+      }).catch(function () { renderView(); });
+      return;
+    }
+    if (t.id === 'closeToBgToggle') {
+      saveSetting({ close_to_background: t.checked ? 'on' : 'off' }, function () {
+        return t.checked ? 'Close button now minimizes to the taskbar' : 'Close button now quits YConnect';
+      }).catch(function () { renderView(); });
       return;
     }
   }

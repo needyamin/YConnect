@@ -101,15 +101,21 @@ public fn push_toast(text: string, kind: string) {
 
 public fn ready_handler(ctx: map) {
     return fn(_event, _payload) {
-        gui_eval("document.body.dataset.bridge = 'ready';");
-        // app.state touches the store and (on first call) probes the OS drives,
-        // so it is pushed from a spawned task to keep the window thread free.
-        spawn fn() {
-            gui_send("app.state", actions.app_state(ctx));
-            return null;
-        };
+        return on_ready(ctx, _event, _payload);
+    };
+}
+
+// Body of the "ready" event, callable from main.matrix so it can minimize the
+// window first when the app was started with --minimized / autostart.
+public fn on_ready(ctx: map, _event, _payload) {
+    gui_eval("document.body.dataset.bridge = 'ready';");
+    // app.state touches the store and (on first call) probes the OS drives,
+    // so it is pushed from a spawned task to keep the window thread free.
+    spawn fn() {
+        gui_send("app.state", actions.app_state(ctx));
         return null;
     };
+    return null;
 }
 
 // Watches the audit table and pushes audit.appended for rows written by any
@@ -424,6 +430,56 @@ public fn register_bridge(ctx: map) {
             let r = actions.handle_settings_set(ctx, args);
             settle(req_id, r);
             if r["ok"] { state_changed("settings.set"); }
+            return null;
+        };
+        return null;
+    });
+
+    // ---- install: firewall + autostart + quit (Phase 10) --------------------
+    gui_ipc_handle_async("firewall.status", fn(req_id, _args) {
+        spawn fn() {
+            let r = actions.handle_firewall_status(ctx, _args);
+            settle(req_id, r);
+            state_changed("firewall.status");
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("firewall.apply", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_firewall_apply(ctx, args);
+            settle(req_id, r);
+            state_changed("firewall.apply");
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("firewall.remove", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_firewall_remove(ctx, args);
+            settle(req_id, r);
+            state_changed("firewall.remove");
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("autostart.status", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_autostart_status(ctx, args);
+            settle(req_id, r);
+            state_changed("autostart.status");
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("app.quit", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_app_quit(ctx, args);
+            settle(req_id, r);
             return null;
         };
         return null;

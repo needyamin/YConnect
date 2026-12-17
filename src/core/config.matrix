@@ -1,9 +1,116 @@
-public fn home_dir() -> string {
-    let v = env("YCONNECT_HOME");
-    if v.is_some() {
-        return v.unwrap();
+// Core paths (Phase 10, step 03).
+// An installed app does not run from the repo root: UI files, helpers and the
+// cert script are resolved from the app directory, never assumed to be the
+// current working directory. The launcher chdirs to its own folder before it
+// starts the runtime, and main() calls anchor_cwd() as a second guard.
+
+public const INSTALL_MARKER = "yconnect-install.json";
+
+// Directory that holds the app's files (ui/, tools/, bin/, index.html).
+// Order: YCONNECT_APP_DIR override -> cwd when it looks like an app folder ->
+// beside the executable -> cwd.
+public fn app_dir() -> string {
+    let forced = env("YCONNECT_APP_DIR");
+    if forced.is_some() and string(forced.unwrap()).trim() != "" {
+        return string(forced.unwrap()).trim();
+    }
+    let c = cwd();
+    let here = "";
+    if c.is_ok() { here = string(c.unwrap()); }
+    if here != "" and looks_like_app(here) { return here; }
+    let ep = exe_path();
+    if ep.is_ok() {
+        let dir = dirname(string(ep.unwrap()));
+        if dir != "" and looks_like_app(dir) { return dir; }
+    }
+    if here != "" { return here; }
+    return ".";
+}
+
+fn looks_like_app(dir: string) -> bool {
+    if file_exists(path_join(dir, INSTALL_MARKER)) { return true; }
+    if file_exists(path_join(dir, "ui/desktop/index.html")) { return true; }
+    if file_exists(path_join(dir, "tools/make-cert.ps1")) { return true; }
+    if file_exists(path_join(dir, "main.matrixc")) and file_exists(path_join(dir, "index.html")) { return true; }
+    return false;
+}
+
+// Resolves a relative asset path against the app directory first, then the
+// current directory, then returns the input unchanged (callers report missing
+// files honestly instead of crashing).
+public fn resolve_asset(rel: string) -> string {
+    let a = path_join(app_dir(), rel);
+    if file_exists(a) { return a; }
+    let c = cwd();
+    if c.is_ok() {
+        let p = path_join(string(c.unwrap()), rel);
+        if file_exists(p) { return p; }
+    }
+    return rel;
+}
+
+// True when this copy was placed by the installer (marker file or env flag).
+public fn is_installed() -> bool {
+    let m = env("YCONNECT_INSTALLED");
+    if m.is_some() and string(m.unwrap()).trim() == "1" { return true; }
+    try {
+        return file_exists(path_join(app_dir(), INSTALL_MARKER));
+    } catch (_e) {
+        return false;
+    }
+}
+
+// Per-user data directory for an installed copy (no admin needed).
+public fn default_data_dir() -> string {
+    let os = "";
+    try { os = os_name(); } catch (_e) { os = ""; }
+    if os == "windows" {
+        let la = env("LOCALAPPDATA");
+        if la.is_some() and string(la.unwrap()).trim() != "" {
+            return path_join(string(la.unwrap()).trim(), "YConnect");
+        }
+        let up = env("USERPROFILE");
+        if up.is_some() and string(up.unwrap()).trim() != "" {
+            return path_join(string(up.unwrap()).trim(), "AppData/Local/YConnect");
+        }
+        return "data";
+    }
+    if os == "macos" or os == "darwin" {
+        let h = env("HOME");
+        if h.is_some() and string(h.unwrap()).trim() != "" {
+            return path_join(string(h.unwrap()).trim(), "Library/Application Support/YConnect");
+        }
+        return "data";
+    }
+    let x = env("XDG_DATA_HOME");
+    if x.is_some() and string(x.unwrap()).trim() != "" {
+        return path_join(string(x.unwrap()).trim(), "yconnect");
+    }
+    let h2 = env("HOME");
+    if h2.is_some() and string(h2.unwrap()).trim() != "" {
+        return path_join(string(h2.unwrap()).trim(), ".local/share/yconnect");
     }
     return "data";
+}
+
+// Data home: YCONNECT_HOME override -> installed per-user dir -> ./data (dev).
+public fn home_dir() -> string {
+    let v = env("YCONNECT_HOME");
+    if v.is_some() and string(v.unwrap()).trim() != "" {
+        return string(v.unwrap()).trim();
+    }
+    if is_installed() {
+        let d = default_data_dir();
+        if d != "" { return d; }
+    }
+    return "data";
+}
+
+// Anchors the process working directory at the app directory.
+public fn anchor_cwd() -> string {
+    let dir = app_dir();
+    try { chdir(dir); } catch (_e) { }
+    return dir;
 }
 
 public fn ensure_dirs() -> bool {

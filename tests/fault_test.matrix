@@ -1,0 +1,178 @@
+// Fault injection tests (Phase 10, step 06).
+// Run: spid3r run tests/fault_test.matrix
+//
+// Rows of the fault table that the Phase 4/5/8/9 suites do not already cover:
+//   - 100 pair -> revoke cycles
+//   - disk full on the receiver (receive_chunk -> disk_full, no partial commit)
+//   - revoke in the middle of a transfer (session cut, plan cancelled, staging gone)
+//   - idle expiry at the configured TTLs (fake time)
+// Other rows live in their phase suites:
+//   Wi-Fi drop 20/50/80%  -> transfer_plan_test "Wi-Fi drops at ~20%, ~50% and ~80%"
+//   kill input helper     -> remote_guard_test "helper death stops the session..."
+//   kill capture worker   -> screen_guard_test "repeated capture failures stop..."
+//   tab close mid-upload  -> pwa_api_test HTTP upload resume case
+//   two transfers, same destination -> transfer_plan_test "conflict naming..."
+
+import "testkit";
+import "src/core/framing.matrix" as framing;
+import "src/gui/actions.matrix" as actions;
+import "src/node/bulk.matrix" as bulk;
+import "src/node/pairing.matrix" as pairing;
+import "src/node/remote.matrix" as remote;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/screen.matrix" as screen;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+fn main() -> int {
+    let t = test_suite("fault injection");
+
+    t.case("100 pair -> revoke cycles leave no devices, sessions or live keys", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "cycles"));
+        let now = unix_ms();
+        for i in 0..100 {
+            let w = pairing.open_window(now);
+            let phone_pub = hex_encode(random_bytes(32).unwrap());
+            let b = pairing.pair_begin(w, now, w["token"], w["code"], phone_pub, "Phone " + string(i), "android");
+            assert(b["ok"], "begin #" + string(i) + ": " + json_write(b));
+            let a = pairing.pair_allow(w, c["db"], c["identity"], ["files", "remote"], now + 1);
+            assert(a["ok"], "allow #" + string(i) + ": " + json_write(a));
+            let dev_id = string(a["device"]["id"]);
+            let s = sessions.new_session(dev_id, "files,remote", 0, "wss", now + 2);
+            c["sessions"][s["id"]] = s;
+            let rv = actions.handle_device_revoke(c, map("id", dev_id));
+            assert(rv["ok"], "revoke #" + string(i) + ": " + json_write(rv));
+            assert(rv["revoked"] == true, "first revoke reports revoked=true in cycle " + string(i));
+            assert(not c["sessions"].has(s["id"]), "session closed in cycle " + string(i));
+        }
+        assert_eq(len(actions.handle_device_list(c)["devices"]), 0, "no devices left in the list");
+        // Every row is kept as revoked for audit, none is active.
+        let rows = c["db"].query("SELECT revoked FROM devices", []);
+        assert_eq(len(rows), 100);
+        for r in rows { assert_eq(int(r["revoked"]), 1); }
+        let cnt = c["db"].query("SELECT COUNT(*) AS n FROM audit WHERE action = 'device.revoke'", []);
+        assert_eq(int(cnt[0]["n"]), 100);
+        let cnt2 = c["db"].query("SELECT COUNT(*) AS n FROM audit WHERE action = 'pair.allow'", []);
+        assert_eq(int(cnt2[0]["n"]), 100);
+        // The session registry is empty again.
+        assert_eq(len(c["sessions"].keys()), 0);
+        c["db"].close();
+    });
+
+    t.case("disk full: receive_chunk returns disk_full, nothing commits, cancel cleans up", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "diskfull"));
+        let pub = hex_encode(random_bytes(32).unwrap());
+        store.add_device(c["db"], "dev_phone", "Pixel 9", "android", pub, ["files"], null, 1000);
+        let sess = sessions.new_session("dev_phone", "files", 0, "wss", unix_ms());
+        let tid = "tr_diskfull";
+        let off = transfer.handle_offer(c, sess, map(
+            "id", tid, "policy", "keep_both",
+            "files", [map("path", "big.bin", "size", 4096, "mtime", 0)],
+            "total", 4096
+        ), unix_ms());
+        assert(off["ok"], "offer ok: " + json_write(off));
+        let plan = c["plans"][tid];
+        // Simulate a full disk: the .part path is blocked by a directory, so
+        // opening it for writing fails the same way a failed write does.
+        dir_create(transfer.staging_dir(plan["dest_root"], tid));
+        let part = transfer.part_path(plan["dest_root"], tid, 0);
+        dir_create(part);
+        let data = random_bytes(1024).unwrap();
+        let r = bulk.receive_chunk(c, plan, 0, 0, hex_decode(sha256(data)), data);
+        assert(not r["ok"], "chunk must fail");
+        assert_eq(string(r["error"]), "disk_full");
+        // Nothing was committed and no byte was acknowledged.
+        assert(not file_exists(path_join(plan["dest_root"], "big.bin")), "no partial commit");
+        assert_eq(int(store.get_file(c["db"], tid, 0)["received"]), 0);
+        // A second attempt fails the same way (no crash loop).
+        let r2 = bulk.receive_chunk(c, plan, 0, 0, hex_decode(sha256(data)), data);
+        assert(not r2["ok"]);
+        assert_eq(string(r2["error"]), "disk_full");
+        // The owner cancels with cleanup: staging goes away, transfer recorded cancelled.
+        let cx = transfer.handle_cancel(c, sess, map("id", tid, "cleanup", true), unix_ms());
+        assert(cx["ok"], "cancel ok: " + json_write(cx));
+        assert_eq(string(store.get_transfer(c["db"], tid)["state"]), "cancelled");
+        assert(not is_dir(transfer.staging_dir(plan["dest_root"], tid)), "staging removed");
+        c["db"].close();
+    });
+
+    t.case("revoke mid-transfer cancels the plan, removes staging and refuses resume", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "revoke"));
+        let pub = hex_encode(random_bytes(32).unwrap());
+        store.add_device(c["db"], "dev_phone", "Pixel 9", "android", pub, ["files"], null, 1000);
+        let sess = sessions.new_session("dev_phone", "files", 0, "wss", unix_ms());
+        c["sessions"][sess["id"]] = sess;
+        let tid = "tr_revoke";
+        let off = transfer.handle_offer(c, sess, map(
+            "id", tid, "policy", "keep_both",
+            "files", [map("path", "clip.bin", "size", 8192, "mtime", 0)],
+            "total", 8192
+        ), unix_ms());
+        assert(off["ok"], "offer ok");
+        let acc = transfer.handle_accept(c, sess, map("id", tid), unix_ms());
+        assert(acc["ok"], "accept ok");
+        let plan = c["plans"][tid];
+        let data = random_bytes(1024).unwrap();
+        let first = bulk.receive_chunk(c, plan, 0, 0, hex_decode(sha256(data)), data);
+        assert(first["ok"], "first chunk ok: " + json_write(first));
+        assert_eq(int(store.get_file(c["db"], tid, 0)["received"]), 1024);
+        assert(is_dir(transfer.staging_dir(plan["dest_root"], tid)), "staging exists mid-transfer");
+
+        // Revoke while the transfer is in flight.
+        let rv = actions.handle_device_revoke(c, map("id", "dev_phone"));
+        assert(rv["ok"] and rv["revoked"] == true, "revoke ok: " + json_write(rv));
+        assert(not c["sessions"].has(sess["id"]), "session closed");
+        assert_eq(sess["active"], false, "session marked inactive");
+        // The in-flight plan is cancelled and its staging removed.
+        assert_eq(string(plan["state"]), "cancelled");
+        assert(plan["cancelled"] == true, "plan flagged cancelled");
+        assert(not is_dir(transfer.staging_dir(plan["dest_root"], tid)), "staging removed on revoke");
+        assert(not file_exists(path_join(plan["dest_root"], "clip.bin")), "nothing committed");
+        assert_eq(string(store.get_transfer(c["db"], tid)["state"]), "cancelled");
+        assert_eq(string(transfer.plan_view(c, tid)["state"]), "cancelled");
+        // Further chunks for the cancelled plan are refused by receive_chunk.
+        let after = bulk.receive_chunk(c, plan, 0, 1024, hex_decode(sha256(data)), data);
+        assert(not after["ok"], "cancelled plan refuses chunks: " + json_write(after));
+        // The revoked phone cannot resume or cancel over RPC any more.
+        let env = map("db", c["db"], "identity", c["identity"], "ctx", c, "name", "T", "version", "0.1.0");
+        let raw = rpc.dispatch(sess, map("id", "1", "method", "transfer.resume", "params", map("id", tid)), env, unix_ms());
+        assert(json_parse(raw).has("error"), "resume from a revoked session is refused: " + raw);
+        let raw2 = rpc.dispatch(sess, map("id", "2", "method", "transfer.cancel", "params", map("id", tid)), env, unix_ms());
+        assert(json_parse(raw2).has("error"), "cancel from a revoked session is refused: " + raw2);
+        // A new pairing is a fresh start: the revoked row no longer blocks it.
+        let w = pairing.open_window(unix_ms());
+        let b = pairing.pair_begin(w, unix_ms(), w["token"], w["code"], pub, "Pixel 9", "android");
+        assert(b["ok"], "re-pair begin ok: " + json_write(b));
+        let a = pairing.pair_allow(w, c["db"], c["identity"], ["files"], unix_ms() + 1);
+        assert(a["ok"], "revoked key may pair again: " + json_write(a));
+        c["db"].close();
+    });
+
+    t.case("idle expiry happens at the configured TTLs (fake time)", fn(ctx) {
+        // Documented TTLs; a literal 24h soak is not part of the automated suite.
+        assert_eq(sessions.SESSION_IDLE_MS, 900000, "control session idle: 15 min");
+        assert_eq(remote.REMOTE_IDLE_MS, 600000, "remote control idle: 10 min");
+        assert_eq(screen.CONSENT_TIMEOUT_MS, 60000, "screen consent: 60 s");
+        let now = unix_ms();
+        let s = sessions.new_session("dev_phone", "files", 0, "wss", now);
+        assert(sessions.session_live(s, now + sessions.SESSION_IDLE_MS - 1), "alive 1 ms before the TTL");
+        assert(not sessions.session_live(s, now + sessions.SESSION_IDLE_MS), "expired exactly at the TTL");
+        // A control session idle past the TTL cannot dispatch RPC.
+        let c = actions.make_ctx(path_join(ctx["dir"], "idle"));
+        let env = map("db", c["db"], "identity", c["identity"], "ctx", c, "name", "T", "version", "0.1.0");
+        let raw = rpc.dispatch(s, map("id", "1", "method", "system.info", "params", map()), env, now + sessions.SESSION_IDLE_MS);
+        let msg = json_parse(raw);
+        assert(msg.has("error"), "idle session is refused: " + raw);
+        assert_eq(string(msg["error"]["code"]), "token_expired");
+        // The pairing window is 60 s; one ms past it the window is closed.
+        let w = pairing.open_window(now);
+        assert(pairing.window_valid(w, now + 59999), "pairing window open at 59.999 s");
+        assert(not pairing.window_valid(w, now + 60000), "pairing window closed at 60 s");
+        c["db"].close();
+    });
+
+    let a = t.done();
+    if a != 0 { return 1; }
+    return 0;
+}

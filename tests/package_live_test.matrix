@@ -1,0 +1,89 @@
+// Live package tests (Phase 10, steps 01, 04): real reg.exe and netsh, no
+// injected hooks. Run: spid3r run tests/package_live_test.matrix
+//
+// Safe on a dev machine: the Run value is removed again, and firewall rules
+// are only added when the session is elevated (then removed again). Without
+// elevation the netsh refusal must surface as needs_admin.
+
+import "testkit";
+import "src/gui/actions.matrix" as actions;
+import "src/gui/autostart.matrix" as autostart;
+import "src/gui/firewall.matrix" as firewall;
+import "src/gui/settings.matrix" as settings;
+
+fn main() -> int {
+    let t = test_suite("live reg + netsh");
+
+    t.case("autostart: real HKCU Run value is added, read back and removed", fn(ctx) {
+        if os_name() != "windows" { return null; }
+        let c = actions.make_ctx(path_join(ctx["dir"], "live1"));
+        let exe = "C:\\Program Files\\YConnect\\YConnect.exe";
+        // Make sure we start clean.
+        autostart.apply(c, false, exe);
+        let s0 = autostart.status(c, exe);
+        assert(s0["enabled"] == false, "starts absent");
+        let on = autostart.apply(c, true, exe);
+        assert(on["ok"] == true, "real reg add ok: " + string(on["detail"]));
+        assert_eq(string(on["action"]), "added");
+        let s1 = autostart.status(c, exe);
+        assert(s1["enabled"] == true, "Run entry visible to reg query");
+        assert_eq(string(s1["command"]), autostart.run_command(exe));
+        let again = autostart.apply(c, false, exe);
+        assert(again["ok"] == true, "real reg delete ok");
+        assert_eq(string(again["action"]), "removed");
+        let s2 = autostart.status(c, exe);
+        assert(s2["enabled"] == false, "Run entry gone");
+        let twice = autostart.apply(c, false, exe);
+        assert(twice["ok"] == true, "removing an absent entry is ok");
+        assert_eq(string(twice["action"]), "unchanged");
+        c["db"].close();
+    });
+
+    t.case("autostart: settings.set with a real exe writes and removes the Run value", fn(ctx) {
+        if os_name() != "windows" { return null; }
+        let c = actions.make_ctx(path_join(ctx["dir"], "live2"));
+        let exe = "C:\\Program Files\\YConnect\\YConnect.exe";
+        autostart.apply(c, false, exe);
+        c["exe"] = exe;
+        let r = actions.handle_settings_set(c, map("autostart", "on"));
+        assert(r["ok"] == true, "settings.set autostart on");
+        assert_eq(string(r["autostart"]["action"]), "added");
+        assert_eq(settings.get_autostart(c), "on");
+        let st = autostart.status(c, exe);
+        assert(st["enabled"] == true, "entry present after settings.set");
+        let r2 = actions.handle_settings_set(c, map("autostart", "off"));
+        assert(r2["ok"] == true, "settings.set autostart off");
+        let st2 = autostart.status(c, exe);
+        assert(st2["enabled"] == false, "entry removed after settings.set off");
+        assert_eq(settings.get_autostart(c), "off");
+        c["db"].close();
+    });
+
+    t.case("firewall: real netsh status; add needs admin or cleans up after itself", fn(ctx) {
+        if os_name() != "windows" { return null; }
+        let c = actions.make_ctx(path_join(ctx["dir"], "live3"));
+        let st = firewall.status(c);
+        assert(st["available"] == true, "netsh show works");
+        assert_eq(len(st["rules"]), 4);
+        let r = firewall.apply(c, false);
+        if r["ok"] {
+            // Elevated session: rules were really added; verify then remove.
+            let st2 = firewall.status(c);
+            assert(st2["base_present"] == true, "base rules present after apply");
+            let rm = firewall.remove_all(c);
+            assert(rm["ok"] == true, "cleanup remove_all ok");
+            let st3 = firewall.status(c);
+            assert(st3["base_present"] == false, "base rules removed again");
+        } else {
+            // Not elevated: netsh refuses and we surface needs_admin.
+            assert(r["needs_admin"] == true, "non-elevated apply reports needs_admin");
+            assert(string(r["detail"]).lower().contains("elevation"), "netsh elevation text surfaced: " + string(r["detail"]));
+            assert_eq(len(r["added"]), 0);
+        }
+        c["db"].close();
+    });
+
+    let a = t.done();
+    if a != 0 { return 1; }
+    return 0;
+}

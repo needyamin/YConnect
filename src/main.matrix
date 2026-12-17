@@ -7,6 +7,8 @@
 import "src/core/config.matrix" as config;
 import "src/gui/actions.matrix" as actions;
 import "src/gui/bridge.matrix" as bridge;
+import "src/gui/firewall.matrix" as firewall;
+import "src/gui/settings.matrix" as settings;
 import "src/node/bulk.matrix" as bulk;
 import "src/node/discovery.matrix" as discovery;
 import "src/node/gateway.matrix" as gateway;
@@ -15,8 +17,46 @@ import "src/node/relay.matrix" as relay;
 import "src/node/remote.matrix" as remote;
 import "src/node/screen.matrix" as screen;
 
+// First run on a fresh install has no TLS cert yet. Generate one with
+// tools/make-cert.ps1 (current user, no admin) and let the caller retry once.
+fn bootstrap_cert(ctx: map) -> bool {
+    if not firewall.windows_only() { return false; }
+    let script = config.resolve_asset("tools/make-cert.ps1");
+    let found = false;
+    try { found = file_exists(script); } catch (_e) { found = false; }
+    if not found { return false; }
+    let r = exec_capture("powershell.exe", [
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+        "-OutDir", string(ctx["certs_dir"])
+    ], null);
+    if r.is_err() { return false; }
+    let code = -1;
+    try { code = int(r.unwrap()["code"]); } catch (_e) { code = -1; }
+    return code == 0;
+}
+
+// Syncs the Windows Firewall rules with the stored settings on boot of an
+// installed copy: base rules always, 47802 only while Trusted LAN is on.
+fn sync_firewall(ctx: map) -> map {
+    let want_tl = false;
+    if ctx["gateway"]["ws"] == true { want_tl = true; }
+    let st = firewall.status(ctx);
+    let dirty = false;
+    if not st["base_present"] { dirty = true; }
+    if want_tl and not st["trusted_lan_present"] { dirty = true; }
+    if not want_tl and st["trusted_lan_present"] { dirty = true; }
+    if dirty {
+        firewall.apply(ctx, want_tl);
+        st = firewall.status(ctx);
+    }
+    return st;
+}
+
 fn boot_ctx() -> map {
     try {
+        // Anchor the working directory at the app folder (installed copies do
+        // not run from the repo root).
+        config.anchor_cwd();
         let home = config.home_dir();
         config.ensure_dirs();
         // make_ctx: identity + store + migrations, plus the shared runtime
@@ -27,8 +67,16 @@ fn boot_ctx() -> map {
         // 10-second cancelable countdown. Tests/preview never set this.
         ctx["power_exec"] = true;
 
+        // --minimized (autostart / Start with Windows): start in the taskbar.
+        try {
+            for a in args() {
+                if string(a) == "--minimized" { ctx["minimized"] = true; }
+            }
+        } catch (_e) { }
+
         // TLS transport identity (PKCS#12). Missing certs must not crash the
-        // node: the GUI shows a "generate certificate" banner instead.
+        // node: first run tries tools/make-cert.ps1 once, and if that fails the
+        // GUI shows a "generate certificate" banner instead.
         if gateway.start_tls_gateway(ctx) {
             ctx["gateway"]["wss"] = true;
             // The bulk port (47801) shares the TLS identity; no cert, no bulk.
@@ -36,12 +84,27 @@ fn boot_ctx() -> map {
                 ctx["gateway"]["bulk"] = true;
             }
         } else {
-            ctx["gateway"]["cert_missing"] = true;
+            let made = false;
+            try { made = bootstrap_cert(ctx); } catch (_e) { made = false; }
+            if made and gateway.start_tls_gateway(ctx) {
+                ctx["gateway"]["wss"] = true;
+                if bulk.start_bulk_listener(ctx) {
+                    ctx["gateway"]["bulk"] = true;
+                }
+            } else {
+                ctx["gateway"]["cert_missing"] = true;
+            }
         }
 
         // Plain-WS fallback is off unless trusted_lan == "on".
         if gateway.trusted_lan_on(ctx) {
             ctx["gateway"]["ws"] = gateway.start_plain_gateway(ctx);
+        }
+
+        // Installed copy on Windows: keep the firewall rules in step with the
+        // settings (private profile only). Failure here never blocks startup.
+        if ctx["installed"] and firewall.windows_only() {
+            try { ctx["firewall"] = sync_firewall(ctx); } catch (_e) { ctx["firewall"] = null; }
         }
 
         // Phone PWA host (static files + HTTP chunk upload/download) on 47880.
@@ -94,7 +157,44 @@ fn main() {
     gui_bg_color("#F2EFE6");
     bridge.register_bridge(ctx);
     bridge.register_drop();
-    gui_on("ready", bridge.ready_handler(ctx));
+    // Quit path used by the Quit button (app.quit): flips quitting so the
+    // before_close guard lets the window go, then closes it for real.
+    ctx["on_quit"] = fn() {
+        ctx["quitting"] = true;
+        try { gui_close(); } catch (_e) { }
+        return null;
+    };
+    // Close button: minimize to the taskbar while close_to_background is on
+    // (default). Quit from the menu / Quit button sets quitting and passes.
+    gui_on("before_close", fn(_event, _payload) {
+        if ctx.has("quitting") and ctx["quitting"] == true { return null; }
+        let to_bg = true;
+        if ctx.has("db") and ctx["db"] != null {
+            try { to_bg = settings.get_close_to_background(ctx) == "on"; } catch (_e) { to_bg = true; }
+        }
+        if to_bg {
+            ctx["minimized"] = true;
+            try { gui_minimize(true); } catch (_e) { }
+            try { gui_cancel_close(); } catch (_e) { }
+        }
+        return null;
+    });
+    gui_on("ready", fn(_event, _payload) {
+        // --minimized (autostart / Start with Windows) or the "Start minimized"
+        // setting: go straight to the taskbar once the window exists.
+        let start_min = false;
+        if ctx.has("minimized") and ctx["minimized"] == true { start_min = true; }
+        if not start_min and ctx.has("db") and ctx["db"] != null {
+            try {
+                if settings.get_start_minimized(ctx) == "on" { start_min = true; }
+            } catch (_e) { }
+        }
+        if start_min {
+            ctx["minimized"] = true;
+            try { gui_minimize(true); } catch (_e) { }
+        }
+        return bridge.on_ready(ctx, _event, _payload);
+    });
     gui_on("close", fn(_event, _payload) {
         ctx["stop"] = true;
         // End any live remote session and release modifiers before exit.

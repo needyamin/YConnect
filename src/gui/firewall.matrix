@@ -1,0 +1,252 @@
+// Windows firewall rules (Phase 10, step 01).
+// GUI-free and testable: every netsh call goes through ctx["firewall_exec"]
+// when a test injects one, otherwise through exec_capture with a fixed argv.
+//
+// Invariants:
+//   - Every rule is private profile only. Never "any", never "public".
+//   - The Trusted LAN rule (47802) is added/removed together with the setting.
+//   - Rule names are fixed so the uninstaller can delete exactly these four.
+
+public const RULE_CONTROL = "YConnect Control";
+public const RULE_UI = "YConnect UI";
+public const RULE_DISCOVERY = "YConnect Discovery";
+public const RULE_TRUSTED_LAN = "YConnect Trusted LAN";
+
+// The three base rules plus the Trusted LAN rule when asked.
+public fn rules(include_trusted_lan: bool) -> list {
+    let out = [
+        map("name", RULE_CONTROL, "protocol", "TCP", "port", "47800-47801", "purpose", "Control (TLS/WSS) and bulk transfer (TLS)", "trusted_lan", false),
+        map("name", RULE_UI, "protocol", "TCP", "port", "47880", "purpose", "Phone UI and upload/download API", "trusted_lan", false),
+        map("name", RULE_DISCOVERY, "protocol", "UDP", "port", "47810", "purpose", "Signed discovery beacons", "trusted_lan", false)
+    ];
+    if include_trusted_lan {
+        out.push(map("name", RULE_TRUSTED_LAN, "protocol", "TCP", "port", "47802", "purpose", "Plain-WS control (only while Trusted LAN mode is on)", "trusted_lan", true));
+    }
+    return out;
+}
+
+public fn all_rule_names() -> list {
+    return [RULE_CONTROL, RULE_UI, RULE_DISCOVERY, RULE_TRUSTED_LAN];
+}
+
+// netsh argv for one add. Private profile only.
+public fn add_argv(rule: map) -> list {
+    return [
+        "advfirewall", "firewall", "add", "rule",
+        "name=" + string(rule["name"]),
+        "dir=in", "action=allow",
+        "protocol=" + string(rule["protocol"]),
+        "localport=" + string(rule["port"]),
+        "profile=private", "enable=yes"
+    ];
+}
+
+public fn delete_argv(name: string) -> list {
+    return ["advfirewall", "firewall", "delete", "rule", "name=" + name];
+}
+
+public fn show_argv(name: string) -> list {
+    return ["advfirewall", "firewall", "show", "rule", "name=" + name];
+}
+
+// The exact commands an admin would run, for UI hints and docs.
+public fn command_lines(include_trusted_lan: bool) -> list {
+    let out = [];
+    for r in rules(include_trusted_lan) {
+        out.push("netsh " + add_argv(r).join(" "));
+    }
+    return out;
+}
+
+public fn windows_only() -> bool {
+    let os = "";
+    try { os = os_name(); } catch (_e) { os = ""; }
+    return os == "windows";
+}
+
+fn exec_netsh(ctx: map, argv: list) -> map {
+    if ctx != null and ctx.has("firewall_exec") and ctx["firewall_exec"] != null {
+        let f = ctx["firewall_exec"];
+        let r = null;
+        try { r = f(argv); } catch (_e) { r = null; }
+        if r == null or type_of(r) != "map" {
+            return map("ok", false, "code", -1, "stdout", "", "stderr", "firewall hook failed", "argv", argv);
+        }
+        let ok = false;
+        if r.has("ok") and r["ok"] == true { ok = true; }
+        let code = -1;
+        if r.has("code") { try { code = int(r["code"]); } catch (_e) { code = -1; } }
+        let out = "";
+        if r.has("stdout") and r["stdout"] != null { out = string(r["stdout"]); }
+        let err = "";
+        if r.has("stderr") and r["stderr"] != null { err = string(r["stderr"]); }
+        return map("ok", ok, "code", code, "stdout", out, "stderr", err, "argv", argv);
+    }
+    let res = exec_capture("netsh", argv, null);
+    if res.is_err() {
+        return map("ok", false, "code", -1, "stdout", "", "stderr", string(res.unwrap_err()), "argv", argv);
+    }
+    let code = -1;
+    let out = "";
+    let err = "";
+    try {
+        let m = res.unwrap();
+        code = int(m["code"]);
+        out = string(m["stdout"]);
+        err = string(m["stderr"]);
+    } catch (_e) { code = -1; }
+    return map("ok", code == 0, "code", code, "stdout", out, "stderr", err, "argv", argv);
+}
+
+// netsh reports a missing elevation as an error string; turn it into a flag
+// the UI can act on instead of a generic failure.
+public fn is_elevation_error(text: string) -> bool {
+    let t = text.lower();
+    if t.contains("elevation") { return true; }
+    if t.contains("elevated") { return true; }
+    if t.contains("access is denied") { return true; }
+    if t.contains("run as administrator") { return true; }
+    return false;
+}
+
+fn failure_detail(r: map) -> string {
+    let out = string(r["stdout"]).trim();
+    let err = string(r["stderr"]).trim();
+    if err != "" { return err; }
+    if out != "" { return out; }
+    return "netsh exit " + string(r["code"]);
+}
+
+fn parse_show(name: string, r: map) -> map {
+    let present = false;
+    let enabled = "";
+    let profiles = "";
+    let protocol = "";
+    let port = "";
+    if r["ok"] {
+        let txt = string(r["stdout"]);
+        if txt.contains("Rule Name:") { present = true; }
+        for line in txt.split("\n") {
+            let l = line.trim();
+            if l.starts_with("Enabled:") { enabled = l.split(":")[1].trim(); }
+            else if l.starts_with("Profiles:") { profiles = l.split(":")[1].trim(); }
+            else if l.starts_with("Protocol:") { protocol = l.split(":")[1].trim(); }
+            else if l.starts_with("LocalPort:") { port = l.split(":")[1].trim(); }
+        }
+    }
+    let private_only = profiles.lower() == "private";
+    return map(
+        "name", name, "present", present, "enabled", enabled,
+        "profiles", profiles, "private_only", private_only,
+        "protocol", protocol, "port", port
+    );
+}
+
+// Current state of all four rules. Never throws; on non-Windows returns
+// available=false with the reason.
+public fn status(ctx: map) -> map {
+    if not windows_only() {
+        return map(
+            "available", false, "rules", [], "all_present", false, "base_present", false,
+            "trusted_lan_present", false, "needs_admin", false,
+            "reason", "Windows Firewall rules are only managed on Windows — open the ports in your OS firewall manually."
+        );
+    }
+    let out = [];
+    let all_present = true;
+    let base_present = true;
+    let trusted_present = false;
+    for name in all_rule_names() {
+        let r = exec_netsh(ctx, show_argv(name));
+        let row = parse_show(name, r);
+        out.push(row);
+        if not row["present"] { all_present = false; }
+        if name != RULE_TRUSTED_LAN and not row["present"] { base_present = false; }
+        if name == RULE_TRUSTED_LAN and row["present"] { trusted_present = true; }
+    }
+    return map(
+        "available", true, "rules", out, "all_present", all_present,
+        "base_present", base_present, "trusted_lan_present", trusted_present,
+        "needs_admin", false, "reason", ""
+    );
+}
+
+// Adds the three base rules (and optionally the Trusted LAN rule). Each rule
+// is deleted first so re-running is idempotent. Returns
+// {ok, added:[...], failed:[{name, detail}], needs_admin, detail}.
+public fn apply(ctx: map, include_trusted_lan: bool) -> map {
+    if not windows_only() {
+        return map("ok", false, "added", [], "failed", [], "needs_admin", false, "detail", "Windows only");
+    }
+    let added = [];
+    let failed = [];
+    let needs_admin = false;
+    let detail = "";
+    for rule in rules(include_trusted_lan) {
+        let name = string(rule["name"]);
+        exec_netsh(ctx, delete_argv(name));
+        let r = exec_netsh(ctx, add_argv(rule));
+        if r["ok"] {
+            added.push(name);
+        } else {
+            let d = failure_detail(r);
+            failed.push(map("name", name, "detail", d));
+            if is_elevation_error(d) { needs_admin = true; }
+            if detail == "" { detail = d; }
+        }
+    }
+    return map("ok", len(failed) == 0, "added", added, "failed", failed, "needs_admin", needs_admin, "detail", detail);
+}
+
+// Adds or removes only the Trusted LAN rule (47802) to follow the setting.
+public fn trusted_lan_sync(ctx: map, on: bool) -> map {
+    if not windows_only() {
+        return map("ok", true, "action", "skipped", "name", RULE_TRUSTED_LAN, "needs_admin", false, "detail", "Windows only");
+    }
+    if on {
+        let rule = map("name", RULE_TRUSTED_LAN, "protocol", "TCP", "port", "47802");
+        exec_netsh(ctx, delete_argv(RULE_TRUSTED_LAN));
+        let r = exec_netsh(ctx, add_argv(rule));
+        if r["ok"] {
+            return map("ok", true, "action", "added", "name", RULE_TRUSTED_LAN, "needs_admin", false, "detail", "");
+        }
+        let d = failure_detail(r);
+        return map("ok", false, "action", "add_failed", "name", RULE_TRUSTED_LAN, "needs_admin", is_elevation_error(d), "detail", d);
+    }
+    let r2 = exec_netsh(ctx, delete_argv(RULE_TRUSTED_LAN));
+    // Deleting a rule that does not exist is fine.
+    if r2["ok"] {
+        return map("ok", true, "action", "removed", "name", RULE_TRUSTED_LAN, "needs_admin", false, "detail", "");
+    }
+    let d2 = failure_detail(r2);
+    if d2.lower().contains("no rules match") {
+        return map("ok", true, "action", "absent", "name", RULE_TRUSTED_LAN, "needs_admin", false, "detail", "");
+    }
+    return map("ok", false, "action", "remove_failed", "name", RULE_TRUSTED_LAN, "needs_admin", is_elevation_error(d2), "detail", d2);
+}
+
+// Uninstall: delete all four rules. Missing rules are not an error.
+public fn remove_all(ctx: map) -> map {
+    if not windows_only() {
+        return map("ok", true, "removed", [], "failed", [], "needs_admin", false, "detail", "Windows only");
+    }
+    let removed = [];
+    let failed = [];
+    let needs_admin = false;
+    let detail = "";
+    for name in all_rule_names() {
+        let r = exec_netsh(ctx, delete_argv(name));
+        if r["ok"] {
+            removed.push(name);
+        } else {
+            let d = failure_detail(r);
+            if d.lower().contains("no rules match") {
+                continue;
+            }
+            failed.push(map("name", name, "detail", d));
+            if is_elevation_error(d) { needs_admin = true; }
+            if detail == "" { detail = d; }
+        }
+    }
+    return map("ok", len(failed) == 0, "removed", removed, "failed", failed, "needs_admin", needs_admin, "detail", detail);
+}

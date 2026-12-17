@@ -71,6 +71,17 @@ public fn add_device(db, id, name, platform, pubkey, scopes, mac, now) -> map {
     let csv = scopes_to_list(scopes);
     let mac_val = null;
     if mac != null and mac != "" { mac_val = mac; }
+    // A phone that was revoked may pair again: reactivate its existing row
+    // (same device id keeps the audit history) instead of hitting the UNIQUE
+    // pubkey constraint. A live device with the same key is still a conflict.
+    let existing = db.query("SELECT id, revoked FROM devices WHERE pubkey = ?", [pubkey]);
+    if len(existing) > 0 {
+        let row = existing[0];
+        if int(row["revoked"]) == 0 { return map("error", "conflict"); }
+        db.run("UPDATE devices SET name = ?, platform = ?, scopes = ?, mac = ?, paired_at = ?, last_seen = NULL, revoked = 0 WHERE id = ?",
+            [name, platform, csv, mac_val, now, string(row["id"])]);
+        return get_device(db, string(row["id"]));
+    }
     try {
         db.run("INSERT INTO devices (id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0)",
             [id, name, platform, pubkey, csv, mac_val, now]);

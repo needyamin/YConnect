@@ -25,6 +25,7 @@
 //   clipboard_write  optional test hook: fn(text)
 //   on_remote        optional desktop callback: fn(payload) for remote.session
 
+import "src/core/config.matrix" as config;
 import "src/core/ids.matrix" as ids;
 import "src/core/protocol.matrix" as proto;
 import "src/node/sessions.matrix" as sessions;
@@ -115,6 +116,11 @@ public fn helper_path() -> string {
             let p = path_join(string(c.unwrap()), rel);
             if file_exists(p) { return p; }
         }
+    } catch (_e) { }
+    // Installed copies: the helper ships beside the exe, whatever the cwd is.
+    try {
+        let a = path_join(config.app_dir(), rel);
+        if file_exists(a) { return a; }
     } catch (_e) { }
     return rel;
 }

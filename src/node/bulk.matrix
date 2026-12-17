@@ -122,6 +122,11 @@ fn receive_chunk_locked(ctx: map, plan: map, idx: int, offset: int, digest: byte
 public fn receive_chunk(ctx: map, plan: map, idx: int, offset: int, digest: bytes, data: bytes) -> map {
     let lock = ctx["plans_lock"];
     lock.lock();
+    // Revoked device / desktop cancel: never accept another byte.
+    if plan.has("cancelled") and plan["cancelled"] == true {
+        lock.unlock();
+        return map("ok", false, "error", "cancelled", "detail", "Transfer was cancelled");
+    }
     let r = receive_chunk_locked(ctx, plan, idx, offset, digest, data);
     lock.unlock();
     return r;

@@ -35,13 +35,21 @@
 //   screen.request - a phone asked to view this PC's screen; payload is
 //                    {id, device, device_id, at, expires_in_ms}
 //
+// Additions for Phase 10 (install / autostart / uninstall):
+//   firewall.status - re-probe the four private-profile firewall rules
+//   firewall.apply  - add the base rules (+ 47802 when Trusted LAN is on)
+//   firewall.remove - delete all four rules
+//   autostart.status - re-read the per-user Run entry
+//   app.quit        - real quit (the close button minimizes when
+//                     close_to_background is on)
+//
 // Every invoke handler spawns its work and settles with gui_ipc_reply /
 // gui_ipc_reject; no handler blocks the window thread on disk, network, or
 // process calls. `tests/desktop_test.matrix` checks that both lists below stay
 // in sync with the strings registered in bridge.matrix.
 
 public const INVOKES = [
-    "app.state",
+    "app.state", "app.quit",
     "pair.open", "pair.allow", "pair.cancel",
     "device.list", "device.revoke", "device.scopes",
     "transfer.offer", "transfer.pause", "transfer.resume", "transfer.cancel",
@@ -49,6 +57,7 @@ public const INVOKES = [
     "power.request", "power.cancel", "power.confirm", "power.wol",
     "remote.stop", "screen.stop", "screen.consent",
     "settings.get", "settings.set",
+    "firewall.status", "firewall.apply", "firewall.remove", "autostart.status",
     "activity.list", "drives.list"
 ];
 

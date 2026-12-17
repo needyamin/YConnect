@@ -1,0 +1,152 @@
+# YConnect
+
+Private LAN mesh for files, remote control, and power — a Windows desktop app
+and a phone web app that talk to each other directly on your local network.
+No cloud account, no relay server, no traffic leaving the LAN.
+
+- **PC side:** YConnect.exe (Spid3r 1.7.2 desktop app, runtime bundled)
+- **Phone side:** the PWA served by the PC at `http://<pc-ip>:47880/`
+  (add to home screen; Android Chrome / Edge recommended)
+
+## Install
+
+### Option A — installer (recommended)
+
+1. Download `YConnect-0.1.0-portable-win-x64.zip` and verify it against
+   `SHA256SUMS.txt` (`certutil -hashfile <file> SHA256`).
+2. Extract the zip anywhere and run:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+
+   This copies the app to `%LOCALAPPDATA%\Programs\YConnect`, writes the
+   install marker, creates a Start Menu shortcut and keeps your data in
+   `%LOCALAPPDATA%\YConnect`. **No administrator rights are needed.**
+
+   Optional switches: `-Autostart` (start with Windows, minimized),
+   `-TrustedLan` (also add the 47802 firewall rule), `-NoFirewall`,
+   `-NoStartMenu`, `-Dir <path>`.
+3. Firewall rules (private profile only) need elevation. The installer tries
+   and, if the prompt is not elevated, tells you what to run. You can also
+   open **Settings → Windows Firewall → Add rules** inside the app later.
+
+### Option B — portable
+
+Run `YConnect.exe` straight from the extracted folder. Data lives in
+`.\data` next to the exe (handy for a USB stick or a quick test). Nothing is
+registered except the firewall rules you add from Settings.
+
+### First launch
+
+- The TLS certificate is generated on first run with `tools\make-cert.ps1`
+  (current user only, no admin) into `<data>\certs\`.
+- The dashboard opens. If you started with `--minimized` or enabled
+  **Start with Windows**, the window starts in the taskbar.
+- The close button minimizes to the taskbar by default
+  (**Settings → Close button minimizes to the taskbar**). Use
+  **Settings → Quit YConnect** to exit for real.
+
+### Uninstall
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\YConnect\uninstall.ps1"
+```
+
+Removes the running processes, the HKCU Run entry, the four firewall rules,
+the Start Menu shortcut, the install folder and `%LOCALAPPDATA%\YConnect`.
+Add `-KeepData` to keep devices and transfers. Firewall rules need an
+elevated prompt to be deleted; the script verifies each item and exits
+non-zero if anything is left behind.
+
+## Pairing a phone
+
+1. On the PC click **Pair a phone**. A 60-second window opens with a QR code
+   and a 6-digit code.
+2. On the phone (same Wi-Fi/LAN) open `http://<pc-ip>:47880/` and enter the
+   6-digit code (or scan the QR — camera access needs HTTPS, so on plain
+   HTTP type the code).
+3. The phone appears on the PC; choose scopes (Files / Remote control /
+   Power) and click **Allow**. Screen view is never granted at pairing; it
+   can be enabled per device later and asks the PC user on every session.
+
+## Ports
+
+| Port | Proto | Purpose | Firewall rule |
+|------|-------|---------|---------------|
+| 47800 | TCP | Control channel (TLS/WSS) | YConnect Control (private) |
+| 47801 | TCP | Bulk file transfer (TLS) | YConnect Control (private) |
+| 47880 | TCP | Phone UI + HTTP upload/download API | YConnect UI (private) |
+| 47810 | UDP | Signed discovery beacons | YConnect Discovery (private) |
+| 47802 | TCP | Plain-WS control — **only while Trusted LAN is on** | YConnect Trusted LAN (private) |
+
+Outbound: UDP 9/7 for Wake-on-LAN magic packets. No other ports.
+
+## Trusted LAN warning
+
+**Trusted LAN mode is off by default.** Turning it on opens plain,
+unencrypted WebSocket port 47802 so phones that cannot validate the
+self-signed TLS certificate can still control the PC. Anyone on the same
+network can then read and inject that traffic. Only enable it on a network
+you trust, and turn it off when you leave. Turning it off closes the port,
+cuts every plain-WS session immediately and removes the 47802 firewall rule.
+
+## Where things live
+
+| What | Installed | Portable / dev |
+|------|-----------|----------------|
+| App files | `%LOCALAPPDATA%\Programs\YConnect` | extracted folder / repo |
+| Data | `%LOCALAPPDATA%\YConnect` | `.\data` |
+| Certs | `<data>\certs` (server.p12, server.cer, pass.txt) | same |
+| Identity | `<data>\identity` (Ed25519 key pair) | same |
+| Inbox | `<data>\inbox` | same |
+| Database | `<data>\yconnect.db` (devices, transfers, audit) | same |
+| Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YConnect` | — |
+| Firewall | 4 rules named `YConnect *`, private profile only | — |
+
+`YCONNECT_HOME` overrides the data folder; `YCONNECT_APP_DIR` overrides the
+app folder (used by tests).
+
+## OS support (v0.1.0)
+
+| Platform | Desktop app | Installer | Phone PWA | Remote control | Screen view |
+|----------|-------------|-----------|-----------|----------------|-------------|
+| Windows 10/11 x64 | Yes (bundled exe) | `install.ps1` | Yes (HTTP :47880) | Yes (`bin/yconnect-input.exe`) | Yes (`tools/capture_worker.ps1`) |
+| Linux | Source only (`spid3r run`) | No | Yes | Yes (xdotool) | Yes (ffmpeg x11grab) |
+| macOS | Source only (`spid3r run`) | No | Yes | Hidden (not implemented) | Hidden (not implemented) |
+
+The release artifacts are Windows x64 only.
+
+## Known limitations (v0.1.0)
+
+- The phone UI is plain HTTP on the LAN; an installable HTTPS PWA (service
+  worker, offline shell) is future work. Camera QR scanning needs HTTPS, so
+  use the 6-digit code on the phone.
+- No access from outside the LAN: no relay, no port forwarding, no cloud.
+- The Windows executable is not code-signed, so SmartScreen may warn on
+  first run ("More info → Run anyway").
+- Firewall rules need an elevated prompt; the app reports this and shows
+  the exact `netsh` commands when it cannot add them.
+- Screen view on macOS and remote control on macOS are hidden in 0.1.0.
+- Only Windows x64 release builds are produced.
+
+## Build from source
+
+```powershell
+# requires Spid3r 1.7.2 on PATH (or %LOCALAPPDATA%\Programs\Spid3r\spid3r.exe)
+spid3r check src
+spid3r run tests/desktop_test.matrix
+powershell -ExecutionPolicy Bypass -File tools\build.ps1
+```
+
+`tools\build.ps1` type-checks, runs the test suites, compiles bytecode, builds
+the single-file `YConnect.exe` (runtime bundled, UI payload embedded), stages
+the files the node reads from disk (`ui/`, `tools/`, `bin/`), zips the
+portable folder and writes `dist\SHA256SUMS.txt`.
+
+Dev run without building: `spid3r gui src/main.matrix --html ui/desktop/index.html`
+(or add `--dry-run` for the sandboxed preview context, which needs no disk,
+env or network).
+
+More: [SECURITY.md](SECURITY.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ·
+[CHANGELOG.md](CHANGELOG.md)

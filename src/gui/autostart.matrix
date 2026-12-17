@@ -1,0 +1,221 @@
+// Per-user autostart (Phase 10, step 04).
+// Off by default. Windows: HKCU Run value "YConnect" (no admin needed).
+// Linux: XDG autostart .desktop file. macOS: LaunchAgent plist.
+// GUI-free: every command goes through ctx["autostart_exec"] in tests.
+
+public const RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+public const VALUE_NAME = "YConnect";
+public const MINIMIZED_FLAG = "--minimized";
+
+// What the Run entry launches: the bundled app with --minimized.
+public fn run_command(exe: string) -> string {
+    let e = exe.trim();
+    if e == "" { e = "YConnect.exe"; }
+    return "\"" + e + "\" " + MINIMIZED_FLAG;
+}
+
+// reg.exe argv, fixed — no shell string.
+public fn add_argv(exe: string) -> list {
+    return ["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", run_command(exe), "/f"];
+}
+
+public fn delete_argv() -> list {
+    return ["delete", RUN_KEY, "/v", VALUE_NAME, "/f"];
+}
+
+public fn query_argv() -> list {
+    return ["query", RUN_KEY, "/v", VALUE_NAME];
+}
+
+public fn linux_desktop_path() -> string {
+    let h = env("HOME");
+    let home = "";
+    if h.is_some() { home = string(h.unwrap()).trim(); }
+    if home == "" { return "yconnect.desktop"; }
+    return path_join(home, ".config/autostart/yconnect.desktop");
+}
+
+public fn linux_desktop_content(exe: string) -> string {
+    return "[Desktop Entry]\nType=Application\nName=YConnect\nComment=Private LAN mesh for files, remote control, and power\nExec=" + run_command(exe) + "\nTerminal=false\nX-GNOME-Autostart-enabled=true\n";
+}
+
+public fn mac_plist_path() -> string {
+    let h = env("HOME");
+    let home = "";
+    if h.is_some() { home = string(h.unwrap()).trim(); }
+    if home == "" { return "com.yconnect.app.plist"; }
+    return path_join(home, "Library/LaunchAgents/com.yconnect.app.plist");
+}
+
+public fn mac_plist_content(exe: string) -> string {
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>com.yconnect.app</string>\n  <key>ProgramArguments</key><array><string>" + exe.trim() + "</string><string>" + MINIMIZED_FLAG + "</string></array>\n  <key>RunAtLoad</key><true/>\n</dict></plist>\n";
+}
+
+fn os_lower() -> string {
+    let os = "";
+    try { os = os_name(); } catch (_e) { os = ""; }
+    return os.lower();
+}
+
+fn ps_quote(s: string) -> string {
+    return s.replace("'", "''");
+}
+
+// PowerShell fallback when reg.exe cannot be started (blocked by policy,
+// missing, or access denied). Produces the same stdout shape as reg.exe so
+// apply() and status() parse it unchanged.
+fn exec_ps_reg(argv: list) -> map {
+    let verb = string(argv[0]);
+    let key = RUN_KEY;
+    if len(argv) > 1 { key = string(argv[1]); }
+    let ps_key = "'HKCU:\\" + ps_quote(key.replace("HKCU\\", "")) + "'";
+    let name = VALUE_NAME;
+    let cmd = "";
+    if verb == "add" {
+        let value = "";
+        let i = 0;
+        for a in argv {
+            if string(a) == "/d" and len(argv) > i + 1 { value = string(argv[i + 1]); }
+            i = i + 1;
+        }
+        cmd = "New-ItemProperty -Path " + ps_key + " -Name '" + ps_quote(name) + "' -Value '" + ps_quote(value) + "' -PropertyType String -Force | Out-Null; Write-Output 'The operation completed successfully.'";
+    } elif verb == "delete" {
+        cmd = "if (Get-ItemProperty -Path " + ps_key + " -Name '" + ps_quote(name) + "' -ErrorAction SilentlyContinue) { Remove-ItemProperty -Path " + ps_key + " -Name '" + ps_quote(name) + "'; Write-Output 'The operation completed successfully.' } else { Write-Error 'ERROR: The system was unable to find the specified registry key or value.'; exit 1 }";
+    } else {
+        cmd = "$v = (Get-ItemProperty -Path " + ps_key + " -Name '" + ps_quote(name) + "' -ErrorAction SilentlyContinue).'" + ps_quote(name) + "'; if ($v) { Write-Output ('    " + name + "    REG_SZ    ' + $v) } else { Write-Error 'ERROR: The system was unable to find the specified registry key or value.'; exit 1 }";
+    }
+    let res = exec_capture("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd], null);
+    if res.is_err() {
+        return map("ok", false, "code", -1, "stdout", "", "stderr", string(res.unwrap_err()));
+    }
+    let code = -1;
+    let out = "";
+    let err = "";
+    try {
+        let m = res.unwrap();
+        code = int(m["code"]);
+        out = string(m["stdout"]);
+        err = string(m["stderr"]);
+    } catch (_e) { code = -1; }
+    return map("ok", code == 0, "code", code, "stdout", out, "stderr", err);
+}
+
+fn exec_reg(ctx: map, argv: list) -> map {
+    if ctx != null and ctx.has("autostart_exec") and ctx["autostart_exec"] != null {
+        let f = ctx["autostart_exec"];
+        let r = null;
+        try { r = f(argv); } catch (_e) { r = null; }
+        if r == null or type_of(r) != "map" {
+            return map("ok", false, "code", -1, "stdout", "", "stderr", "autostart hook failed");
+        }
+        let ok = false;
+        if r.has("ok") and r["ok"] == true { ok = true; }
+        let code = -1;
+        if r.has("code") { try { code = int(r["code"]); } catch (_e) { code = -1; } }
+        let out = "";
+        if r.has("stdout") and r["stdout"] != null { out = string(r["stdout"]); }
+        let err = "";
+        if r.has("stderr") and r["stderr"] != null { err = string(r["stderr"]); }
+        return map("ok", ok, "code", code, "stdout", out, "stderr", err);
+    }
+    let res = exec_capture("reg", argv, null);
+    if res.is_err() {
+        let msg = string(res.unwrap_err());
+        let low = msg.lower();
+        if low.contains("access is denied") or low.contains("not found") or low.contains("cannot find") or low.contains("blocked") or low.contains("os error 5") or low.contains("os error 2") {
+            return exec_ps_reg(argv);
+        }
+        return map("ok", false, "code", -1, "stdout", "", "stderr", msg);
+    }
+    let code = -1;
+    let out = "";
+    let err = "";
+    try {
+        let m = res.unwrap();
+        code = int(m["code"]);
+        out = string(m["stdout"]);
+        err = string(m["stderr"]);
+    } catch (_e) { code = -1; }
+    return map("ok", code == 0, "code", code, "stdout", out, "stderr", err);
+}
+
+fn detail_of(r: map) -> string {
+    let err = string(r["stderr"]).trim();
+    if err != "" { return err; }
+    let out = string(r["stdout"]).trim();
+    if out != "" { return out; }
+    return "reg exit " + string(r["code"]);
+}
+
+// Writes or removes the per-user autostart entry for this executable.
+// Returns {ok, action: "added"|"removed"|"unchanged"|"failed", command, detail}.
+public fn apply(ctx: map, enabled: bool, exe: string) -> map {
+    let os = os_lower();
+    if os == "windows" {
+        if enabled {
+            let r = exec_reg(ctx, add_argv(exe));
+            if r["ok"] {
+                return map("ok", true, "action", "added", "command", run_command(exe), "detail", "");
+            }
+            return map("ok", false, "action", "failed", "command", run_command(exe), "detail", detail_of(r));
+        }
+        let r2 = exec_reg(ctx, delete_argv());
+        if r2["ok"] { return map("ok", true, "action", "removed", "command", "", "detail", ""); }
+        let d = detail_of(r2);
+        if d.lower().contains("unable to find") or d.lower().contains("not found") {
+            return map("ok", true, "action", "unchanged", "command", "", "detail", "");
+        }
+        return map("ok", false, "action", "failed", "command", "", "detail", d);
+    }
+    if os == "linux" {
+        let p = linux_desktop_path();
+        if enabled {
+            let r = write_file_atomic(p, linux_desktop_content(exe));
+            if r.is_err() { return map("ok", false, "action", "failed", "command", run_command(exe), "detail", string(r.unwrap_err())); }
+            return map("ok", true, "action", "added", "command", run_command(exe), "detail", p);
+        }
+        try { file_delete(p); } catch (_e) { }
+        return map("ok", true, "action", "removed", "command", "", "detail", p);
+    }
+    if os == "macos" or os == "darwin" {
+        let p = mac_plist_path();
+        if enabled {
+            let r = write_file_atomic(p, mac_plist_content(exe));
+            if r.is_err() { return map("ok", false, "action", "failed", "command", run_command(exe), "detail", string(r.unwrap_err())); }
+            return map("ok", true, "action", "added", "command", run_command(exe), "detail", p);
+        }
+        try { file_delete(p); } catch (_e) { }
+        return map("ok", true, "action", "removed", "command", "", "detail", p);
+    }
+    return map("ok", false, "action", "failed", "command", "", "detail", "Autostart is not supported on this OS");
+}
+
+// Whether the per-user entry exists right now.
+public fn status(ctx: map, exe: string) -> map {
+    let os = os_lower();
+    if os == "windows" {
+        let r = exec_reg(ctx, query_argv());
+        let enabled = r["ok"] and string(r["stdout"]).contains(VALUE_NAME);
+        let command = "";
+        for line in string(r["stdout"]).split("\n") {
+            if line.contains(VALUE_NAME) and line.contains("REG_SZ") {
+                let parts = line.trim().split("REG_SZ");
+                if len(parts) > 1 { command = parts[1].trim(); }
+            }
+        }
+        return map("supported", true, "enabled", enabled, "command", command, "entry", RUN_KEY + "\\" + VALUE_NAME, "detail", "");
+    }
+    if os == "linux" {
+        let p = linux_desktop_path();
+        let ex = false;
+        try { ex = file_exists(p); } catch (_e) { ex = false; }
+        return map("supported", true, "enabled", ex, "command", run_command(exe), "entry", p, "detail", "");
+    }
+    if os == "macos" or os == "darwin" {
+        let p = mac_plist_path();
+        let ex = false;
+        try { ex = file_exists(p); } catch (_e) { ex = false; }
+        return map("supported", true, "enabled", ex, "command", run_command(exe), "entry", p, "detail", "");
+    }
+    return map("supported", false, "enabled", false, "command", "", "entry", "", "detail", "Autostart is not supported on this OS");
+}

@@ -1,0 +1,60 @@
+# Changelog
+
+## 0.1.0 — 2026-12-17
+
+First release. YConnect is a private LAN mesh for files, remote control, and
+power between a Windows PC and a phone on the same network.
+
+### Highlights
+
+- **Files**: send and receive folders/files over TLS bulk transfer (47801)
+  with pause/resume, chunk digests, root hashes, atomic commit, conflict
+  policies (keep both / overwrite / skip) and resume after Wi-Fi drops.
+- **Phone PWA** served by the PC on `http://<pc-ip>:47880/` — pairing by QR
+  or 6-digit code, upload/download with resume, device management.
+- **Remote control** (trackpad, keyboard, clipboard paste, media keys) with
+  60 Hz move coalescing, 120 events/s rate limit and 10-minute idle stop.
+- **Power**: lock, sleep, restart, shut down with a 10-second cancelable
+  countdown and active-transfer confirmation; Wake-on-LAN for known PCs.
+- **Screen view**: consent-gated JPEG streaming with a desktop banner,
+  paused while the pairing window is open, stops on lock/disconnect/revoke.
+- **Desktop dashboard**: devices, transfers, remote, power, activity,
+  settings; minimize to taskbar; Start with Windows (per-user, off by
+  default); Quit button.
+- **Install / uninstall**: per-user installer (`install.ps1`, no admin),
+  portable folder, single-file `YConnect.exe` with the Spid3r runtime
+  bundled, first-run certificate bootstrap, private-profile firewall rules
+  (add/remove from Settings or `tools\firewall.ps1`), clean uninstall with
+  verification and `-KeepData`.
+- **Docs**: README, SECURITY (review checklist), TROUBLESHOOTING.
+
+### Security changes in this release
+
+- Revoking a device now also cancels its unfinished transfers, removes their
+  staging and makes `receive_chunk` refuse further bytes.
+- A revoked phone can pair again with the same key (its row is reactivated,
+  keeping the audit history) instead of being blocked by the unique key.
+- Firewall rules are asserted to be private-profile only in tests; the
+  Trusted LAN rule (47802) follows the setting.
+- `autostart` falls back to PowerShell when `reg.exe` cannot be started.
+
+### Testing
+
+- 16 automated suites, 217 cases: `desktop_test`, `package_test`,
+  `package_live_test`, `fault_test`, `transfer_plan_test`, `pairing_test`,
+  `pwa_api_test`, `remote_guard_test`, `screen_guard_test`, and more.
+- Live clean-room run on Windows: install → first-run cert → serve PWA →
+  uninstall while running → verified no leftovers.
+- Desktop dashboard verified in Chromium (178 checks) and the phone PWA e2e
+  harness (170 checks).
+
+### Known limitations
+
+- Phone UI is plain HTTP on the LAN (no HTTPS PWA/service worker yet).
+- No access from outside the LAN; no relay or port forwarding.
+- Windows x64 release artifacts only; Linux/macOS run from source.
+- macOS remote control and screen view are hidden.
+- Executable is not code-signed; firewall rules need an elevated prompt.
+- The "24 h idle expiry" soak was not run as a literal 24-hour wall-clock
+  test; idle expiry is covered at the configured TTLs (15 min control
+  session, 10 min remote, 60 s pairing window and screen consent).

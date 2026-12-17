@@ -12,6 +12,7 @@
 // at auth/pair.accept and validated against the device row on every request
 // (revocation and scope changes apply immediately).
 
+import "src/core/config.matrix" as config;
 import "src/core/framing.matrix" as framing;
 import "src/core/paths.matrix" as paths;
 import "src/gui/settings.matrix" as settings;
@@ -460,6 +461,12 @@ fn route(ctx: map, conn, req: map) {
     let dir = "ui/mobile";
     if ctx.has("mobile_dir") and ctx["mobile_dir"] != null and string(ctx["mobile_dir"]) != "" { dir = string(ctx["mobile_dir"]); }
     let abs = path_join(dir, string(asset["file"]));
+    // Installed copies resolve the PWA assets against the app directory, not
+    // the process working directory (Phase 10, step 03).
+    if not file_exists(abs) {
+        let alt = path_join(path_join(config.app_dir(), dir), string(asset["file"]));
+        if file_exists(alt) { abs = alt; }
+    }
     let br = read_file_bytes(abs, 16 * 1024 * 1024);
     if br.is_err() {
         send_text(conn, 404, "Not found");

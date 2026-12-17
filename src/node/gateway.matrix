@@ -12,6 +12,7 @@ import "src/node/screen.matrix" as screen;
 import "src/node/rpc.matrix" as rpc;
 import "src/node/sessions.matrix" as sessions;
 import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
 
 public const CONTROL_PORT = 47800;
 public const PLAIN_WS_PORT = 47802;
@@ -43,9 +44,11 @@ fn close_sessions(ctx: map, list: list, reason: string) {
 }
 
 public fn close_device_sessions(ctx: map, device_id: string) -> int {
-    // Revocation kills remote control and screen view before the sockets even close.
+    // Revocation kills remote control, screen view and any in-flight transfer
+    // before the sockets even close.
     try { remote.stop_for_device(ctx, device_id, "revoked", unix_ms()); } catch (_e) { }
     try { screen.stop_for_device(ctx, device_id, "revoked", unix_ms()); } catch (_e) { }
+    try { transfer.cancel_for_device(ctx, device_id); } catch (_e) { }
     let removed = sessions.sessions_revoke_device(ctx, device_id);
     close_sessions(ctx, removed, "revoked");
     // HTTP bearer tokens die with the sessions so the phone must re-pair.

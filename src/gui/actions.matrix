@@ -3,8 +3,11 @@
 // window uses (ctx lifecycle, pairing, devices, transfers, power, settings,
 // activity, drives, app.state, preview mode).
 
+import "src/core/config.matrix" as config;
 import "src/core/ids.matrix" as ids;
+import "src/gui/autostart.matrix" as autostart;
 import "src/gui/drives.matrix" as drives;
+import "src/gui/firewall.matrix" as firewall;
 import "src/gui/power.matrix" as power;
 import "src/gui/send.matrix" as send;
 import "src/gui/settings.matrix" as settings;
@@ -111,8 +114,35 @@ public fn make_ctx(home: string) -> map {
         "pwa_listener", null,
         "pwa_stop", false,
         "mobile_dir", "ui/mobile",
-        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false)
+        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false),
+        // Phase 10: install location, firewall/autostart hooks + cached views.
+        "app_dir", config.app_dir(),
+        "installed", config.is_installed(),
+        "exe", exe_candidate(),
+        "minimized", false,
+        "quitting", false,
+        "firewall_exec", null,
+        "autostart_exec", null,
+        "firewall", null,
+        "autostart", null,
+        "on_quit", null
     );
+}
+
+// Best guess at the executable the Run entry should launch: an explicit
+// YCONNECT_EXE override, else YConnect.exe beside the app files when this copy
+// was installed. Dev checkouts return "" so the autostart toggle refuses
+// instead of registering a path that does not exist.
+fn exe_candidate() -> string {
+    let forced = env("YCONNECT_EXE");
+    if forced.is_some() and string(forced.unwrap()).trim() != "" {
+        return string(forced.unwrap()).trim();
+    }
+    if config.is_installed() {
+        let c = path_join(config.app_dir(), "YConnect.exe");
+        if file_exists(c) { return c; }
+    }
+    return "";
 }
 
 // In-memory context used when the program runs without disk/env access
@@ -182,7 +212,17 @@ public fn preview_ctx() -> map {
         "pwa_listener", null,
         "pwa_stop", false,
         "mobile_dir", "ui/mobile",
-        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false)
+        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false),
+        "app_dir", "",
+        "installed", false,
+        "exe", "",
+        "minimized", false,
+        "quitting", false,
+        "firewall_exec", null,
+        "autostart_exec", null,
+        "firewall", null,
+        "autostart", null,
+        "on_quit", null
     );
 }
 
@@ -390,18 +430,26 @@ public fn handle_settings_get(ctx: map, _args) -> map {
     return settings.get_all(ctx);
 }
 
-// settings.set {device_name?, shared_roots?, trusted_lan?, start_minimized?}
-// Applies the update and the trusted_lan transport side effects: turning it on
-// opens plain WS 47802, turning it off closes the listener and cuts every
-// plain-WS session immediately.
+// settings.set {device_name?, shared_roots?, trusted_lan?, start_minimized?,
+// autostart?, close_to_background?}
+// Applies the update and the transport/OS side effects: turning trusted_lan on
+// opens plain WS 47802 (and adds the private-profile firewall rule), turning it
+// off closes the listener, cuts every plain-WS session and removes that rule.
+// autostart writes/removes the per-user Run entry; if the OS call fails the
+// setting is rolled back so the checkbox never lies.
 public fn handle_settings_set(ctx: map, args) -> map {
+    let prev_autostart = settings.get_autostart(ctx);
+    let prev_close = settings.get_close_to_background(ctx);
     let r = settings.update(ctx, args);
     if not r["ok"] { return r; }
     let changed = r["changed"];
     let gw = ctx["gateway"];
     let closed = 0;
+    let fw = null;
+    let ast = null;
     if changed.contains("trusted_lan") {
-        if r["settings"]["trusted_lan"] == "on" {
+        let tl_on = r["settings"]["trusted_lan"] == "on";
+        if tl_on {
             let started = gateway.start_plain_gateway(ctx);
             if not started {
                 store.set_setting(ctx["db"], "trusted_lan", "off");
@@ -414,6 +462,11 @@ public fn handle_settings_set(ctx: map, args) -> map {
             gw["ws"] = false;
             audit_desktop(ctx, "settings.set", "trusted_lan=off closed=" + string(closed));
         }
+        // The 47802 firewall rule follows the setting (private profile only).
+        // A firewall failure never blocks the transport change itself.
+        fw = firewall.trusted_lan_sync(ctx, tl_on);
+        ctx["firewall"] = null;
+        audit_desktop(ctx, "firewall.trusted_lan", string(fw["action"]) + " rule=" + string(fw["name"]));
     }
     if changed.contains("device_name") {
         audit_desktop(ctx, "settings.set", "device_name=" + string(r["settings"]["device_name"]));
@@ -427,12 +480,133 @@ public fn handle_settings_set(ctx: map, args) -> map {
     if changed.contains("start_minimized") {
         audit_desktop(ctx, "settings.set", "start_minimized=" + string(r["settings"]["start_minimized"]));
     }
+    if changed.contains("close_to_background") {
+        audit_desktop(ctx, "settings.set", "close_to_background=" + string(r["settings"]["close_to_background"]));
+    }
+    // autostart is applied whenever the request carries it (not only when the
+    // stored value changed): the Run entry is the source of truth, so toggling
+    // it off must remove an entry that install.ps1 -Autostart may have created.
+    let auto_arg = false;
+    if args != null and type_of(args) == "map" and args.has("autostart") { auto_arg = true; }
+    if auto_arg {
+        let want = r["settings"]["autostart"] == "on";
+        let exe = exe_of(ctx);
+        if want and exe == "" {
+            store.set_setting(ctx["db"], "autostart", prev_autostart);
+            return fail("not_installed", "Autostart needs the installed app — run tools/install.ps1 first (dev checkouts have no YConnect.exe)");
+        }
+        if exe == "" {
+            ast = map("ok", true, "action", "unchanged", "command", "", "detail", "");
+        } else {
+            ast = autostart.apply(ctx, want, exe);
+        }
+        if not ast["ok"] {
+            store.set_setting(ctx["db"], "autostart", prev_autostart);
+            return map(
+                "ok", false, "error", "autostart_failed",
+                "hint", "Could not update the per-user startup entry: " + string(ast["detail"]),
+                "autostart", ast, "settings", settings.get_all(ctx)
+            );
+        }
+        ctx["autostart"] = null;
+        audit_desktop(ctx, "autostart." + string(ast["action"]), string(ast["command"]));
+    }
     return map(
         "ok", true, "settings", r["settings"], "changed", changed,
         "previous_trusted_lan", r["previous_trusted_lan"],
         "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "cert_missing", gw["cert_missing"]),
-        "closed_sessions", closed
+        "closed_sessions", closed,
+        "firewall", fw,
+        "autostart", ast,
+        "previous_autostart", prev_autostart,
+        "previous_close_to_background", prev_close
     );
+}
+
+// ---- firewall + autostart + app lifecycle (Phase 10) -----------------------
+
+fn exe_of(ctx: map) -> string {
+    if ctx != null and ctx.has("exe") and ctx["exe"] != null { return string(ctx["exe"]); }
+    return "";
+}
+
+// firewall.status -> re-probe the four Windows Firewall rules and cache them.
+// Also returns the exact netsh lines so the UI can show what "Add rules" runs.
+public fn handle_firewall_status(ctx: map, _args) -> map {
+    let st = firewall.status(ctx);
+    ctx["firewall"] = st;
+    return map("ok", true, "firewall", st, "commands", firewall.command_lines(settings.get_trusted_lan(ctx) == "on"));
+}
+
+// firewall.apply {trusted_lan?} -> add the three base rules (and 47802 when
+// Trusted LAN mode is on). Private profile only, never public. netsh needs
+// elevation; when it refuses, needs_admin=true tells the UI to point the user
+// at tools/firewall.ps1 (run as administrator).
+public fn handle_firewall_apply(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Firewall rules are unavailable in preview mode"); }
+    let include = settings.get_trusted_lan(ctx) == "on";
+    if args != null and type_of(args) == "map" and args.has("trusted_lan") {
+        include = args["trusted_lan"] == true or args["trusted_lan"] == "on";
+    }
+    let r = firewall.apply(ctx, include);
+    let st = firewall.status(ctx);
+    ctx["firewall"] = st;
+    audit_desktop(ctx, "firewall.apply", "added=" + string(len(r["added"])) + " failed=" + string(len(r["failed"])) + " trusted_lan=" + string(include));
+    if not r["ok"] {
+        let hint = "Run tools/firewall.ps1 add as administrator, then check again";
+        if r["needs_admin"] {
+            hint = "Adding firewall rules needs administrator rights — right-click tools/firewall.ps1 and choose Run with PowerShell as administrator";
+        }
+        return map(
+            "ok", false, "error", "firewall_failed", "hint", hint,
+            "needs_admin", r["needs_admin"], "detail", r["detail"],
+            "failed", r["failed"], "added", r["added"], "firewall", st
+        );
+    }
+    return map("ok", true, "added", r["added"], "firewall", st, "needs_admin", false);
+}
+
+// firewall.remove -> delete all four rules (mirrors tools/firewall.ps1 remove).
+public fn handle_firewall_remove(ctx: map, _args) -> map {
+    if ctx["db"] == null { return fail("internal", "Firewall rules are unavailable in preview mode"); }
+    let r = firewall.remove_all(ctx);
+    let st = firewall.status(ctx);
+    ctx["firewall"] = st;
+    audit_desktop(ctx, "firewall.remove", "removed=" + string(len(r["removed"])) + " failed=" + string(len(r["failed"])));
+    if not r["ok"] {
+        return map(
+            "ok", false, "error", "firewall_failed",
+            "hint", "Removing firewall rules needs administrator rights — run tools/firewall.ps1 remove as administrator",
+            "needs_admin", r["needs_admin"], "detail", r["detail"],
+            "failed", r["failed"], "firewall", st
+        );
+    }
+    return map("ok", true, "removed", r["removed"], "firewall", st, "needs_admin", false);
+}
+
+// autostart.status -> re-read the per-user startup entry.
+public fn handle_autostart_status(ctx: map, _args) -> map {
+    if ctx["db"] == null {
+        return map("ok", true, "autostart", map("supported", false, "enabled", false, "command", "", "entry", "", "detail", "Preview mode"));
+    }
+    let st = autostart.status(ctx, exe_of(ctx));
+    ctx["autostart"] = st;
+    return map("ok", true, "autostart", st);
+}
+
+// app.quit -> the real Quit path. The close button only minimizes while
+// close_to_background is on; this is what the Quit button and the tray menu
+// call. main.matrix registers ctx["on_quit"] = gui_close(); tests stay headless.
+public fn handle_app_quit(ctx: map, _args) -> map {
+    ctx["quitting"] = true;
+    let hook = null;
+    if ctx != null and ctx.has("on_quit") { hook = ctx["on_quit"]; }
+    if hook != null {
+        try { hook(); } catch (_e) { }
+        return map("ok", true, "quit", true);
+    }
+    ctx["stop"] = true;
+    return map("ok", true, "quit", true, "headless", true);
 }
 
 // ---- activity + drives -----------------------------------------------------
@@ -707,6 +881,30 @@ public fn transfer_views(ctx: map) -> list {
 
 // ---- app.state -------------------------------------------------------------
 
+fn firewall_view(ctx: map) -> map {
+    if ctx != null and ctx.has("firewall") and ctx["firewall"] != null { return ctx["firewall"]; }
+    return map(
+        "available", false, "rules", [], "all_present", false, "base_present", false,
+        "trusted_lan_present", false, "needs_admin", false, "reason", "Not checked yet"
+    );
+}
+
+fn autostart_view(ctx: map, preview: bool) -> map {
+    if ctx != null and ctx.has("autostart") and ctx["autostart"] != null { return ctx["autostart"]; }
+    if preview {
+        return map("supported", false, "enabled", false, "command", "", "entry", "", "detail", "Preview mode");
+    }
+    let exe = exe_of(ctx);
+    let hook = null;
+    if ctx.has("autostart_exec") { hook = ctx["autostart_exec"]; }
+    if exe == "" and hook == null {
+        return map("supported", true, "enabled", false, "command", "", "entry", "", "detail", "Install the app to enable autostart");
+    }
+    let st = autostart.status(ctx, exe);
+    ctx["autostart"] = st;
+    return st;
+}
+
 // app.state -> everything the dashboard renders (never includes the PC secret).
 public fn app_state(ctx: map) -> map {
     let w = ctx["window"];
@@ -726,7 +924,9 @@ public fn app_state(ctx: map) -> map {
         "device_name", os_hostname(),
         "shared_roots", [],
         "trusted_lan", "off",
-        "start_minimized", "off"
+        "start_minimized", "off",
+        "autostart", "off",
+        "close_to_background", "on"
     );
     let devices = [];
     let transfers = [];
@@ -751,6 +951,14 @@ public fn app_state(ctx: map) -> map {
         if t["state"] == "active" or t["state"] == "paused" { running = running + 1; }
         if t["state"] == "done" { done_n = done_n + 1; }
     }
+    let installed = false;
+    let app_dir = "";
+    let data_home = "";
+    let minimized = false;
+    if ctx.has("installed") and ctx["installed"] == true { installed = true; }
+    if ctx.has("app_dir") and ctx["app_dir"] != null { app_dir = string(ctx["app_dir"]); }
+    if ctx.has("home") and ctx["home"] != null { data_home = string(ctx["home"]); }
+    if ctx.has("minimized") and ctx["minimized"] == true { minimized = true; }
     return map(
         "name", name,
         "hostname", os_hostname(),
@@ -783,6 +991,13 @@ public fn app_state(ctx: map) -> map {
         "mac", relay.own_mac(ctx),
         "remote", remote.status(ctx, unix_ms()),
         "screen", screen.status(ctx, unix_ms()),
-        "active_transfers", active
+        "active_transfers", active,
+        "installed", installed,
+        "app_dir", app_dir,
+        "exe", exe_of(ctx),
+        "data_home", data_home,
+        "minimized", minimized,
+        "firewall", firewall_view(ctx),
+        "autostart", autostart_view(ctx, preview)
     );
 }

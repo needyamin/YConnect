@@ -131,7 +131,7 @@ fn main() {
         assert(not contract.is_invoke("nope"));
         assert(not contract.is_event("pair.open"));
         assert_eq(json_write(contract.shared_names()), json_write(["app.state"]));
-        assert_eq(len(contract.INVOKES), 24);
+        assert_eq(len(contract.INVOKES), 29);
         assert_eq(len(contract.EVENTS), 17);
     });
 

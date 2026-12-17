@@ -1,10 +1,12 @@
-// Desktop settings (Phase 5, step 08).
+// Desktop settings (Phase 5, step 08; Phase 10 autostart/close keys).
 // Stored in the existing settings table so the phone RPC path and the desktop
 // see the same values. Keys:
-//   device_name      default os_hostname(); shown on phones and in beacons
-//   shared_roots     JSON array of absolute folder paths phones may browse
-//   trusted_lan      "off" (default) | "on" — plain WS 47802 gate
-//   start_minimized  "off" (default) | "on" — stored now, autostart in Phase 10
+//   device_name         default os_hostname(); shown on phones and in beacons
+//   shared_roots        JSON array of absolute folder paths phones may browse
+//   trusted_lan         "off" (default) | "on" — plain WS 47802 gate
+//   start_minimized     "off" (default) | "on" — open minimized (autostart passes --minimized too)
+//   autostart           "off" (default) | "on" — per-user Run entry (HKCU), no admin
+//   close_to_background "on" (default) | "off" — closing the window minimizes instead of quitting
 
 import "src/node/store.matrix" as store;
 
@@ -74,12 +76,30 @@ public fn get_start_minimized(ctx: map) -> string {
     return "off";
 }
 
+public fn get_autostart(ctx: map) -> string {
+    let db = ctx["db"];
+    if db == null { return "off"; }
+    let v = store.get_setting(db, "autostart", "off");
+    if v == "on" { return "on"; }
+    return "off";
+}
+
+public fn get_close_to_background(ctx: map) -> string {
+    let db = ctx["db"];
+    if db == null { return "on"; }
+    let v = store.get_setting(db, "close_to_background", "on");
+    if v == "off" { return "off"; }
+    return "on";
+}
+
 public fn get_all(ctx: map) -> map {
     return map(
         "device_name", get_device_name(ctx),
         "shared_roots", get_shared_roots(ctx),
         "trusted_lan", get_trusted_lan(ctx),
-        "start_minimized", get_start_minimized(ctx)
+        "start_minimized", get_start_minimized(ctx),
+        "autostart", get_autostart(ctx),
+        "close_to_background", get_close_to_background(ctx)
     );
 }
 
@@ -199,6 +219,32 @@ public fn update(ctx: map, args) -> map {
         if v != get_start_minimized(ctx) {
             store.set_setting(db, "start_minimized", v);
             changed.push("start_minimized");
+        }
+    }
+    if args.has("autostart") {
+        let v = args["autostart"];
+        if type_of(v) == "bool" {
+            if v { v = "on"; } else { v = "off"; }
+        }
+        if type_of(v) != "string" or (v != "on" and v != "off") {
+            return map("ok", false, "error", "bad_request", "hint", "autostart must be \"on\" or \"off\"");
+        }
+        if v != get_autostart(ctx) {
+            store.set_setting(db, "autostart", v);
+            changed.push("autostart");
+        }
+    }
+    if args.has("close_to_background") {
+        let v = args["close_to_background"];
+        if type_of(v) == "bool" {
+            if v { v = "on"; } else { v = "off"; }
+        }
+        if type_of(v) != "string" or (v != "on" and v != "off") {
+            return map("ok", false, "error", "bad_request", "hint", "close_to_background must be \"on\" or \"off\"");
+        }
+        if v != get_close_to_background(ctx) {
+            store.set_setting(db, "close_to_background", v);
+            changed.push("close_to_background");
         }
     }
     return map(

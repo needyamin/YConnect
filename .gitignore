@@ -11,3 +11,4 @@ bin/
 *.log
 .yconnect/
 !ui/mobile/vendor/
+build/

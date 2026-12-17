@@ -1,0 +1,827 @@
+// Package / install tests (Phase 10, steps 01, 03, 04).
+// Run: spid3r run tests/package_test.matrix
+//
+// Covers: firewall rule table (private profile only, fixed names, 47802
+// follows Trusted LAN), netsh argv via an injected executor, elevation
+// detection, autostart Run entry (HKCU, --minimized) via an injected reg
+// executor, settings side effects (rollback on failure, dev-checkout refusal),
+// app.state install/firewall/autostart views, app.quit, and the path
+// resolution helpers in src/core/config.matrix.
+
+import "testkit";
+import "src/core/config.matrix" as config;
+import "src/gui/actions.matrix" as actions;
+import "src/gui/autostart.matrix" as autostart;
+import "src/gui/firewall.matrix" as firewall;
+import "src/gui/settings.matrix" as settings;
+import "src/node/store.matrix" as store;
+
+fn is_windows() -> bool {
+    return os_name() == "windows";
+}
+
+fn write_text(path: string, text: string) {
+    let d = dirname(path);
+    if d != "" { dir_create(d); }
+    let fh = file_open(path, "wb").unwrap();
+    file_write(fh, bytes(text));
+    file_close(fh);
+    return null;
+}
+
+// argv is one netsh call: [advfirewall, firewall, add|delete|show, rule, name=...]
+fn argv_has(argv: list, needle: string) -> bool {
+    for a in argv {
+        if string(a) == needle { return true; }
+    }
+    return false;
+}
+
+fn argv_rule_name(argv: list) -> string {
+    let tok = string(argv[4]);
+    let parts = tok.split("=");
+    if len(parts) > 1 { return string(parts[1]); }
+    return "";
+}
+
+fn ok_exec() -> map {
+    return map("ok", true, "code", 0, "stdout", "Ok.", "stderr", "");
+}
+
+// Fake netsh: remembers every call; add/delete succeed; show answers from
+// the `present` map (rule name -> profile string).
+fn fake_netsh(c: map, log: list, present: map) {
+    c["firewall_exec"] = fn(argv) {
+        log.push(argv);
+        let verb = string(argv[2]);
+        if verb == "show" {
+            let nm = argv_rule_name(argv);
+            if present.has(nm) {
+                let txt = "Rule Name: " + nm + "\nEnabled: Yes\nProfiles: " + string(present[nm]) + "\nProtocol: TCP\nLocalPort: 47800-47801\n";
+                return map("ok", true, "code", 0, "stdout", txt, "stderr", "");
+            }
+            return map("ok", false, "code", 1, "stdout", "No rules match the specified criteria.", "stderr", "");
+        }
+        return ok_exec();
+    };
+    return null;
+}
+
+fn count_verbs(log: list, verb: string) -> int {
+    let n = 0;
+    for argv in log {
+        if string(argv[2]) == verb { n = n + 1; }
+    }
+    return n;
+}
+
+fn find_argv(log: list, verb: string, rule: string) {
+    for argv in log {
+        if string(argv[2]) == verb and argv_rule_name(argv) == rule { return argv; }
+    }
+    return null;
+}
+
+fn main() -> int {
+    // ---- firewall rules (pure) --------------------------------------------
+
+    let tf = test_suite("firewall rules (pure)");
+
+    tf.case("rules: three base rules, 47802 only with Trusted LAN", fn(_ctx) {
+        let base = firewall.rules(false);
+        assert_eq(len(base), 3);
+        assert_eq(string(base[0]["name"]), firewall.RULE_CONTROL);
+        assert_eq(string(base[0]["protocol"]), "TCP");
+        assert_eq(string(base[0]["port"]), "47800-47801");
+        assert_eq(string(base[1]["name"]), firewall.RULE_UI);
+        assert_eq(string(base[1]["port"]), "47880");
+        assert_eq(string(base[2]["name"]), firewall.RULE_DISCOVERY);
+        assert_eq(string(base[2]["protocol"]), "UDP");
+        assert_eq(string(base[2]["port"]), "47810");
+        for r in base { assert(r["trusted_lan"] == false, "base rule flagged trusted_lan"); }
+
+        let with_tl = firewall.rules(true);
+        assert_eq(len(with_tl), 4);
+        assert_eq(string(with_tl[3]["name"]), firewall.RULE_TRUSTED_LAN);
+        assert_eq(string(with_tl[3]["port"]), "47802");
+        assert(with_tl[3]["trusted_lan"] == true, "47802 is the trusted-lan rule");
+    });
+
+    tf.case("every add command is private-profile only", fn(_ctx) {
+        for r in firewall.rules(true) {
+            let argv = firewall.add_argv(r);
+            assert_eq(string(argv[0]), "advfirewall");
+            assert_eq(string(argv[1]), "firewall");
+            assert_eq(string(argv[2]), "add");
+            assert_eq(string(argv[3]), "rule");
+            assert_eq(string(argv[4]), "name=" + string(r["name"]));
+            assert(argv_has(argv, "dir=in"), "inbound only");
+            assert(argv_has(argv, "action=allow"), "allow action");
+            assert(argv_has(argv, "protocol=" + string(r["protocol"])), "protocol");
+            assert(argv_has(argv, "localport=" + string(r["port"])), "port");
+            assert(argv_has(argv, "profile=private"), "private profile");
+            assert(argv_has(argv, "enable=yes"), "enabled");
+            for a in argv {
+                let s = string(a).lower();
+                assert(not s.contains("public"), "public profile leaked into " + s);
+                assert(not s.contains("profile=any"), "profile=any leaked into " + s);
+                assert(not s.contains("profile=domain"), "domain profile leaked into " + s);
+            }
+        }
+    });
+
+    tf.case("delete and show argv target the fixed rule name", fn(_ctx) {
+        let del = firewall.delete_argv(firewall.RULE_UI);
+        assert_eq(len(del), 5);
+        assert_eq(string(del[2]), "delete");
+        assert_eq(string(del[4]), "name=YConnect UI");
+        let show = firewall.show_argv(firewall.RULE_CONTROL);
+        assert_eq(len(show), 5);
+        assert_eq(string(show[2]), "show");
+        assert_eq(string(show[4]), "name=YConnect Control");
+        let names = firewall.all_rule_names();
+        assert_eq(len(names), 4);
+        let seen = map();
+        for n in names {
+            assert(not seen.has(n), "duplicate rule name " + n);
+            seen[n] = true;
+            assert(n.starts_with("YConnect "), "rule names are namespaced: " + n);
+        }
+    });
+
+    tf.case("command_lines prints the exact netsh lines", fn(_ctx) {
+        let lines = firewall.command_lines(true);
+        assert_eq(len(lines), 4);
+        for l in lines {
+            assert(string(l).starts_with("netsh advfirewall firewall add rule name=YConnect "), "line: " + string(l));
+            assert(string(l).contains("profile=private"), "private: " + string(l));
+            assert(not string(l).lower().contains("public"), "public in " + string(l));
+        }
+        let base = firewall.command_lines(false);
+        assert_eq(len(base), 3);
+        for l in base { assert(not string(l).contains("47802"), "base lines must not mention 47802"); }
+    });
+
+    tf.case("is_elevation_error recognises netsh refusals", fn(_ctx) {
+        assert(firewall.is_elevation_error("The requested operation requires elevation (Run as administrator)."));
+        assert(firewall.is_elevation_error("Access is denied."));
+        assert(firewall.is_elevation_error("You must be an elevated administrator to do this"));
+        assert(not firewall.is_elevation_error("No rules match the specified criteria."));
+        assert(not firewall.is_elevation_error("A specified value is not valid."));
+        assert(not firewall.is_elevation_error(""));
+    });
+
+    // ---- firewall with injected netsh --------------------------------------
+
+    let ti = test_suite("firewall with injected netsh");
+
+    ti.case("status reads all four rules and flags non-private profiles", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("status is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "fw1"));
+        let log = [];
+        let present = map(firewall.RULE_CONTROL, "Private", firewall.RULE_UI, "Public", firewall.RULE_DISCOVERY, "Private");
+        fake_netsh(c, log, present);
+        let st = firewall.status(c);
+        assert(st["available"] == true, "available on Windows");
+        assert_eq(len(st["rules"]), 4);
+        assert_eq(len(log), 4);
+        for argv in log { assert_eq(string(argv[2]), "show"); }
+        let by = map();
+        for r in st["rules"] { by[string(r["name"])] = r; }
+        assert(by[firewall.RULE_CONTROL]["present"] == true, "control present");
+        assert(by[firewall.RULE_CONTROL]["private_only"] == true, "control private only");
+        assert(by[firewall.RULE_UI]["present"] == true, "ui present");
+        assert(by[firewall.RULE_UI]["private_only"] == false, "ui is public: not private-only");
+        assert(by[firewall.RULE_UI]["profiles"] == "Public", "ui profile parsed");
+        assert(by[firewall.RULE_TRUSTED_LAN]["present"] == false, "trusted lan absent");
+        assert(st["base_present"] == true, "all three base rules present");
+        assert(st["trusted_lan_present"] == false, "trusted lan not present");
+        assert(st["all_present"] == false, "all_present requires 47802 too");
+        assert(st["needs_admin"] == false, "no elevation error");
+        c["db"].close();
+    });
+
+    ti.case("apply deletes then adds each base rule with private profile", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("apply is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "fw2"));
+        let log = [];
+        fake_netsh(c, log, map());
+        let r = firewall.apply(c, false);
+        assert(r["ok"] == true, "apply ok");
+        assert_eq(len(r["added"]), 3);
+        assert_eq(len(r["failed"]), 0);
+        assert(r["needs_admin"] == false, "no admin needed");
+        // 3 deletes (idempotent re-run) + 3 adds, no show calls
+        assert_eq(count_verbs(log, "delete"), 3);
+        assert_eq(count_verbs(log, "add"), 3);
+        assert_eq(count_verbs(log, "show"), 0);
+        // each rule: delete before add
+        for name in [firewall.RULE_CONTROL, firewall.RULE_UI, firewall.RULE_DISCOVERY] {
+            let d = find_argv(log, "delete", name);
+            let a = find_argv(log, "add", name);
+            assert(d != null, "deleted " + name);
+            assert(a != null, "added " + name);
+            assert(argv_has(a, "profile=private"), "private only for " + name);
+            let di = -1;
+            let ai = -1;
+            let i = 0;
+            for argv in log {
+                if argv_rule_name(argv) == name {
+                    if string(argv[2]) == "delete" and di < 0 { di = i; }
+                    if string(argv[2]) == "add" and ai < 0 { ai = i; }
+                }
+                i = i + 1;
+            }
+            assert(di >= 0 and ai >= 0 and di < ai, "delete runs before add for " + name);
+        }
+        assert(find_argv(log, "add", firewall.RULE_TRUSTED_LAN) == null, "no 47802 rule without Trusted LAN");
+        // include_trusted_lan adds 47802 too
+        let log2 = [];
+        fake_netsh(c, log2, map());
+        let r2 = firewall.apply(c, true);
+        assert(r2["ok"] == true, "apply with trusted lan ok");
+        assert_eq(len(r2["added"]), 4);
+        let tl = find_argv(log2, "add", firewall.RULE_TRUSTED_LAN);
+        assert(tl != null, "47802 added");
+        assert(argv_has(tl, "localport=47802"), "47802 port");
+        assert(argv_has(tl, "profile=private"), "47802 private only");
+        c["db"].close();
+    });
+
+    ti.case("apply reports needs_admin when netsh refuses for elevation", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("apply is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "fw3"));
+        c["firewall_exec"] = fn(argv) {
+            if string(argv[2]) == "add" {
+                return map("ok", false, "code", 1, "stdout", "", "stderr", "The requested operation requires elevation (Run as administrator).");
+            }
+            return ok_exec();
+        };
+        let r = firewall.apply(c, false);
+        assert(r["ok"] == false, "apply fails without elevation");
+        assert(r["needs_admin"] == true, "needs_admin flagged");
+        assert_eq(len(r["added"]), 0);
+        assert_eq(len(r["failed"]), 3);
+        assert_eq(string(r["failed"][0]["name"]), firewall.RULE_CONTROL);
+        assert(string(r["detail"]).contains("elevation"), "detail carries the netsh text");
+        c["db"].close();
+    });
+
+    ti.case("trusted_lan_sync adds 47802 on and removes it off", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("trusted_lan_sync is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "fw4"));
+        let log = [];
+        fake_netsh(c, log, map());
+        let on = firewall.trusted_lan_sync(c, true);
+        assert(on["ok"] == true, "on ok");
+        assert_eq(string(on["action"]), "added");
+        assert_eq(string(on["name"]), firewall.RULE_TRUSTED_LAN);
+        assert_eq(len(log), 2);
+        assert_eq(string(log[0][2]), "delete");
+        assert_eq(string(log[1][2]), "add");
+        assert(argv_has(log[1], "localport=47802"), "47802");
+        assert(argv_has(log[1], "profile=private"), "private only");
+        let off = firewall.trusted_lan_sync(c, false);
+        assert(off["ok"] == true, "off ok");
+        assert_eq(string(off["action"]), "removed");
+        assert_eq(len(log), 3);
+        assert_eq(string(log[2][2]), "delete");
+        assert_eq(argv_rule_name(log[2]), firewall.RULE_TRUSTED_LAN);
+        c["db"].close();
+    });
+
+    ti.case("trusted_lan_sync treats a missing rule on off as success (absent)", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("trusted_lan_sync is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "fw5"));
+        c["firewall_exec"] = fn(argv) {
+            return map("ok", false, "code", 1, "stdout", "No rules match the specified criteria.", "stderr", "");
+        };
+        let off = firewall.trusted_lan_sync(c, false);
+        assert(off["ok"] == true, "absent is not an error");
+        assert_eq(string(off["action"]), "absent");
+        // and a real failure (elevation) is still reported
+        c["firewall_exec"] = fn(argv) {
+            return map("ok", false, "code", 1, "stdout", "", "stderr", "Access is denied.");
+        };
+        let bad = firewall.trusted_lan_sync(c, false);
+        assert(bad["ok"] == false, "denied is an error");
+        assert_eq(string(bad["action"]), "remove_failed");
+        assert(bad["needs_admin"] == true, "needs_admin on denied");
+        c["db"].close();
+    });
+
+    ti.case("remove_all deletes all four and tolerates missing rules", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("remove_all is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "fw6"));
+        let log = [];
+        c["firewall_exec"] = fn(argv) {
+            log.push(argv);
+            // Only two rules exist; the other two are already gone.
+            let nm = argv_rule_name(argv);
+            if nm == firewall.RULE_CONTROL or nm == firewall.RULE_UI {
+                return ok_exec();
+            }
+            return map("ok", false, "code", 1, "stdout", "No rules match the specified criteria.", "stderr", "");
+        };
+        let r = firewall.remove_all(c);
+        assert(r["ok"] == true, "missing rules are fine");
+        assert_eq(len(r["removed"]), 2);
+        assert_eq(len(r["failed"]), 0);
+        assert_eq(len(log), 4);
+        for argv in log {
+            assert_eq(string(argv[2]), "delete");
+            assert(string(argv[4]).starts_with("name=YConnect "), "namespaced delete");
+        }
+        c["db"].close();
+    });
+
+    // ---- autostart ---------------------------------------------------------
+
+    let ta = test_suite("autostart");
+
+    ta.case("run_command quotes the exe and passes --minimized", fn(_ctx) {
+        assert_eq(autostart.run_command("C:\\Apps\\YConnect\\YConnect.exe"), "\"C:\\Apps\\YConnect\\YConnect.exe\" --minimized");
+        assert_eq(autostart.run_command("  C:\\A B\\YConnect.exe  "), "\"C:\\A B\\YConnect.exe\" --minimized");
+        assert_eq(autostart.run_command(""), "\"YConnect.exe\" --minimized");
+    });
+
+    ta.case("add/delete/query argv target HKCU Run value YConnect", fn(_ctx) {
+        assert(autostart.RUN_KEY.starts_with("HKCU\\"), "per-user hive only (no admin)");
+        assert(not autostart.RUN_KEY.contains("HKLM"), "never machine-wide");
+        assert(autostart.RUN_KEY.ends_with("\\Run"), "Run key");
+        let add = autostart.add_argv("C:\\Apps\\YConnect\\YConnect.exe");
+        assert_eq(string(add[0]), "add");
+        assert_eq(string(add[1]), autostart.RUN_KEY);
+        assert_eq(string(add[2]), "/v");
+        assert_eq(string(add[3]), "YConnect");
+        assert_eq(string(add[4]), "/t");
+        assert_eq(string(add[5]), "REG_SZ");
+        assert_eq(string(add[6]), "/d");
+        assert_eq(string(add[7]), "\"C:\\Apps\\YConnect\\YConnect.exe\" --minimized");
+        assert_eq(string(add[8]), "/f");
+        let del = autostart.delete_argv();
+        assert_eq(string(del[0]), "delete");
+        assert_eq(string(del[1]), autostart.RUN_KEY);
+        assert_eq(string(del[3]), "YConnect");
+        let q = autostart.query_argv();
+        assert_eq(string(q[0]), "query");
+        assert_eq(string(q[1]), autostart.RUN_KEY);
+        assert_eq(string(q[3]), "YConnect");
+    });
+
+    ta.case("apply on adds the Run value through the injected reg hook", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("reg.exe path is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "as1"));
+        let log = [];
+        c["autostart_exec"] = fn(argv) { log.push(argv); return map("ok", true, "code", 0, "stdout", "The operation completed successfully.", "stderr", ""); };
+        let r = autostart.apply(c, true, "C:\\Apps\\YConnect\\YConnect.exe");
+        assert(r["ok"] == true, "apply on ok");
+        assert_eq(string(r["action"]), "added");
+        assert_eq(string(r["command"]), "\"C:\\Apps\\YConnect\\YConnect.exe\" --minimized");
+        assert_eq(len(log), 1);
+        assert_eq(string(log[0][0]), "add");
+        assert_eq(string(log[0][1]), autostart.RUN_KEY);
+        assert_eq(string(log[0][7]), "\"C:\\Apps\\YConnect\\YConnect.exe\" --minimized");
+        // off removes it
+        let log2 = [];
+        c["autostart_exec"] = fn(argv) { log2.push(argv); return map("ok", true, "code", 0, "stdout", "The operation completed successfully.", "stderr", ""); };
+        let off = autostart.apply(c, false, "C:\\Apps\\YConnect\\YConnect.exe");
+        assert(off["ok"] == true, "apply off ok");
+        assert_eq(string(off["action"]), "removed");
+        assert_eq(len(log2), 1);
+        assert_eq(string(log2[0][0]), "delete");
+        assert_eq(string(log2[0][3]), "YConnect");
+        c["db"].close();
+    });
+
+    ta.case("apply off treats a missing value as unchanged", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("reg.exe path is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "as2"));
+        c["autostart_exec"] = fn(argv) {
+            return map("ok", false, "code", 1, "stdout", "", "stderr", "ERROR: The system was unable to find the specified registry key or value.");
+        };
+        let r = autostart.apply(c, false, "C:\\Apps\\YConnect\\YConnect.exe");
+        assert(r["ok"] == true, "already absent is not a failure");
+        assert_eq(string(r["action"]), "unchanged");
+        // ...but a real failure is
+        c["autostart_exec"] = fn(argv) {
+            return map("ok", false, "code", 1, "stdout", "", "stderr", "ERROR: Access is denied.");
+        };
+        let bad = autostart.apply(c, true, "C:\\Apps\\YConnect\\YConnect.exe");
+        assert(bad["ok"] == false, "denied fails");
+        assert_eq(string(bad["action"]), "failed");
+        assert(string(bad["detail"]).contains("Access is denied"), "detail carries reg stderr");
+        c["db"].close();
+    });
+
+    ta.case("status parses the Run value command from reg query output", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("reg.exe path is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "as3"));
+        let cmd = "\"C:\\Users\\Amin\\AppData\\Local\\Programs\\YConnect\\YConnect.exe\" --minimized";
+        c["autostart_exec"] = fn(argv) {
+            let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    YConnect    REG_SZ    " + cmd + "\r\n\r\n";
+            return map("ok", true, "code", 0, "stdout", out, "stderr", "");
+        };
+        let st = autostart.status(c, "C:\\Apps\\YConnect\\YConnect.exe");
+        assert(st["supported"] == true, "supported on windows");
+        assert(st["enabled"] == true, "enabled");
+        assert_eq(string(st["command"]), cmd);
+        assert(string(st["entry"]).contains("HKCU"), "entry is HKCU");
+        // absent value -> disabled
+        c["autostart_exec"] = fn(argv) {
+            return map("ok", false, "code", 1, "stdout", "", "stderr", "ERROR: The system was unable to find the specified registry key or value.");
+        };
+        let st2 = autostart.status(c, "C:\\Apps\\YConnect\\YConnect.exe");
+        assert(st2["enabled"] == false, "absent value is disabled");
+        assert_eq(string(st2["command"]), "");
+        c["db"].close();
+    });
+
+    ta.case("linux and mac entries are per-user and pass --minimized", fn(_ctx) {
+        let ld = autostart.linux_desktop_path();
+        assert(ld.ends_with("yconnect.desktop"), "xdg autostart file name: " + ld);
+        let h = env("HOME");
+        if h.is_some() and string(h.unwrap()).trim() != "" {
+            assert(ld.ends_with(".config/autostart/yconnect.desktop"), "xdg autostart path: " + ld);
+        }
+        let lc = autostart.linux_desktop_content("C:\\Apps\\YConnect\\YConnect.exe");
+        assert(lc.contains("Exec=\""), "exec quoted");
+        assert(lc.contains("--minimized"), "minimized flag");
+        assert(lc.contains("X-GNOME-Autostart-enabled=true"), "enabled key");
+        let mp = autostart.mac_plist_path();
+        assert(mp.ends_with("com.yconnect.app.plist"), "launch agent file name: " + mp);
+        if h.is_some() and string(h.unwrap()).trim() != "" {
+            assert(mp.ends_with("Library/LaunchAgents/com.yconnect.app.plist"), "launch agent path: " + mp);
+        }
+        let mc = autostart.mac_plist_content("/Applications/YConnect.app");
+        assert(mc.contains("<string>--minimized</string>"), "minimized arg");
+        assert(mc.contains("RunAtLoad"), "run at load");
+        assert(mc.contains("com.yconnect.app"), "label");
+    });
+
+    // ---- settings side effects ---------------------------------------------
+
+    let ts = test_suite("settings side effects");
+
+    ts.case("close_to_background defaults on and validates values", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "se1"));
+        assert_eq(settings.get_close_to_background(c), "on");
+        assert_eq(settings.get_autostart(c), "off");
+        let all = settings.get_all(c);
+        assert_eq(string(all["close_to_background"]), "on");
+        assert_eq(string(all["autostart"]), "off");
+        let bad = settings.update(c, map("close_to_background", "maybe"));
+        assert(bad["ok"] == false, "invalid value rejected");
+        assert_eq(string(bad["error"]), "bad_request");
+        let bad2 = settings.update(c, map("autostart", "yes"));
+        assert(bad2["ok"] == false, "invalid autostart rejected");
+        let off = settings.update(c, map("close_to_background", "off"));
+        assert(off["ok"] == true, "valid update");
+        assert(off["changed"].contains("close_to_background"), "changed lists it");
+        assert_eq(settings.get_close_to_background(c), "off");
+        // bool accepted too
+        let on = settings.update(c, map("close_to_background", true));
+        assert(on["ok"] == true, "bool accepted");
+        assert_eq(settings.get_close_to_background(c), "on");
+        c["db"].close();
+    });
+
+    ts.case("autostart toggle refuses in a dev checkout (no exe)", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "se2"));
+        assert_eq(string(c["exe"]), "");
+        let r = actions.handle_settings_set(c, map("autostart", "on"));
+        assert(r["ok"] == false, "refused without an exe");
+        assert_eq(string(r["error"]), "not_installed");
+        assert_eq(settings.get_autostart(c), "off", "setting rolled back / not stored");
+        c["db"].close();
+    });
+
+    ts.case("autostart toggle writes the Run entry and rolls back on failure", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("reg.exe path is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "se3"));
+        c["exe"] = "C:\\Apps\\YConnect\\YConnect.exe";
+        let log = [];
+        c["autostart_exec"] = fn(argv) { log.push(argv); return map("ok", true, "code", 0, "stdout", "ok", "stderr", ""); };
+        let r = actions.handle_settings_set(c, map("autostart", "on"));
+        assert(r["ok"] == true, "autostart on ok");
+        assert(r["changed"].contains("autostart"), "changed");
+        assert_eq(settings.get_autostart(c), "on");
+        assert_eq(len(log), 1);
+        assert_eq(string(log[0][0]), "add");
+        assert_eq(string(log[0][7]), "\"C:\\Apps\\YConnect\\YConnect.exe\" --minimized");
+        assert(r["autostart"] != null, "response carries autostart result");
+        assert_eq(string(r["autostart"]["action"]), "added");
+        // audit row
+        let found = false;
+        for row in store.recent_audit(c["db"], 5) {
+            if string(row["action"]) == "autostart.added" { found = true; }
+        }
+        assert(found, "autostart.added audited");
+
+        // failing reg call rolls the setting back to off
+        c["autostart_exec"] = fn(argv) { return map("ok", false, "code", 1, "stdout", "", "stderr", "ERROR: Access is denied."); };
+        let r2 = actions.handle_settings_set(c, map("autostart", "off"));
+        assert(r2["ok"] == false, "failed removal is reported");
+        assert_eq(string(r2["error"]), "autostart_failed");
+        assert_eq(settings.get_autostart(c), "on", "setting stays on after failed removal");
+
+        // and turning on from off fails the same way
+        c["autostart_exec"] = fn(argv) { return map("ok", false, "code", 1, "stdout", "", "stderr", "ERROR: Access is denied."); };
+        store.set_setting(c["db"], "autostart", "off");
+        let r3 = actions.handle_settings_set(c, map("autostart", "on"));
+        assert(r3["ok"] == false, "failed add is reported");
+        assert_eq(string(r3["error"]), "autostart_failed");
+        assert_eq(settings.get_autostart(c), "off", "setting rolled back after failed add");
+        c["db"].close();
+    });
+
+    ts.case("trusted_lan toggle syncs the 47802 firewall rule", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("firewall sync is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "se4"));
+        let log = [];
+        fake_netsh(c, log, map());
+        let on = actions.handle_settings_set(c, map("trusted_lan", "on"));
+        assert(on["ok"] == true, "trusted_lan on ok");
+        assert(on["firewall"] != null, "firewall result present");
+        assert_eq(string(on["firewall"]["action"]), "added");
+        assert(find_argv(log, "add", firewall.RULE_TRUSTED_LAN) != null, "47802 rule added");
+        let add = find_argv(log, "add", firewall.RULE_TRUSTED_LAN);
+        assert(argv_has(add, "localport=47802"), "47802 port");
+        assert(argv_has(add, "profile=private"), "private only");
+        let off = actions.handle_settings_set(c, map("trusted_lan", "off"));
+        assert(off["ok"] == true, "trusted_lan off ok");
+        assert_eq(string(off["firewall"]["action"]), "removed");
+        assert(find_argv(log, "delete", firewall.RULE_TRUSTED_LAN) != null, "47802 rule removed");
+        // audit rows for the firewall sync
+        let fw_rows = 0;
+        for row in store.recent_audit(c["db"], 10) {
+            if string(row["action"]) == "firewall.trusted_lan" { fw_rows = fw_rows + 1; }
+        }
+        assert_eq(fw_rows, 2);
+        c["db"].close();
+    });
+
+    ts.case("app.state exposes install, firewall and autostart views", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("firewall/autostart views are Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "se5"));
+        c["installed"] = true;
+        c["app_dir"] = "C:\\Apps\\YConnect";
+        c["exe"] = "C:\\Apps\\YConnect\\YConnect.exe";
+        c["minimized"] = true;
+        let log = [];
+        let present = map(firewall.RULE_CONTROL, "Private", firewall.RULE_UI, "Private", firewall.RULE_DISCOVERY, "Private", firewall.RULE_TRUSTED_LAN, "Private");
+        fake_netsh(c, log, present);
+        c["firewall"] = firewall.status(c);
+        let cmd = "\"C:\\Apps\\YConnect\\YConnect.exe\" --minimized";
+        c["autostart_exec"] = fn(argv) {
+            let out = "    YConnect    REG_SZ    " + cmd + "\r\n";
+            return map("ok", true, "code", 0, "stdout", out, "stderr", "");
+        };
+        let st = actions.app_state(c);
+        assert(st["installed"] == true, "installed flag");
+        assert_eq(string(st["app_dir"]), "C:\\Apps\\YConnect");
+        assert_eq(string(st["exe"]), "C:\\Apps\\YConnect\\YConnect.exe");
+        assert_eq(string(st["data_home"]), string(c["home"]));
+        assert(st["minimized"] == true, "minimized flag");
+        assert(st["firewall"]["all_present"] == true, "firewall all present");
+        assert(st["autostart"]["enabled"] == true, "autostart enabled");
+        assert_eq(string(st["autostart"]["command"]), cmd);
+        assert_eq(string(st["settings"]["autostart"]), "off");
+        assert_eq(string(st["settings"]["close_to_background"]), "on");
+        let raw = json_write(st);
+        assert(not raw.contains(string(c["identity"]["secret"])), "secret never in app.state");
+        // preview context still renders the new blocks without touching the OS
+        let p = actions.preview_ctx();
+        let ps = actions.app_state(p);
+        assert(ps["installed"] == false, "preview not installed");
+        assert(ps["firewall"]["available"] == false, "preview firewall unavailable");
+        assert(ps["autostart"]["supported"] == false, "preview autostart unsupported");
+        assert_eq(string(ps["settings"]["close_to_background"]), "on");
+        c["db"].close();
+    });
+
+    ts.case("firewall handlers apply/remove/status and report elevation", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("firewall handlers are Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "se6"));
+        let log = [];
+        let present = map();
+        fake_netsh(c, log, present);
+        let s0 = actions.handle_firewall_status(c, null);
+        assert(s0["ok"] == true, "status ok");
+        assert(s0["firewall"]["base_present"] == false, "nothing installed yet");
+        assert_eq(len(s0["commands"]), 3, "three base commands while trusted lan is off");
+        let a = actions.handle_firewall_apply(c, null);
+        assert(a["ok"] == true, "apply ok");
+        assert_eq(len(a["added"]), 3);
+        assert(c["firewall"] != null, "status cached in ctx");
+        let s1 = actions.handle_firewall_status(c, null);
+        assert_eq(len(s1["commands"]), 3);
+        // remove: fake netsh answers delete ok
+        let rm = actions.handle_firewall_remove(c, null);
+        assert(rm["ok"] == true, "remove ok");
+        assert_eq(len(rm["removed"]), 4);
+        // elevation refusal
+        c["firewall_exec"] = fn(argv) {
+            if string(argv[2]) == "add" {
+                return map("ok", false, "code", 1, "stdout", "", "stderr", "The requested operation requires elevation (Run as administrator).");
+            }
+            return map("ok", false, "code", 1, "stdout", "No rules match the specified criteria.", "stderr", "");
+        };
+        let denied = actions.handle_firewall_apply(c, null);
+        assert(denied["ok"] == false, "denied apply fails");
+        assert_eq(string(denied["error"]), "firewall_failed");
+        assert(denied["needs_admin"] == true, "needs_admin in response");
+        assert(string(denied["hint"]).contains("administrator"), "hint mentions admin");
+        // preview mode refuses writes
+        let p = actions.preview_ctx();
+        let pr = actions.handle_firewall_apply(p, null);
+        assert(pr["ok"] == false, "preview refuses firewall.apply");
+        c["db"].close();
+    });
+
+    ts.case("app.quit sets quitting and calls the quit hook once", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "se7"));
+        let hits = [];
+        c["on_quit"] = fn() { hits.push("quit"); return null; };
+        let r = actions.handle_app_quit(c, null);
+        assert(r["ok"] == true, "quit ok");
+        assert(r["quit"] == true, "quit flag");
+        assert(c["quitting"] == true, "quitting set");
+        assert_eq(len(hits), 1);
+        // headless (no hook): sets stop
+        let p = actions.preview_ctx();
+        let r2 = actions.handle_app_quit(p, null);
+        assert(r2["ok"] == true, "headless quit ok");
+        assert(r2["headless"] == true, "headless flag");
+        assert(p["stop"] == true, "stop flag set");
+        assert(p["quitting"] == true, "quitting set in preview");
+        c["db"].close();
+    });
+
+    ts.case("autostart.status handler caches and returns the entry", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("reg.exe path is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "se8"));
+        c["exe"] = "C:\\Apps\\YConnect\\YConnect.exe";
+        c["autostart_exec"] = fn(argv) {
+            return map("ok", false, "code", 1, "stdout", "", "stderr", "ERROR: The system was unable to find the specified registry key or value.");
+        };
+        let r = actions.handle_autostart_status(c, null);
+        assert(r["ok"] == true, "status handler ok");
+        assert(r["autostart"]["enabled"] == false, "not enabled");
+        assert(c["autostart"] != null, "cached in ctx");
+        let p = actions.preview_ctx();
+        let pr = actions.handle_autostart_status(p, null);
+        assert(pr["ok"] == true, "preview status ok");
+        assert(pr["autostart"]["supported"] == false, "preview unsupported");
+        c["db"].close();
+    });
+
+    // ---- path resolution (config) ------------------------------------------
+
+    let tp = test_suite("paths (config)");
+
+    tp.case("resolve_asset finds files relative to the app dir, not the cwd", fn(ctx) {
+        let app = path_join(ctx["dir"], "appdir");
+        dir_create(path_join(app, "ui/desktop"));
+        write_text(path_join(app, "ui/desktop/index.html"), "<html></html>");
+        let prev_app = env("YCONNECT_APP_DIR");
+        env_set("YCONNECT_APP_DIR", app);
+        assert_eq(config.app_dir(), app);
+        let got = config.resolve_asset("ui/desktop/index.html");
+        assert_eq(got, path_join(app, "ui/desktop/index.html"));
+        assert(got != "ui/desktop/index.html", "must resolve, not echo the relative path");
+        // missing asset is returned unchanged (callers report it honestly)
+        assert_eq(config.resolve_asset("ui/missing/nope.js"), "ui/missing/nope.js");
+        if prev_app.is_some() { env_set("YCONNECT_APP_DIR", string(prev_app.unwrap())); } else { env_set("YCONNECT_APP_DIR", ""); }
+    });
+
+    tp.case("is_installed follows the marker file or YCONNECT_INSTALLED", fn(ctx) {
+        let app = path_join(ctx["dir"], "app2");
+        dir_create(app);
+        let prev_app = env("YCONNECT_APP_DIR");
+        let prev_inst = env("YCONNECT_INSTALLED");
+        env_set("YCONNECT_APP_DIR", app);
+        env_set("YCONNECT_INSTALLED", "");
+        assert(config.is_installed() == false, "no marker -> not installed");
+        write_text(path_join(app, config.INSTALL_MARKER), "{\"version\":\"0.1.0\"}");
+        assert(config.is_installed() == true, "marker -> installed");
+        file_delete(path_join(app, config.INSTALL_MARKER));
+        assert(config.is_installed() == false, "marker removed -> not installed");
+        env_set("YCONNECT_INSTALLED", "1");
+        assert(config.is_installed() == true, "env flag -> installed");
+        env_set("YCONNECT_INSTALLED", "");
+        if prev_app.is_some() { env_set("YCONNECT_APP_DIR", string(prev_app.unwrap())); } else { env_set("YCONNECT_APP_DIR", ""); }
+        if prev_inst.is_some() { env_set("YCONNECT_INSTALLED", string(prev_inst.unwrap())); } else { env_set("YCONNECT_INSTALLED", ""); }
+    });
+
+    tp.case("home_dir: YCONNECT_HOME, then installed per-user dir, then ./data", fn(ctx) {
+        let app = path_join(ctx["dir"], "app3");
+        dir_create(app);
+        let prev_app = env("YCONNECT_APP_DIR");
+        let prev_inst = env("YCONNECT_INSTALLED");
+        let prev_home = env("YCONNECT_HOME");
+        env_set("YCONNECT_APP_DIR", app);
+        env_set("YCONNECT_INSTALLED", "");
+        env_set("YCONNECT_HOME", "");
+        assert_eq(config.home_dir(), "data", "dev checkout defaults to ./data");
+        write_text(path_join(app, config.INSTALL_MARKER), "{}");
+        let d = config.home_dir();
+        assert(d != "data", "installed copy does not use ./data");
+        assert(d == config.default_data_dir(), "installed copy uses the per-user data dir");
+        assert(d.lower().contains("yconnect"), "data dir is YConnect-named: " + d);
+        if is_windows() {
+            assert(d.lower().contains("appdata"), "Windows data dir is under AppData: " + d);
+        }
+        env_set("YCONNECT_HOME", path_join(ctx["dir"], "custom_home"));
+        assert_eq(config.home_dir(), path_join(ctx["dir"], "custom_home"), "explicit override wins");
+        if prev_app.is_some() { env_set("YCONNECT_APP_DIR", string(prev_app.unwrap())); } else { env_set("YCONNECT_APP_DIR", ""); }
+        if prev_inst.is_some() { env_set("YCONNECT_INSTALLED", string(prev_inst.unwrap())); } else { env_set("YCONNECT_INSTALLED", ""); }
+        if prev_home.is_some() { env_set("YCONNECT_HOME", string(prev_home.unwrap())); } else { env_set("YCONNECT_HOME", ""); }
+    });
+
+    tp.case("anchor_cwd moves the process cwd to the app dir", fn(ctx) {
+        let app = path_join(ctx["dir"], "app4");
+        dir_create(app);
+        let prev_app = env("YCONNECT_APP_DIR");
+        let before = cwd();
+        let before_dir = "";
+        if before.is_ok() { before_dir = string(before.unwrap()); }
+        env_set("YCONNECT_APP_DIR", app);
+        let dir = config.anchor_cwd();
+        assert_eq(dir, app);
+        let now = cwd();
+        assert(now.is_ok(), "cwd readable");
+        assert(string(now.unwrap()).lower().contains("app4"), "cwd anchored at the app dir: " + string(now.unwrap()));
+        // relative writes now land in the app dir
+        write_text("probe.txt", "ok");
+        assert(file_exists(path_join(app, "probe.txt")), "relative file lands in app dir");
+        if before_dir != "" { chdir(before_dir); }
+        if prev_app.is_some() { env_set("YCONNECT_APP_DIR", string(prev_app.unwrap())); } else { env_set("YCONNECT_APP_DIR", ""); }
+    });
+
+    tp.case("make_ctx picks the exe candidate from the install marker", fn(ctx) {
+        let app = path_join(ctx["dir"], "app5");
+        dir_create(app);
+        let prev_app = env("YCONNECT_APP_DIR");
+        let prev_exe = env("YCONNECT_EXE");
+        env_set("YCONNECT_APP_DIR", app);
+        env_set("YCONNECT_EXE", "");
+        let c1 = actions.make_ctx(path_join(ctx["dir"], "app5_home1"));
+        assert_eq(string(c1["exe"]), "", "no marker -> no exe candidate");
+        assert(c1["installed"] == false, "not installed");
+        c1["db"].close();
+        write_text(path_join(app, config.INSTALL_MARKER), "{}");
+        write_text(path_join(app, "YConnect.exe"), "MZ");
+        let c2 = actions.make_ctx(path_join(ctx["dir"], "app5_home2"));
+        assert(c2["installed"] == true, "marker -> installed");
+        assert_eq(string(c2["exe"]), path_join(app, "YConnect.exe"), "exe beside the app files");
+        assert_eq(string(c2["app_dir"]), app);
+        c2["db"].close();
+        env_set("YCONNECT_EXE", "C:\\Custom\\YConnect.exe");
+        let c3 = actions.make_ctx(path_join(ctx["dir"], "app5_home3"));
+        assert_eq(string(c3["exe"]), "C:\\Custom\\YConnect.exe", "YCONNECT_EXE overrides");
+        c3["db"].close();
+        if prev_app.is_some() { env_set("YCONNECT_APP_DIR", string(prev_app.unwrap())); } else { env_set("YCONNECT_APP_DIR", ""); }
+        if prev_exe.is_some() { env_set("YCONNECT_EXE", string(prev_exe.unwrap())); } else { env_set("YCONNECT_EXE", ""); }
+    });
+
+    let a = tf.done();
+    let b = ti.done();
+    let c1 = ta.done();
+    let d = ts.done();
+    let e = tp.done();
+    if a != 0 or b != 0 or c1 != 0 or d != 0 or e != 0 { return 1; }
+    return 0;
+}
+
+fn tc_skip(reason: string) {
+    return null;
+}

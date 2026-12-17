@@ -1,0 +1,137 @@
+# Troubleshooting
+
+## Install and uninstall
+
+**SmartScreen warns when I run YConnect.exe**
+The executable is not code-signed in 0.1.0. Click *More info → Run anyway*.
+Verify the file against `SHA256SUMS.txt` if you downloaded the zip.
+
+**The installer says "not elevated — rules were NOT added"**
+Windows Firewall rules need an administrator prompt; the rest of the install
+finished. Either:
+- open YConnect → **Settings → Windows Firewall → Add rules**, or
+- run from an administrator PowerShell:
+  `powershell -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\YConnect\tools\firewall.ps1" add`
+  (add `-TrustedLan` if you want the 47802 rule now), or
+- run `install.ps1` from an elevated prompt.
+
+**Settings → Windows Firewall shows "missing" or "needs administrator"**
+Same cause. The card lists each rule and the exact `netsh` lines. Click
+**Add rules** from an elevated app, or run `tools\firewall.ps1 add`.
+
+**The uninstaller reports firewall rules left behind**
+netsh deletes need elevation. Run `uninstall.ps1` from an administrator
+PowerShell; it verifies the install folder, Run entry, all four rules, the
+shortcut and the data folder, and exits non-zero if anything is left.
+
+**I want to keep my paired phones when reinstalling**
+`uninstall.ps1 -KeepData` leaves `%LOCALAPPDATA%\YConnect` (identity,
+database, inbox) in place. Reinstalling reuses it.
+
+## Starting and autostart
+
+**"Start with Windows" is greyed out ("Install first")**
+Autostart registers the installed `YConnect.exe` in `HKCU\...\Run`. A dev
+checkout or portable folder has no registered exe to point at; run
+`install.ps1` first.
+
+**Start with Windows is on but nothing starts at login**
+Check the entry:
+`reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v YConnect`
+It should read `"C:\Users\<you>\AppData\Local\Programs\YConnect\YConnect.exe" --minimized`.
+The app starts minimized in the taskbar — look there, not on the desktop.
+If you moved the install folder, toggle the setting off and on again.
+
+**Closing the window did not quit YConnect**
+By default the close button minimizes to the taskbar and keeps the node
+running. Use **Settings → Quit YConnect**, or turn off **Close button
+minimizes to the taskbar**.
+
+**The app was started with `--minimized` but I cannot find the window**
+It is minimized in the taskbar. Click the taskbar button.
+
+## Certificates
+
+**A "generate certificate" banner is shown**
+First run generates `certs\server.p12` with `tools\make-cert.ps1`
+automatically. If it failed, run it yourself:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\make-cert.ps1 -OutDir "$env:LOCALAPPDATA\YConnect\certs"
+```
+
+then restart YConnect. On non-Windows run the equivalent `openssl`/script
+from the repo (Phase 2 tooling).
+
+**TLS port 47800 / bulk 47801 is off**
+No certificate (see above) or the port is already in use. Check with
+`netstat -ano | findstr :47800`.
+
+## Phone cannot connect
+
+**`http://<pc-ip>:47880/` does not load**
+- Same Wi-Fi/LAN? Guest networks and many routers isolate clients (AP
+  isolation) — put both on the same subnet.
+- Windows network profile must be **Private**. On a Public profile the
+  private-only firewall rules do not apply:
+  Settings → Network & Internet → Wi-Fi → your network → Private.
+- Firewall rules missing — see above. Test locally first:
+  `curl http://127.0.0.1:47880/api/ping` should return `{"ok":true,...}`.
+- The PC's LAN address is shown in Settings → About this node.
+
+**The QR scanner does not open the camera**
+Camera access needs HTTPS; the phone UI is plain HTTP on the LAN in 0.1.0.
+Type the 6-digit code shown on the PC instead.
+
+**Pairing says "Wrong pairing code"**
+Five wrong codes close the window (rate limited). Click **Pair a phone**
+again for a fresh 60-second window.
+
+**Pairing says "This phone key is already paired"**
+That phone is still paired (not revoked). Revoke it from the Devices page
+first; a revoked phone can pair again normally.
+
+**Trusted LAN switch fails with "port 47802 in use"**
+Another process holds 47802. Close it and try again; the setting stays off
+when the port cannot be opened.
+
+## Transfers
+
+**An upload stops midway (Wi-Fi drop)**
+Reconnect the phone and send again — the receiver resumes from the last
+acknowledged chunk and never re-sends the prefix. Staging lives under
+`<data>\staging`.
+
+**Upload fails with "disk full" (HTTP 507)**
+Free space on the drive that holds the destination root, then retry. Nothing
+is committed on failure; cancel removes the staged partial files.
+
+**A transfer shows "cancelled" after I revoked a phone**
+Revoking a device cancels its unfinished transfers and removes their staging
+immediately. That is intentional.
+
+## Remote control, screen view, power
+
+**Remote control says the input helper is missing**
+Build it from source: `spid3r build src/adapters/input_agent.matrix -o bin/yconnect-input.exe --release`
+(the release package ships `bin\yconnect-input.exe`).
+
+**Screen view says the capture worker is missing**
+Keep `tools\capture_worker.ps1` next to the app (it ships in the package).
+
+**Screen view stops by itself**
+It stops on the lock screen, when the pairing window opens, when the phone
+disconnects, on revoke, on desktop **Stop**, and after 5 consecutive capture
+failures. Start it again from the phone.
+
+**Power action did not run**
+It waits 10 seconds with a Cancel button on the PC; active transfers require
+an explicit confirmation first.
+
+## Logs and diagnostics
+
+- Audit trail: **Activity** in the app (or `audit` table in `yconnect.db`).
+- Data folder: `%LOCALAPPDATA%\YConnect` (installed) or `.\data` (portable).
+- Health check: `curl http://127.0.0.1:47880/api/ping`.
+- Tests: `spid3r run tests/desktop_test.matrix`, `tests/package_test.matrix`,
+  `tests/fault_test.matrix`, and the other suites in `tests/`.

@@ -786,6 +786,39 @@ public fn handle_cancel(ctx: map, sess: map, params, _now_ms: int) -> map {
     return map("ok", true, "id", id, "state", "cancelled", "cleanup", cleanup, "staging_removed", removed, "done_bytes", done);
 }
 
+// Revocation (Phase 10, step 06): every unfinished plan owned by the device is
+// cancelled and its staging removed. The bulk receive loop notices `cancelled`
+// after the chunk in flight and closes the socket, so a revoked phone cannot
+// finish an upload that was already accepted.
+public fn cancel_for_device(ctx: map, device_id: string) -> int {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let n = 0;
+    for k in ctx["plans"].keys() {
+        let plan = ctx["plans"][k];
+        if plan["device_id"] != device_id { continue; }
+        if plan["state"] == "done" or plan["cancelled"] { continue; }
+        plan["cancelled"] = true;
+        plan["paused"] = false;
+        plan["state"] = "cancelled";
+        plan["updated_at"] = unix_time();
+        let done = recompute_done_locked(plan);
+        let sd = staging_dir(plan["dest_root"], k);
+        if is_dir(sd) {
+            try { dir_remove(sd); } catch (_e) { }
+        }
+        plan["staging_removed"] = true;
+        plan["conn"] = null;
+        if ctx["db"] != null {
+            try { store.set_transfer_state(ctx["db"], k, "cancelled", done, unix_time()); } catch (_e) { }
+            try { store.log_audit(ctx["db"], device_id, "transfer.cancel", k + " reason=revoked", unix_time()); } catch (_e) { }
+        }
+        n = n + 1;
+    }
+    lock.unlock();
+    return n;
+}
+
 // Current in-memory plan summary for the desktop UI / tests.
 public fn plan_view(ctx: map, id: string) -> map {
     let lock = ctx["plans_lock"];
