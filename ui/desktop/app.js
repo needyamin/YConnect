@@ -2,10 +2,11 @@
    Talks to the Spid3r GUI bridge only (window.spid3r):
      invoke: app.state, pair.open/allow/cancel, device.list/revoke/scopes,
              transfer.offer/pause/resume/cancel, fs.pick_folder/pick_files,
-             power.request/cancel/confirm, settings.get/set, activity.list, drives.list
+             power.request/cancel/confirm, power.wol, remote.stop,
+             settings.get/set, activity.list, drives.list
      events: app.state, state.changed, pair.pending, pair.closed, device.seen/gone,
-             transfer.progress/done/error, power.tick/done, audit.appended,
-             files.dropped, toast
+             transfer.progress/done/error, power.tick/done, remote.session,
+             audit.appended, files.dropped, toast
    The server is authoritative for expiry, scope checks and power countdowns;
    timers here are display only. */
 (function () {
@@ -33,7 +34,7 @@
     overview: { title: 'Network overview', icon: 'i-grid', label: 'Overview' },
     devices: { title: 'Devices', icon: 'i-monitor', label: 'Devices' },
     transfers: { title: 'Transfers', icon: 'i-send', label: 'Transfers' },
-    remote: { title: 'Remote control', icon: 'i-mouse', label: 'Remote', soon: 'Phase 8' },
+    remote: { title: 'Remote control', icon: 'i-mouse', label: 'Remote' },
     power: { title: 'Power', icon: 'i-power', label: 'Power' },
     activity: { title: 'Activity', icon: 'i-activity', label: 'Activity' },
     settings: { title: 'Settings', icon: 'i-settings', label: 'Settings' }
@@ -49,6 +50,7 @@
     picker: { paths: [], target: null, dest: '', customDest: null, policy: 'keep_both', busy: false, error: '' },
     power: { pending: null, busy: false, needConfirm: false, action: null, error: '', dismissedId: null },
     wake: { busy: false, targetId: null, targetName: '', sentAt: 0, until: 0, timer: null, pollTimer: null, timedOut: false, error: '', last: null },
+    remoteStopBusy: false,
     device: { id: null, scopes: [], busy: false, error: '' },
     confirm: { title: '', body: '', okLabel: 'Confirm', danger: false, onOk: null },
     settingsDraft: null,
@@ -260,7 +262,9 @@
       case 'transfers':
         return (st.running_count || 0) > 0 ? plural(st.running_count, 'transfer') + ' running' : 'No transfers running';
       case 'remote':
-        return 'Not built yet — arrives with Phases 8 and 9';
+        if (st.remote && st.remote.active) { return (st.remote.device || 'A phone') + ' is controlling this PC right now'; }
+        if (st.remote && st.remote.available === false) { return 'Not available on this PC'; }
+        return 'Trackpad, keyboard and clipboard paste from a paired phone';
       case 'power':
         return 'Lock, sleep, restart, or shut down this PC with a cancelable countdown';
       case 'activity':
@@ -293,6 +297,17 @@
       $('nodeChip').classList.add('offline');
     }
     $('bridgeBanner').hidden = !S.bridgeMissing;
+    var rb = $('remoteBanner');
+    if (rb) {
+      var rem = (st && st.remote) || null;
+      var live = !!(rem && rem.active === true);
+      rb.hidden = !live;
+      if (live) {
+        $('remoteBannerText').textContent = (rem.device || 'A phone') + ' is controlling this PC';
+        var stopBtn = $('remoteStopBtn');
+        if (stopBtn) { stopBtn.disabled = !!S.remoteStopBusy; }
+      }
+    }
   }
 
   /* ---------- shared fragments ---------- */
@@ -489,19 +504,52 @@
   }
 
   function viewRemote() {
-    return '<div class="placeholder-card">' +
-      '<span class="big-ico">' + ic('i-mouse') + '</span>' +
-      '<h4>Remote control is not built yet</h4>' +
-      '<p>This page stays honest: there are no dead buttons here. The phone-side control deck ships with Phase 8 and live screen view with Phase 9 — both ride the same authenticated channel that pairing, file transfer and power already use.</p>' +
-      '<ul>' +
-      '<li>' + ic('i-mouse') + ' Trackpad &amp; pointer</li>' +
-      '<li>' + ic('i-keyboard') + ' Keyboard &amp; shortcuts</li>' +
-      '<li>' + ic('i-clipboard') + ' Clipboard sync</li>' +
-      '<li>' + ic('i-volume') + ' Media keys</li>' +
-      '<li>' + ic('i-eye') + ' Screen view (Phase 9)</li>' +
+    var st = S.state;
+    if (!st) { return skeletonView(); }
+    var rem = st.remote || {};
+    var available = rem.available === true;
+    var backend = String(rem.backend || '');
+    var backendLabel = backend === 'helper' ? 'Windows input helper · bin/yconnect-input.exe'
+      : (backend === 'xdotool' ? 'Linux xdotool fallback (X11 only)' : 'No input backend');
+    if (!available) {
+      return '<div class="placeholder-card">' +
+        '<span class="big-ico">' + ic('i-mouse') + '</span>' +
+        '<h4>Remote control is not available on this PC</h4>' +
+        '<p>' + esc(rem.reason || 'This platform does not support synthetic input yet.') + '</p>' +
+        '<p class="note-line">Pairing, files, power and wake keep working — only phone-driven cursor and keyboard input is hidden here instead of failing on tap.</p>' +
+        '</div>';
+    }
+    var helperWarn = '';
+    if (backend === 'helper' && rem.helper_ok === false) {
+      helperWarn = '<div class="power-warn">' + ic('i-alert') + ' The input helper is not built yet. Run <code>spidr build src/adapters/input_agent.matrix -o bin/yconnect-input.exe --release</code> in the YConnect folder, then start a session from the phone again.</div>';
+    }
+    var liveCard;
+    if (rem.active) {
+      var since = rem.since ? fmtClock(Math.floor(Number(rem.since) / 1000)) : '—';
+      liveCard = '<div class="card remote-live">' +
+        '<div class="card-head"><h4>' + esc(rem.device || 'A phone') + ' is controlling this PC</h4><span class="meta">since ' + esc(since) + ' · ' + esc(backendLabel) + '</span></div>' +
+        '<p class="remote-note">Cursor moves, clicks, scrolling, special keys and clipboard paste from this phone go straight to this PC. Stop ends the session immediately; closing the phone tab, revoking the device, or 10 minutes without input also ends it.</p>' +
+        '<div class="remote-actions">' +
+        '<button class="btn danger" type="button" data-action="remote-stop"' + (S.remoteStopBusy ? ' disabled' : '') + '>' + ic('i-x') + ' Stop remote control</button>' +
+        '<span class="meta">' + plural((rem.sessions || []).length, 'live session') + '</span>' +
+        '</div></div>';
+    } else {
+      liveCard = '<div class="card">' +
+        '<div class="card-head"><h4>No phone is controlling this PC</h4><span class="meta">Idle</span></div>' +
+        '<p class="remote-note">Open Remote on a paired phone that has the <code>remote</code> scope and tap <b>Start remote control</b>. While a session is live, a coral banner stays pinned to the top of this window with a Stop button.</p>' +
+        '</div>';
+    }
+    var capsCard = '<div class="card">' +
+      '<div class="card-head"><h4>What the phone can do</h4><span class="meta">' + esc(backendLabel) + '</span></div>' +
+      '<ul class="remote-list">' +
+      '<li>' + ic('i-check') + '<span><b>Trackpad</b> — relative moves at 60 Hz, tap to left-click, two-finger scroll</span></li>' +
+      '<li>' + ic('i-check') + '<span><b>Keyboard</b> — Enter, Esc, Tab, Backspace, arrows, Ctrl/Alt/Shift/Win chords</span></li>' +
+      '<li>' + ic('i-check') + '<span><b>Paste</b> — phone text goes to the PC clipboard, then Ctrl+V (never read back automatically)</span></li>' +
+      '<li class="off">' + ic('i-eye') + '<span><b>Screen view</b> — Phase 9, not built yet</span></li>' +
       '</ul>' +
-      '<p class="note-line">Until then: pair a phone, move files, control power, and wake sleeping PCs from the Power page.</p>' +
+      '<p class="remote-note">Sessions stop on disconnect, device revoke, 10 minutes idle, or the Stop button. At most ' + esc(String(rem.rate_limit || 120)) + ' events/second per session are accepted; moves coalesce at 60 Hz.</p>' +
       '</div>';
+    return '<div style="display:flex;flex-direction:column;gap:14px;max-width:720px" class="remote-card">' + helperWarn + liveCard + capsCard + '</div>';
   }
 
   function viewPower() {
@@ -1565,6 +1613,22 @@
         saveSetting({ shared_roots: d3.shared_roots }, 'Shared folders saved', 'settings').catch(function () { });
         break;
 
+      case 'remote-stop':
+        if (S.remoteStopBusy) { break; }
+        S.remoteStopBusy = true;
+        renderChrome();
+        renderView();
+        invoke('remote.stop').then(function () {
+          S.remoteStopBusy = false;
+          refresh();
+        }).catch(function (e) {
+          S.remoteStopBusy = false;
+          toast('Could not stop remote control: ' + friendlyError(e), 'err');
+          renderChrome();
+          renderView();
+        });
+        break;
+
       case 'activity-refresh':
         invoke('activity.list', { limit: 60 }).then(function (r) {
           if (S.state && r && Array.isArray(r.rows)) { S.state.audit = r.rows; renderView(); }
@@ -1736,6 +1800,36 @@
       updatePowerDom();
     });
     bridge.on('power.done', function (p) { if (p) { onPowerDone(p); } });
+
+    bridge.on('remote.session', function (p) {
+      if (!p) { return; }
+      if (S.state) {
+        if (!S.state.remote) { S.state.remote = {}; }
+        S.state.remote.active = p.active === true;
+        if (p.active === true) {
+          S.state.remote.device = p.device || S.state.remote.device || 'A phone';
+          S.state.remote.since = p.since || Date.now();
+        }
+      }
+      if (p.active === true) {
+        toast((p.device || 'A phone') + ' started controlling this PC', 'info');
+      } else if (p.reason === 'helper_died') {
+        toast('Input helper stopped unexpectedly — remote control ended', 'err');
+      } else if (p.reason === 'desktop') {
+        toast('Remote control stopped', 'ok');
+      } else if (p.reason === 'user') {
+        toast('Remote control ended from ' + (p.device || 'the phone'), 'info');
+      } else if (p.reason === 'idle') {
+        toast('Remote control ended after 10 minutes without input', 'info');
+      } else if (p.reason === 'revoked') {
+        toast('Remote control ended — device revoked', 'info');
+      } else if (p.reason === 'shutdown') {
+        toast('Remote control ended — YConnect is closing', 'info');
+      }
+      renderChrome();
+      if (S.view === 'remote') { renderView(); }
+      refresh();
+    });
 
     bridge.on('audit.appended', mergeAudit);
     bridge.on('device.seen', function () { refresh(); });

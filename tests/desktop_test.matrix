@@ -131,8 +131,8 @@ fn main() {
         assert(not contract.is_invoke("nope"));
         assert(not contract.is_event("pair.open"));
         assert_eq(json_write(contract.shared_names()), json_write(["app.state"]));
-        assert_eq(len(contract.INVOKES), 21);
-        assert_eq(len(contract.EVENTS), 14);
+        assert_eq(len(contract.INVOKES), 22);
+        assert_eq(len(contract.EVENTS), 15);
     });
 
     tc.case("bridge.matrix registers every invoke and emits every event", fn(_ctx) {

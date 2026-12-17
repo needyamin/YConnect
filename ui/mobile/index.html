@@ -144,23 +144,50 @@
 
     <!-- ============================ REMOTE ============================ -->
     <section class="screen" id="scr-remote" data-screen="remote" hidden>
-      <div class="title"><h2>Remote</h2><span class="chip muted">Not built yet</span></div>
-      <div class="view" aria-hidden="true">
-        <div class="view-win"><span class="vw-dot"></span><div class="vw-lines"><i></i><i></i><i></i></div></div>
-        <span class="view-tag" id="remoteTag">Screen view · Phase 9</span>
+      <div class="title"><h2>Remote</h2><span class="chip muted" id="remoteChip">Idle</span></div>
+      <div class="remote-status" id="remoteStatus" role="status" hidden></div>
+      <div class="notice" id="remoteUnavailable" hidden>
+        <b><svg class="ic"><use href="#i-alert"/></svg> Remote control is not available on this PC</b>
+        <p id="remoteWhy">This PC does not support synthetic input.</p>
       </div>
-      <div class="notice">
-        <b><svg class="ic"><use href="#i-clock"/></svg> Remote control arrives in Phase 8, screen view in Phase 9</b>
-        <p>Nothing on this screen is wired to the PC yet, so every control below is disabled on purpose — no fake buttons.</p>
+      <div id="remoteBody">
+        <div class="remote-actions">
+          <button class="btn primary" type="button" id="remoteStartBtn"><svg class="ic"><use href="#i-mouse"/></svg> Start remote control</button>
+          <button class="btn ghost danger-text" type="button" id="remoteStopBtn" hidden><svg class="ic"><use href="#i-x"/></svg> Stop remote control</button>
+        </div>
+        <div class="trackpad" id="trackpad" aria-label="Trackpad">
+          <span class="tp-label" id="tpLabel">Start remote control to use the trackpad</span>
+        </div>
+        <p class="fineprint left">Drag to move · tap to left-click · two fingers to scroll. The cursor starts at the PC screen center on the first move.</p>
+        <div class="remote-row">
+          <button class="rbtn" type="button" data-remote-click="right" disabled><svg class="ic"><use href="#i-mouse"/></svg><span>Right click</span></button>
+          <button class="rbtn" type="button" data-remote-key="13" disabled><svg class="ic"><use href="#i-keyboard"/></svg><span>Enter</span></button>
+          <button class="rbtn" type="button" data-remote-key="27" disabled>Esc</button>
+          <button class="rbtn" type="button" data-remote-key="9" disabled>Tab</button>
+          <button class="rbtn" type="button" data-remote-key="8" disabled>Backspace</button>
+        </div>
+        <div class="remote-pad">
+          <div class="keyrow">
+            <button class="rkey" type="button" data-remote-key="37" disabled aria-label="Left arrow">←</button>
+            <button class="rkey" type="button" data-remote-key="38" disabled aria-label="Up arrow">↑</button>
+            <button class="rkey" type="button" data-remote-key="39" disabled aria-label="Right arrow">→</button>
+            <button class="rkey" type="button" data-remote-key="40" disabled aria-label="Down arrow">↓</button>
+            <button class="rkey" type="button" data-remote-key="46" disabled aria-label="Delete">Del</button>
+          </div>
+          <div class="keyrow">
+            <button class="rkey mod" type="button" data-remote-mod="ctrl" disabled>Ctrl</button>
+            <button class="rkey mod" type="button" data-remote-mod="alt" disabled>Alt</button>
+            <button class="rkey mod" type="button" data-remote-mod="shift" disabled>Shift</button>
+            <button class="rkey mod" type="button" data-remote-mod="win" disabled>Win</button>
+          </div>
+        </div>
+        <p class="fineprint left">Modifiers apply to the next key press, then clear.</p>
+        <div class="pastebox">
+          <label class="field"><span>Type on the PC — clipboard + Ctrl+V</span><textarea id="remoteText" rows="2" placeholder="Text to paste into the focused field on the PC" disabled></textarea></label>
+          <button class="btn primary" type="button" id="remotePasteBtn" disabled><svg class="ic"><use href="#i-clipboard"/></svg> Paste on PC</button>
+          <p class="fineprint">Only sent when you tap Paste. The text is written to the PC clipboard (visible to every app there) and Ctrl+V is pressed. YConnect never reads the PC clipboard.</p>
+        </div>
       </div>
-      <div class="trackpad disabled" aria-hidden="true"><span class="cursor"></span><span class="tp-label">Trackpad · Phase 8</span></div>
-      <div class="remote-tools" aria-hidden="true">
-        <button type="button" disabled><svg class="ic"><use href="#i-keyboard"/></svg><span>Keyboard</span></button>
-        <button type="button" disabled><svg class="ic"><use href="#i-clipboard"/></svg><span>Paste</span></button>
-        <button type="button" disabled><svg class="ic"><use href="#i-volume"/></svg><span>Volume</span></button>
-        <button type="button" disabled><svg class="ic"><use href="#i-eye"/></svg><span>Quality</span></button>
-      </div>
-      <p class="fineprint">The PC will need the remote scope granted before this screen can wake up.</p>
     </section>
 
     <!-- ============================ POWER ============================ -->

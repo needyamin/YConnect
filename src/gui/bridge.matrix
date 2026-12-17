@@ -39,6 +39,11 @@ public fn attach_ui(ctx: map) {
         gui_send("state.changed", map("reason", "power"));
         return null;
     };
+    ctx["on_remote"] = fn(payload) {
+        gui_send("remote.session", payload);
+        gui_send("state.changed", map("reason", "remote"));
+        return null;
+    };
     ctx["on_local_done"] = fn(payload) {
         let st = string(payload["state"]);
         if st == "done" {
@@ -358,6 +363,17 @@ public fn register_bridge(ctx: map) {
             let r = actions.handle_power_wol(ctx, args);
             settle(req_id, r);
             if r["ok"] { state_changed("power.wol"); }
+            return null;
+        };
+        return null;
+    });
+
+    // ---- remote control ----------------------------------------------------
+    gui_ipc_handle_async("remote.stop", fn(req_id, _args) {
+        spawn fn() {
+            let r = actions.handle_remote_stop(ctx, _args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("remote.stop"); }
             return null;
         };
         return null;

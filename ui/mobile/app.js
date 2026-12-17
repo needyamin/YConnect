@@ -165,6 +165,7 @@
     screen: 'home', filesTab: 'send',
     power: { ticket: null, action: null, deadline: 0, ttl: 10000, busy: false, last: '', lastTicket: null },
     wake: { busy: false, targetId: null, targetName: '', until: 0, timer: null, pollTimer: null, timedOut: false, last: '' },
+    remote: { active: false, backend: '', since: 0, busy: false, mods: [], sent: 0, lastEnded: '', lastError: '' },
     sheetOpen: false,
     toastTimer: null, renderQueued: false
   };
@@ -228,6 +229,7 @@
     renderBanner();
     renderHome();
     renderPower();
+    renderRemote();
     renderPair();
     updateControls();
   }
@@ -260,6 +262,7 @@
   function showScreen(name) {
     if (!S.pc && name !== 'pair') name = 'pair';
     S.screen = name;
+    if (name === 'remote') renderRemote();
     $$('.screen').forEach(function (sec) { sec.hidden = sec.dataset.screen !== name; });
     $$('#tabbar button').forEach(function (btn) { btn.classList.toggle('on', btn.dataset.goto === name); });
     var nav = $('tabbar');
@@ -273,7 +276,7 @@
     window.scrollTo(0, 0);
   }
 
-  function renderAll() { renderHome(); renderFiles(); renderPower(); renderPair(); updateControls(); }
+  function renderAll() { renderHome(); renderFiles(); renderPower(); renderRemote(); renderPair(); updateControls(); }
 
   function updateControls() {
     var online = S.conn === 'online';
@@ -813,6 +816,309 @@
   }
   function onPowerCancelled(p) { if (p && S.power.ticket && p.ticket === S.power.ticket) onPowerDone(p); }
 
+  // ---------------------------------------------------------------- remote control
+
+  var PAD_SENS = 1.6;
+  var padState = { pointers: new Map(), last: null, moved: false, downAt: 0, multi: false, scrollLast: null, queued: null, raf: 0, scrollAcc: 0 };
+
+  function remoteCaps() {
+    var r = (S.info && S.info.remote) || null;
+    if (r) return r;
+    return { available: true, backend: '', reason: '' };
+  }
+  function remoteAvailable() {
+    if (!S.info) return true;
+    return remoteCaps().available !== false;
+  }
+  function remoteCanDrive() {
+    return S.conn === 'online' && hasScope('remote') && remoteAvailable() && S.remote.active;
+  }
+  function remoteWhy() {
+    if (!S.pc) return 'Pair a PC first.';
+    if (S.conn !== 'online') return 'Not connected to the PC — remote control needs a live connection.';
+    if (!hasScope('remote')) return 'This phone does not have the remote scope. Grant remote on the PC (or re-pair).';
+    if (!remoteAvailable()) return remoteCaps().reason || 'This PC does not support synthetic input.';
+    return '';
+  }
+  function sendInput(kind, extra) {
+    if (!remoteCanDrive()) return;
+    var params = { kind: kind };
+    if (extra) {
+      for (var k in extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, k)) params[k] = extra[k];
+      }
+    }
+    S.remote.sent++;
+    rpc('input.event', params, 4000).then(function (r) {
+      if (!r || r.ok !== false) return;
+      if (r.error === 'conflict') remoteEnded('ended');
+      else if (r.error === 'helper_died') remoteEnded('helper_died');
+    }).catch(function (e) {
+      if (!e) return;
+      if (e.code === 'offline') remoteEnded('offline');
+      else if (e.code === 'conflict') remoteEnded('ended');
+      else if (e.code === 'helper_died') remoteEnded('helper_died');
+      else if (e.code === 'scope_denied') { remoteEnded('ended'); toast(e.hint || 'Remote scope is required'); }
+    });
+  }
+
+  function remoteStart() {
+    if (S.remote.busy) return;
+    var why = remoteWhy();
+    if (why) { toast(why); return; }
+    S.remote.busy = true;
+    renderRemote();
+    rpc('remote.start', {}, 12000).then(function (r) {
+      S.remote.busy = false;
+      if (!r || r.ok === false) {
+        S.remote.lastError = (r && r.hint) || 'Could not start remote control';
+        toast(S.remote.lastError);
+        renderRemote();
+        return;
+      }
+      S.remote.active = true;
+      S.remote.backend = r.backend || '';
+      S.remote.since = r.since || Date.now();
+      S.remote.mods = [];
+      S.remote.lastEnded = '';
+      S.remote.lastError = '';
+      S.remote.sent = 0;
+      toast('Remote session live — driving ' + pcName());
+      renderRemote();
+    }).catch(function (e) {
+      S.remote.busy = false;
+      toast(errText(e));
+      renderRemote();
+    });
+  }
+
+  function remoteStop() {
+    if (S.remote.busy) return;
+    S.remote.busy = true;
+    renderRemote();
+    rpc('remote.stop', {}, 6000).then(function () {
+      S.remote.busy = false;
+      remoteEnded('user');
+    }).catch(function () {
+      S.remote.busy = false;
+      remoteEnded('offline');
+    });
+  }
+
+  function remoteEnded(reason) {
+    var was = S.remote.active || S.remote.busy;
+    S.remote.active = false;
+    S.remote.mods = [];
+    S.remote.busy = false;
+    cancelPadGesture();
+    if (!was) { renderRemote(); return; }
+    S.remote.lastEnded = reason || 'ended';
+    var msg = 'Remote session ended';
+    if (reason === 'helper_died') msg = 'Remote session ended — the PC input helper stopped unexpectedly.';
+    else if (reason === 'desktop') msg = 'Remote session ended from the PC.';
+    else if (reason === 'idle') msg = 'Remote session ended after 10 minutes without input.';
+    else if (reason === 'revoked') msg = 'Remote session ended — this phone was revoked.';
+    else if (reason === 'user') msg = 'Remote session stopped';
+    else if (reason === 'offline') msg = 'Remote session ended — connection lost';
+    toast(msg);
+    renderRemote();
+  }
+
+  function remoteKey(vk) {
+    if (!remoteCanDrive()) return;
+    var mods = (S.remote.mods || []).slice();
+    S.remote.mods = [];
+    sendInput('key', { vk: vk, mods: mods });
+    renderRemote();
+  }
+
+  function remoteToggleMod(name) {
+    if (!remoteCanDrive()) return;
+    var i = S.remote.mods.indexOf(name);
+    if (i >= 0) S.remote.mods.splice(i, 1);
+    else S.remote.mods.push(name);
+    renderRemote();
+  }
+
+  function remotePaste() {
+    if (!remoteCanDrive() || S.remote.busy) return;
+    var ta = $('remoteText');
+    var text = ta ? String(ta.value || '') : '';
+    if (!text) { toast('Type the text to paste on the PC first'); return; }
+    if (text.length > 50000) { toast('Text is too long (50000 characters max)'); return; }
+    S.remote.busy = true;
+    renderRemote();
+    rpc('clipboard.paste', { text: text }, 8000).then(function (r) {
+      S.remote.busy = false;
+      if (!r || r.ok === false) {
+        if (r && r.error === 'helper_died') { remoteEnded('helper_died'); return; }
+        toast((r && r.hint) || 'Paste failed');
+        renderRemote();
+        return;
+      }
+      if (r.dropped) { toast('Rate limited — paste dropped'); renderRemote(); return; }
+      toast('Pasted ' + text.length + ' character' + (text.length === 1 ? '' : 's') + ' on ' + pcName());
+      renderRemote();
+    }).catch(function (e) {
+      S.remote.busy = false;
+      if (e && e.code === 'conflict') remoteEnded('ended');
+      else if (e && e.code === 'helper_died') remoteEnded('helper_died');
+      else toast(errText(e));
+      renderRemote();
+    });
+  }
+
+  function renderRemote() {
+    if (!$('remoteStatus')) return;
+    var online = S.conn === 'online';
+    var available = remoteAvailable();
+    var active = S.remote.active;
+    var chip = $('remoteChip'), st = $('remoteStatus'), un = $('remoteUnavailable'), body = $('remoteBody');
+    var startBtn = $('remoteStartBtn'), stopBtn = $('remoteStopBtn');
+    var why = remoteWhy();
+    if (!available) {
+      un.hidden = false;
+      $('remoteWhy').textContent = remoteCaps().reason || 'This PC does not support synthetic input.';
+      body.hidden = true;
+      st.hidden = true;
+      chip.textContent = 'Unavailable';
+      chip.className = 'chip muted';
+      return;
+    }
+    un.hidden = true;
+    body.hidden = false;
+    if (active) {
+      chip.textContent = 'LIVE';
+      chip.className = 'chip live';
+      st.hidden = false;
+      st.className = 'remote-status on';
+      st.innerHTML = '<span class="live"><i></i> LIVE</span><div><b>Controlling ' + esc(pcName()) + '</b><small>Trackpad, keys and paste go straight to the PC until you stop. Closing this tab also stops the session.</small></div>';
+    } else {
+      chip.textContent = 'Idle';
+      chip.className = 'chip muted';
+      st.hidden = false;
+      st.className = 'remote-status' + (why ? ' off' : '');
+      st.innerHTML = '<div><b>' + (why ? 'Remote control is off' : 'Ready') + '</b><small>' + esc(why || 'Tap Start remote control to move the PC cursor and type from this phone.') + '</small></div>';
+    }
+    if (startBtn) { startBtn.hidden = active; startBtn.disabled = !!why || S.remote.busy; }
+    if (stopBtn) { stopBtn.hidden = !active; stopBtn.disabled = S.remote.busy; }
+    var drive = remoteCanDrive();
+    $$('[data-remote-key],[data-remote-click],[data-remote-mod]').forEach(function (b) { b.disabled = !drive; });
+    var mods = S.remote.mods || [];
+    $$('[data-remote-mod]').forEach(function (b) { b.classList.toggle('on', mods.indexOf(b.dataset.remoteMod) >= 0); });
+    var ta = $('remoteText'), pb = $('remotePasteBtn');
+    if (ta) ta.disabled = !drive;
+    if (pb) pb.disabled = !drive || S.remote.busy;
+    var pad = $('trackpad'), lab = $('tpLabel');
+    if (pad) pad.classList.toggle('live', drive);
+    if (lab) lab.textContent = drive ? 'LIVE · drag, tap, two-finger scroll' : (online ? 'Start remote control to use the trackpad' : 'Not connected to the PC');
+  }
+
+  function cancelPadGesture() {
+    padState.pointers.clear();
+    padState.last = null;
+    padState.moved = false;
+    padState.multi = false;
+    padState.scrollLast = null;
+    padState.queued = null;
+    padState.scrollAcc = 0;
+    if (padState.raf) { cancelAnimationFrame(padState.raf); padState.raf = 0; }
+  }
+  function padAverageY() {
+    var sum = 0, n = 0;
+    padState.pointers.forEach(function (p) { sum += p.y; n++; });
+    return n ? sum / n : 0;
+  }
+  function flushPad() {
+    padState.raf = 0;
+    if (!remoteCanDrive()) { padState.queued = null; padState.scrollAcc = 0; return; }
+    if (padState.queued) {
+      var q = padState.queued;
+      padState.queued = null;
+      var dx = Math.round(q.dx), dy = Math.round(q.dy);
+      if (dx !== 0 || dy !== 0) sendInput('move', { dx: dx, dy: dy });
+    }
+    if (padState.scrollAcc !== 0 && Math.abs(padState.scrollAcc) >= 8) {
+      var notches = Math.round(padState.scrollAcc / 24);
+      if (notches === 0) notches = padState.scrollAcc > 0 ? 1 : -1;
+      padState.scrollAcc = 0;
+      sendInput('scroll', { dy: Math.max(-30, Math.min(30, notches)) });
+    }
+  }
+  function schedulePadFlush() {
+    if (!padState.raf) padState.raf = requestAnimationFrame(flushPad);
+  }
+
+  function bindTrackpad() {
+    var pad = $('trackpad');
+    if (!pad) return;
+    pad.addEventListener('pointerdown', function (e) {
+      if (!remoteCanDrive()) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      try { pad.setPointerCapture(e.pointerId); } catch (err) { }
+      padState.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (padState.pointers.size === 1) {
+        padState.last = [e.clientX, e.clientY];
+        padState.moved = false;
+        padState.multi = false;
+        padState.downAt = performance.now();
+        padState.scrollAcc = 0;
+      } else {
+        padState.multi = true;
+        padState.moved = true;
+        padState.queued = null;
+        padState.scrollLast = padAverageY();
+      }
+    });
+    pad.addEventListener('pointermove', function (e) {
+      if (!remoteCanDrive()) return;
+      if (!padState.pointers.has(e.pointerId)) return;
+      padState.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (padState.pointers.size >= 2) {
+        var avg = padAverageY();
+        if (padState.scrollLast !== null) {
+          padState.scrollAcc += (avg - padState.scrollLast) * 0.9;
+        }
+        padState.scrollLast = avg;
+        schedulePadFlush();
+        return;
+      }
+      if (padState.multi || !padState.last) return;
+      var dx = e.clientX - padState.last[0];
+      var dy = e.clientY - padState.last[1];
+      if (Math.abs(dx) + Math.abs(dy) > 1) padState.moved = true;
+      padState.last = [e.clientX, e.clientY];
+      var q = padState.queued || { dx: 0, dy: 0 };
+      q.dx += dx * PAD_SENS;
+      q.dy += dy * PAD_SENS;
+      padState.queued = q;
+      schedulePadFlush();
+    });
+    function padUp(e) {
+      if (!padState.pointers.has(e.pointerId)) return;
+      padState.pointers.delete(e.pointerId);
+      try { pad.releasePointerCapture(e.pointerId); } catch (err) { }
+      if (padState.pointers.size === 0) {
+        var wasTap = !padState.multi && !padState.moved && (performance.now() - padState.downAt) < 350;
+        padState.last = null;
+        padState.multi = false;
+        padState.moved = false;
+        padState.scrollLast = null;
+        if (wasTap && remoteCanDrive()) sendInput('click', { button: 'left' });
+      } else if (padState.pointers.size === 1) {
+        var rest = null;
+        padState.pointers.forEach(function (p) { rest = p; });
+        if (rest) padState.last = [rest.x, rest.y];
+        padState.moved = true;
+        padState.scrollLast = null;
+      }
+    }
+    pad.addEventListener('pointerup', padUp);
+    pad.addEventListener('pointercancel', padUp);
+    pad.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+
   // ---------------------------------------------------------------- pair screen
 
   function renderPair() {
@@ -946,6 +1252,7 @@
     if (gen !== S.wsGen) return;
     S.ws = null; S.wsOpen = false;
     failAllPending({ code: 'offline', hint: 'Connection closed' });
+    if (S.remote.active || S.remote.busy) remoteEnded('offline');
     if (S.pendingPair) {
       if (S.pairFailed) { setConn('pair_error'); return; }
       S.pairTries++;
@@ -1128,7 +1435,7 @@
       if (r && r.name && S.pc && S.pc.name !== r.name) { S.pc.name = String(r.name); savePc(); }
       if (r && Array.isArray(r.scopes)) { S.pc.scopes = r.scopes; savePc(); }
       if (changed) renderAll();
-      else { renderWake(); renderRelayRow(); }
+      else { renderWake(); renderRelayRow(); renderRemote(); }
     }).catch(function () { });
   }
 
@@ -1473,6 +1780,7 @@
     if (method === 'power.tick') { onPowerTick(params); return; }
     if (method === 'power.done') { onPowerDone(params); return; }
     if (method === 'power.cancelled') { onPowerCancelled(params); return; }
+    if (method === 'remote.ended') { remoteEnded((params && params.reason) || 'ended'); return; }
   }
 
   // ---------------------------------------------------------------- toast + boot
@@ -1564,6 +1872,15 @@
       if (pw) { requestPower(pw.dataset.power); return; }
       var wk = t.closest('[data-wake]');
       if (wk) { sendWake(wk.dataset.wake); return; }
+      if (t.closest('#remoteStartBtn')) { remoteStart(); return; }
+      if (t.closest('#remoteStopBtn')) { remoteStop(); return; }
+      if (t.closest('#remotePasteBtn')) { remotePaste(); return; }
+      var rclick = t.closest('[data-remote-click]');
+      if (rclick) { if (remoteCanDrive()) sendInput('click', { button: rclick.dataset.remoteClick }); return; }
+      var rkey = t.closest('[data-remote-key]');
+      if (rkey) { remoteKey(Number(rkey.dataset.remoteKey)); return; }
+      var rmod = t.closest('[data-remote-mod]');
+      if (rmod) { remoteToggleMod(rmod.dataset.remoteMod); return; }
       var qbtn = t.closest('[data-q]');
       if (qbtn) {
         var card = qbtn.closest('.xfer');
@@ -1588,6 +1905,7 @@
       }
     });
 
+    bindTrackpad();
     var fp = $('filePick');
     if (fp) fp.addEventListener('change', function () {
       var files = Array.prototype.slice.call(fp.files || []);
@@ -1623,7 +1941,8 @@
         conn: S.conn, screen: S.screen, paired: !!S.pc, pcName: pcName(),
         wsScheme: S.wsScheme, latency: S.latency,
         queue: S.queue.map(function (q) { return { tid: q.tid, state: q.state, done: q.done, total: q.total, paused: q.paused, error: q.error }; }),
-        files: S.files.length, sheetOpen: S.sheetOpen, powerAction: S.power.action
+        files: S.files.length, sheetOpen: S.sheetOpen, powerAction: S.power.action,
+        remote: { active: S.remote.active, mods: S.remote.mods.slice(), sent: S.remote.sent, backend: S.remote.backend, lastEnded: S.remote.lastEnded }
       };
     }
   };

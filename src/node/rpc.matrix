@@ -10,6 +10,7 @@ import "src/core/paths.matrix" as paths;
 import "src/core/protocol.matrix" as proto;
 import "src/node/discovery.matrix" as discovery;
 import "src/node/relay.matrix" as relay;
+import "src/node/remote.matrix" as remote;
 import "src/node/sessions.matrix" as sessions;
 import "src/node/store.matrix" as store;
 import "src/node/transfer.matrix" as transfer;
@@ -52,11 +53,13 @@ fn h_system_info(sess, _params, env) {
         "reason", "This node has no runtime context."
     );
     let peers = [];
+    let remote_caps = remote.capabilities_for(os_name());
     if env.has("ctx") and env["ctx"] != null {
         let c = env["ctx"];
         if c.has("window") { pairing_open = c["window"] != null; }
         let now = unix_ms();
         relay_state = relay.status(c, now);
+        remote_caps = remote.capabilities(c);
         if c.has("peers") and c["peers"] != null { peers = discovery.list_peers(c["peers"], now); }
     }
     return map(
@@ -67,7 +70,8 @@ fn h_system_info(sess, _params, env) {
         "now", unix_time(),
         "relay", relay_state,
         "peers", peers,
-        "wol_targets", relay_state["targets"]
+        "wol_targets", relay_state["targets"],
+        "remote", remote_caps
     );
 }
 
@@ -312,6 +316,42 @@ fn h_power_wol(sess, params, env) {
     return relay.wol(ctx, sess["device_id"], params);
 }
 
+// ---- remote control (phone side) -------------------------------------------
+// The router already required the remote scope for remote.*, input.event and
+// clipboard.*. Sessions are keyed by the control session id so a second
+// connection from the same phone gets its own remote session.
+
+fn remote_ctx(env) {
+    if not env.has("ctx") or env["ctx"] == null { return null; }
+    let ctx = env["ctx"];
+    if not ctx.has("remote_lock") or ctx["remote_lock"] == null { return null; }
+    return ctx;
+}
+
+fn h_remote_start(sess, params, env) {
+    let ctx = remote_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Remote control is unavailable"); }
+    return remote.start(ctx, sess, params, unix_ms());
+}
+
+fn h_remote_stop(sess, params, env) {
+    let ctx = remote_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Remote control is unavailable"); }
+    return remote.stop(ctx, sess, params, unix_ms());
+}
+
+fn h_input_event(sess, params, env) {
+    let ctx = remote_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Remote control is unavailable"); }
+    return remote.handle_input(ctx, sess, params, unix_ms());
+}
+
+fn h_clipboard_paste(sess, params, env) {
+    let ctx = remote_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Remote control is unavailable"); }
+    return remote.clipboard_paste(ctx, sess, params, unix_ms());
+}
+
 // ---- dispatch --------------------------------------------------------------
 
 public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
@@ -352,6 +392,10 @@ public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
         if method == "power.cancel" { return proto.ok_res(id, h_power_cancel(sess, params, env)); }
         if method == "power.confirm" { return proto.ok_res(id, h_power_confirm(sess, params, env)); }
         if method == "power.wol" { return proto.ok_res(id, h_power_wol(sess, params, env)); }
+        if method == "remote.start" { return proto.ok_res(id, h_remote_start(sess, params, env)); }
+        if method == "remote.stop" { return proto.ok_res(id, h_remote_stop(sess, params, env)); }
+        if method == "input.event" { return proto.ok_res(id, h_input_event(sess, params, env)); }
+        if method == "clipboard.paste" { return proto.ok_res(id, h_clipboard_paste(sess, params, env)); }
         if method == "fs.list" { return proto.ok_res(id, h_fs_list(sess, params, env)); }
         if method == "fs.mkdir" { return proto.ok_res(id, h_fs_mkdir(sess, params, env)); }
     } catch (_e) {

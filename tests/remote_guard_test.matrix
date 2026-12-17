@@ -1,0 +1,610 @@
+// Remote control guard tests (Phase 8, steps 01-09).
+// Run: spid3r run tests/remote_guard_test.matrix
+//
+// Covers: OS capability table, event validator + clamping, 60 Hz move
+// coalescing and stale-move drops with fake time, 120 events/second rate
+// limit (log once), idle auto-stop, disconnect / revoke / desktop Stop,
+// helper-death handling (no auto-restart mid-gesture), clipboard paste
+// (write + Ctrl+V, never reads), Linux xdotool fixed-argv fallback, audit
+// start/stop only, RPC scope guard, system.info / app.state capability and
+// status blocks, and the desktop remote.session banner events.
+
+import "testkit";
+import "src/gui/actions.matrix" as actions;
+import "src/gui/contract.matrix" as contract;
+import "src/node/gateway.matrix" as gateway;
+import "src/node/remote.matrix" as remote;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+
+fn rand_pub() -> string {
+    return hex_encode(random_bytes(32).unwrap());
+}
+
+fn seed_device(c: map, id: string, name: string, scopes: list) -> string {
+    let pub = rand_pub();
+    store.add_device(c["db"], id, name, "android", pub, scopes, null, 1000);
+    return pub;
+}
+
+fn rpc_call(sess: map, env: map, id: string, method: string, params) -> map {
+    let raw = rpc.dispatch(sess, map("id", id, "method", method, "params", params), env, unix_ms());
+    let msg = json_parse(raw);
+    if msg.has("error") { return map("envelope_error", msg["error"]); }
+    return map("result", msg["result"]);
+}
+
+fn audit_actions(c: map, n: int) -> list {
+    let out = [];
+    for r in store.recent_audit(c["db"], n) {
+        out.push(string(r["action"]));
+    }
+    return out;
+}
+
+fn audit_pairs(c: map, n: int) -> list {
+    let out = [];
+    for r in store.recent_audit(c["db"], n) {
+        out.push(string(r["action"]) + ":" + string(r["detail"]));
+    }
+    return out;
+}
+
+// A ctx with a recording fake executor (instead of a real helper process)
+// and a fake clipboard writer, plus captured desktop banner events.
+fn new_rc(dir: string, name: string) -> map {
+    let c = actions.make_ctx(path_join(dir, name));
+    seed_device(c, "dev_phone", "Pixel 9", ["files", "remote", "power"]);
+    let ops = [];
+    c["remote_exec"] = fn(wire) { ops.push(wire); return map("ok", true); };
+    c["ops"] = ops;
+    let clip = [];
+    c["clipboard_write"] = fn(t) { clip.push(t); return null; };
+    c["clip"] = clip;
+    let events = [];
+    c["on_remote"] = fn(p) { events.push(p); return null; };
+    c["events"] = events;
+    return c;
+}
+
+fn fake_sess(id: string) -> map {
+    return map("id", id, "device_id", "dev_phone", "scopes", "files,remote,power", "active", true, "last_seen", unix_ms());
+}
+
+fn main() {
+    // ---- validator + capabilities + wire format ---------------------------
+
+    let tv = test_suite("validator");
+
+    tv.case("capabilities: Windows helper, Linux xdotool, macOS hidden", fn(_ctx) {
+        let w = remote.capabilities_for("Windows");
+        assert_eq(w["available"], true);
+        assert_eq(w["backend"], "helper");
+        let l = remote.capabilities_for("linux");
+        assert_eq(l["available"], true);
+        assert_eq(l["backend"], "xdotool");
+        let m = remote.capabilities_for("macOS");
+        assert_eq(m["available"], false);
+        assert_eq(m["backend"], "");
+        assert(m["reason"].contains("not available on this PC"), m["reason"]);
+        let d = remote.capabilities_for("darwin");
+        assert_eq(d["available"], false);
+        let x = remote.capabilities_for("plan9");
+        assert_eq(x["available"], false);
+        assert(x["reason"].contains("not supported"), x["reason"]);
+        assert(remote.helper_path().ends_with("yconnect-input.exe"), remote.helper_path());
+    });
+
+    tv.case("move validates, rounds to int and clamps to MAX_STEP", fn(_ctx) {
+        let a = remote.validate(map("kind", "move", "dx", 12, "dy", -4));
+        assert(a["ok"], json_write(a));
+        assert_eq(a["op"]["kind"], "move");
+        assert_eq(a["op"]["dx"], 12);
+        assert_eq(a["op"]["dy"], -4);
+        let big = remote.validate(map("kind", "move", "dx", 9999, "dy", -9999));
+        assert_eq(big["op"]["dx"], remote.MAX_STEP);
+        assert_eq(big["op"]["dy"], -remote.MAX_STEP);
+        let fl = remote.validate(map("kind", "move", "dx", 3.9, "dy", 0));
+        assert(fl["ok"]);
+        assert_eq(fl["op"]["dx"], 3);
+        assert_eq(remote.validate(map("kind", "move", "dx", "12", "dy", 0))["ok"], false);
+        assert_eq(remote.validate(map("kind", "move", "dx", 1))["ok"], false);
+        assert_eq(remote.validate(map("kind", "move", "dx", 1, "dy", 1))["op"]["kind"], "move");
+    });
+
+    tv.case("click, scroll and key validate their fields", fn(_ctx) {
+        assert_eq(remote.validate(map("kind", "click"))["op"]["button"], "left");
+        assert_eq(remote.validate(map("kind", "click", "button", "RIGHT"))["op"]["button"], "right");
+        assert_eq(remote.validate(map("kind", "click", "button", "middle"))["op"]["button"], "middle");
+        let badb = remote.validate(map("kind", "click", "button", "side"));
+        assert_eq(badb["ok"], false);
+        assert_eq(badb["error"], "bad_request");
+
+        let s = remote.validate(map("kind", "scroll", "dy", -3));
+        assert(s["ok"]);
+        assert_eq(s["op"]["dy"], -3);
+        assert_eq(remote.validate(map("kind", "scroll", "dy", 500))["op"]["dy"], remote.MAX_SCROLL);
+        assert_eq(remote.validate(map("kind", "scroll", "dy", -500))["op"]["dy"], -remote.MAX_SCROLL);
+        assert_eq(remote.validate(map("kind", "scroll", "dy", 0))["ok"], false);
+        assert_eq(remote.validate(map("kind", "scroll"))["ok"], false);
+
+        let k = remote.validate(map("kind", "key", "vk", 65, "mods", ["CTRL", "ctrl", "shift"]));
+        assert(k["ok"]);
+        assert_eq(k["op"]["vk"], 65);
+        assert_eq(len(k["op"]["mods"]), 2);
+        assert_eq(k["op"]["mods"][0], "ctrl");
+        assert_eq(k["op"]["mods"][1], "shift");
+        assert_eq(remote.validate(map("kind", "key", "vk", 65))["op"]["mods"], []);
+        assert_eq(remote.validate(map("kind", "key", "vk", 0))["ok"], false);
+        assert_eq(remote.validate(map("kind", "key", "vk", 255))["ok"], false);
+        assert_eq(remote.validate(map("kind", "key", "vk", 65, "mods", ["hyper"]))["ok"], false);
+        assert_eq(remote.validate(map("kind", "key", "vk", 65, "mods", "ctrl"))["ok"], false);
+
+        assert_eq(remote.validate(map("kind", "tap"))["ok"], false);
+        assert_eq(remote.validate(null)["ok"], false);
+        assert_eq(remote.validate(map())["error"], "bad_request");
+    });
+
+    tv.case("to_wire emits the exact JSON-lines helper contract", fn(_ctx) {
+        assert_eq(json_write(remote.to_wire(map("kind", "move", "dx", 12, "dy", -4))), "{\"op\":\"move\",\"dx\":12,\"dy\":-4}");
+        assert_eq(json_write(remote.to_wire(map("kind", "click", "button", "left"))), "{\"op\":\"click\",\"button\":\"left\"}");
+        assert_eq(json_write(remote.to_wire(map("kind", "scroll", "dy", -3))), "{\"op\":\"scroll\",\"dy\":-3}");
+        assert_eq(json_write(remote.to_wire(map("kind", "key", "vk", 65, "mods", ["ctrl"]))), "{\"op\":\"key\",\"vk\":65,\"mods\":[\"ctrl\"]}");
+        assert_eq(json_write(remote.to_wire(map("kind", "release"))), "{\"op\":\"release\"}");
+    });
+
+    tv.case("xdotool fallback builds fixed argv and refuses unknown keys", fn(_ctx) {
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "move", "dx", 12, "dy", -4))), json_write(["mousemove_relative", "--", "12", "-4"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "click", "button", "left"))), json_write(["click", "1"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "click", "button", "right"))), json_write(["click", "3"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "click", "button", "middle"))), json_write(["click", "2"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "scroll", "dy", 2))), json_write(["click", "4", "click", "4"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "scroll", "dy", -3))), json_write(["click", "5", "click", "5", "click", "5"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "key", "vk", 86, "mods", ["ctrl"]))), json_write(["key", "ctrl+v"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "key", "vk", 13, "mods", ["ctrl", "shift"]))), json_write(["key", "ctrl+shift+Return"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "key", "vk", 27))), json_write(["key", "Escape"]));
+        assert_eq(json_write(remote.xdotool_argv(map("kind", "release"))), json_write(["keyup", "ctrl", "alt", "shift", "super"]));
+        // Unknown virtual keys are refused, never interpolated into argv.
+        assert_eq(len(remote.xdotool_argv(map("kind", "key", "vk", 200))), 0);
+        assert_eq(len(remote.xdotool_argv(map("kind", "key", "vk", 65, "mods", ["hyper"]))), 0);
+        assert_eq(remote.key_name(65), "a");
+        assert_eq(remote.key_name(86), "v");
+        assert_eq(remote.key_name(48), "0");
+        assert_eq(remote.key_name(37), "Left");
+        assert_eq(remote.key_name(8), "BackSpace");
+        assert_eq(remote.mod_xdotool("win"), "super");
+        for op in [
+            map("kind", "move", "dx", 1, "dy", 2),
+            map("kind", "click", "button", "right"),
+            map("kind", "scroll", "dy", -5),
+            map("kind", "key", "vk", 86, "mods", ["ctrl"])
+        ] {
+            let argv = remote.xdotool_argv(op);
+            for a in argv {
+                assert(not string(a).contains(";") and not string(a).contains(" "), "no shell metacharacters: " + string(a));
+            }
+        }
+    });
+
+    // ---- coalescer, rate limit, idle stop with fake time -------------------
+
+    let tc = test_suite("coalescer + rails");
+
+    tc.case("moves coalesce at ~60 Hz and flush on the next tick", fn(ctx) {
+        let c = new_rc(ctx["dir"], "c1");
+        let ops = c["ops"];
+        let events = c["events"];
+        let s = fake_sess("s_coal");
+        let r = remote.start(c, s, null, 1000);
+        assert(r["ok"], json_write(r));
+        assert_eq(r["active"], true);
+        assert_eq(r["device"], "Pixel 9");
+        assert_eq(r["backend"], remote.capabilities_for(os_name())["backend"]);
+        assert_eq(len(ops), 0, "start does not send input");
+        assert_eq(len(events), 1);
+        assert_eq(events[0]["active"], true);
+        assert_eq(events[0]["device"], "Pixel 9");
+        assert_eq(events[0]["since"], 1000);
+
+        // First move is due immediately (last_flush starts one interval back).
+        let m1 = remote.handle_input(c, s, map("kind", "move", "dx", 10, "dy", 0), 1000);
+        assert(m1["ok"] and m1["sent"], json_write(m1));
+        assert_eq(len(ops), 1);
+        assert_eq(ops[0]["op"], "move");
+        assert_eq(ops[0]["dx"], 10);
+
+        // Two more moves inside the 16 ms window accumulate, not send.
+        let m2 = remote.handle_input(c, s, map("kind", "move", "dx", 5, "dy", 1), 1005);
+        assert(m2["ok"] and not m2["sent"] and m2["queued"], json_write(m2));
+        let m3 = remote.handle_input(c, s, map("kind", "move", "dx", 7, "dy", 2), 1010);
+        assert(m3["ok"] and not m3["sent"], json_write(m3));
+        assert_eq(len(ops), 1, "coalesced moves are not sent yet");
+
+        // Tick before the interval elapses still holds them.
+        assert_eq(remote.tick(c, 1012), 0);
+        assert_eq(len(ops), 1);
+        // Tick once 16 ms have passed sends one summed move.
+        assert_eq(remote.tick(c, 1016), 0);
+        assert_eq(len(ops), 2);
+        assert_eq(ops[1]["op"], "move");
+        assert_eq(ops[1]["dx"], 12);
+        assert_eq(ops[1]["dy"], 3);
+
+        // A queued move that goes stale (>250 ms) is dropped, not sent late.
+        remote.handle_input(c, s, map("kind", "move", "dx", 9, "dy", 9), 1020);
+        assert_eq(len(ops), 2);
+        assert_eq(remote.tick(c, 1020 + remote.MOVE_STALE_MS + 1), 0);
+        assert_eq(len(ops), 2, "stale move dropped");
+        assert_eq(remote.tick(c, 1200), 0);
+        assert_eq(len(ops), 2, "stale move is gone for good");
+
+        // A non-move event flushes the pending move first, in order.
+        remote.handle_input(c, s, map("kind", "move", "dx", 4, "dy", -2), 2000);
+        assert_eq(len(ops), 3, "due move flushed");
+        remote.handle_input(c, s, map("kind", "move", "dx", 6, "dy", 0), 2002);
+        assert_eq(len(ops), 3, "queued");
+        let click = remote.handle_input(c, s, map("kind", "click", "button", "left"), 2004);
+        assert(click["ok"] and click["sent"], json_write(click));
+        assert_eq(len(ops), 5);
+        assert_eq(ops[3]["op"], "move");
+        assert_eq(ops[3]["dx"], 6);
+        assert_eq(ops[4]["op"], "click");
+        assert_eq(ops[4]["button"], "left");
+
+        // Scroll and key chords pass straight through.
+        let sc = remote.handle_input(c, s, map("kind", "scroll", "dy", -3), 2010);
+        assert(sc["ok"]);
+        let ky = remote.handle_input(c, s, map("kind", "key", "vk", 86, "mods", ["ctrl"]), 2020);
+        assert(ky["ok"]);
+        assert_eq(ops[5]["op"], "scroll");
+        assert_eq(ops[5]["dy"], -3);
+        assert_eq(ops[6]["op"], "key");
+        assert_eq(ops[6]["vk"], 86);
+        assert_eq(json_write(ops[6]["mods"]), json_write(["ctrl"]));
+        let db = c["db"];
+        db.close();
+    });
+
+    tc.case("rate limit: 120 events/second, excess dropped and logged once", fn(ctx) {
+        let c = new_rc(ctx["dir"], "c2");
+        let ops = c["ops"];
+        let s = fake_sess("s_rate");
+        assert(remote.start(c, s, null, 1000)["ok"]);
+        let accepted = 0;
+        let dropped = 0;
+        let i = 0;
+        while i < 125 {
+            let r = remote.handle_input(c, s, map("kind", "click", "button", "left"), 1000);
+            if r.has("dropped") and r["dropped"] == true { dropped = dropped + 1; } else { accepted = accepted + 1; }
+            i = i + 1;
+        }
+        assert_eq(accepted, remote.RATE_LIMIT_PER_SEC);
+        assert_eq(dropped, 5);
+        assert_eq(len(ops), remote.RATE_LIMIT_PER_SEC);
+        // Logged once even though more excess events keep arriving.
+        let limited = 0;
+        for a in audit_actions(c, 50) {
+            if a == "remote.rate_limited" { limited = limited + 1; }
+        }
+        assert_eq(limited, 1, "rate limit logged once");
+        let more = remote.handle_input(c, s, map("kind", "click", "button", "left"), 1001);
+        assert(more.has("dropped") and more["dropped"] == true);
+        assert_eq(len(ops), remote.RATE_LIMIT_PER_SEC);
+        // A new one-second window accepts events again.
+        let fresh = remote.handle_input(c, s, map("kind", "click", "button", "left"), 2001);
+        assert(fresh["ok"] and fresh["sent"], json_write(fresh));
+        assert_eq(len(ops), remote.RATE_LIMIT_PER_SEC + 1);
+        let db = c["db"];
+        db.close();
+    });
+
+    tc.case("10 minutes without input auto-stops on tick and on next event", fn(ctx) {
+        let c = new_rc(ctx["dir"], "c3");
+        let events = c["events"];
+        let s = fake_sess("s_idle");
+        assert(remote.start(c, s, null, 1000)["ok"]);
+        assert_eq(remote.tick(c, 1000 + remote.REMOTE_IDLE_MS - 1), 0, "not idle yet");
+        let st1 = remote.status(c, 1000);
+        assert_eq(st1["active"], true);
+        assert_eq(remote.tick(c, 1000 + remote.REMOTE_IDLE_MS), 1);
+        let st2 = remote.status(c, 1000 + remote.REMOTE_IDLE_MS);
+        assert_eq(st2["active"], false);
+        assert_eq(len(st2["sessions"]), 0);
+        assert_eq(events[len(events) - 1]["active"], false);
+        assert_eq(events[len(events) - 1]["reason"], "idle");
+        let pairs = audit_pairs(c, 10);
+        let hit = false;
+        for p in pairs { if p.contains("remote.stop:Pixel 9 reason=idle") { hit = true; } }
+        assert(hit, json_write(pairs));
+
+        // An event after 10 minutes of silence also refuses and stops.
+        assert(remote.start(c, s, null, 5000)["ok"]);
+        let late = remote.handle_input(c, s, map("kind", "click", "button", "left"), 5000 + remote.REMOTE_IDLE_MS);
+        assert_eq(late["ok"], false);
+        assert_eq(late["error"], "conflict");
+        assert(late["hint"].contains("10 minutes"), late["hint"]);
+        assert_eq(remote.status(c, 0)["active"], false);
+        let db = c["db"];
+        db.close();
+    });
+
+    tc.case("audit records session start/stop only, never each event", fn(ctx) {
+        let c = new_rc(ctx["dir"], "c4");
+        let s = fake_sess("s_audit");
+        assert(remote.start(c, s, null, 1000)["ok"]);
+        remote.handle_input(c, s, map("kind", "click", "button", "left"), 1100);
+        remote.handle_input(c, s, map("kind", "scroll", "dy", 2), 1200);
+        remote.handle_input(c, s, map("kind", "key", "vk", 13), 1300);
+        remote.handle_input(c, s, map("kind", "move", "dx", 5, "dy", 5), 1400);
+        let stop = remote.stop(c, s, null, 1500);
+        assert(stop["ok"] and stop["stopped"], json_write(stop));
+        let remote_rows = [];
+        for a in audit_actions(c, 50) {
+            if a.starts_with("remote.") { remote_rows.push(a); }
+        }
+        assert_eq(json_write(remote_rows), json_write(["remote.stop", "remote.start"]));
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- lifecycle: stop paths + helper death ------------------------------
+
+    let tl = test_suite("lifecycle");
+
+    tl.case("stop is idempotent; start twice returns the same session", fn(ctx) {
+        let c = new_rc(ctx["dir"], "l1");
+        let s = fake_sess("s_idem");
+        let a = remote.start(c, s, null, 1000);
+        let b = remote.start(c, s, null, 1100);
+        assert(a["ok"] and b["ok"]);
+        assert_eq(b["already"], true);
+        assert_eq(b["id"], a["id"]);
+        let st = remote.status(c, 1100);
+        assert_eq(st["active"], true);
+        assert_eq(len(st["sessions"]), 1);
+        let o1 = remote.stop(c, s, null, 1200);
+        assert(o1["stopped"]);
+        let o2 = remote.stop(c, s, null, 1300);
+        assert(o2["ok"] and not o2["stopped"]);
+        let db = c["db"];
+        db.close();
+    });
+
+    tl.case("disconnect, revoke, expired session and desktop Stop all stop input", fn(ctx) {
+        let c = new_rc(ctx["dir"], "l2");
+        let ops = c["ops"];
+        let events = c["events"];
+
+        // Socket closed -> stop with reason "disconnect" + modifier release.
+        let s1 = fake_sess("s_disc");
+        assert(remote.start(c, s1, null, 1000)["ok"]);
+        assert(remote.on_session_closed(c, "s_disc", "disconnect", 1100));
+        assert_eq(remote.status(c, 1100)["active"], false);
+        assert_eq(events[len(events) - 1]["reason"], "disconnect");
+        assert_eq(ops[len(ops) - 1]["op"], "release", "modifier release sent on stop");
+        assert_eq(remote.on_session_closed(c, "s_disc", "disconnect", 1200), false, "second close is a no-op");
+
+        // Device revoked -> close_device_sessions stops the remote session.
+        let s2 = fake_sess("s_rev");
+        assert(remote.start(c, s2, null, 2000)["ok"]);
+        gateway.close_device_sessions(c, "dev_phone");
+        assert_eq(remote.status(c, 2000)["active"], false);
+        assert_eq(events[len(events) - 1]["reason"], "revoked");
+        let pairs = audit_pairs(c, 10);
+        let hit = false;
+        for p in pairs { if p.contains("reason=revoked") { hit = true; } }
+        assert(hit, json_write(pairs));
+
+        // Control session expired -> gateway cleanup stops the remote session.
+        seed_device(c, "dev_phone2", "Pixel 9", ["remote"]);
+        let old = sessions.new_session("dev_phone2", "remote", null, "ws", 1000);
+        old["last_seen"] = 1000;
+        sessions.sessions_add(c, old);
+        let s3 = map("id", old["id"], "device_id", "dev_phone2", "scopes", "remote", "active", true);
+        assert(remote.start(c, s3, null, 1000)["ok"]);
+        let cut = gateway.cleanup_once(c, 1000 + sessions.SESSION_IDLE_MS + 1);
+        assert(cut >= 1);
+        assert_eq(remote.status(c, 3000)["active"], false);
+        assert_eq(events[len(events) - 1]["reason"], "expired");
+
+        // Desktop Stop ends every live session and emits one banner-off each.
+        let s4 = fake_sess("s_a");
+        let s5 = fake_sess("s_b");
+        assert(remote.start(c, s4, null, 4000)["ok"]);
+        assert(remote.start(c, s5, null, 4000)["ok"]);
+        let before = len(events);
+        let desk = actions.handle_remote_stop(c, map());
+        assert(desk["ok"], json_write(desk));
+        assert_eq(desk["stopped"], 2);
+        assert_eq(desk["reason"], "desktop");
+        assert_eq(remote.status(c, 4000)["active"], false);
+        assert_eq(len(events), before + 2);
+        assert_eq(events[before]["active"], false);
+        assert_eq(events[before]["reason"], "desktop");
+        let db = c["db"];
+        db.close();
+    });
+
+    tl.case("helper death stops the session, emits an error and restarts on demand", fn(ctx) {
+        let c = new_rc(ctx["dir"], "l3");
+        let ops = c["ops"];
+        let events = c["events"];
+        let dead = false;
+        // Swap in an executor that dies on the next call, then recovers.
+        c["remote_exec"] = fn(wire) {
+            if dead { return map("ok", false, "error", "helper_dead", "hint", "The pipe is being closed."); }
+            ops.push(wire);
+            return map("ok", true);
+        };
+        let s = fake_sess("s_dead");
+        assert(remote.start(c, s, null, 1000)["ok"]);
+        assert(remote.handle_input(c, s, map("kind", "click", "button", "left"), 1100)["ok"]);
+        dead = true;
+        let r = remote.handle_input(c, s, map("kind", "key", "vk", 13), 1200);
+        assert_eq(r["ok"], false);
+        assert_eq(r["error"], "helper_died");
+        assert(r["hint"].contains("input helper stopped"), r["hint"]);
+        assert_eq(remote.status(c, 1200)["active"], false, "session stopped on helper death");
+        assert_eq(events[len(events) - 1]["active"], false);
+        assert_eq(events[len(events) - 1]["reason"], "helper_died");
+        let pairs = audit_pairs(c, 10);
+        let hit = false;
+        let helper_row = false;
+        for p in pairs {
+            if p.contains("remote.stop:Pixel 9 reason=helper_died") { hit = true; }
+            if p.starts_with("remote.helper_died:") { helper_row = true; }
+        }
+        assert(hit, json_write(pairs));
+        assert(helper_row, json_write(pairs));
+
+        // No auto-restart mid-gesture: the next event is refused.
+        let again = remote.handle_input(c, s, map("kind", "click", "button", "left"), 1300);
+        assert_eq(again["error"], "conflict");
+        assert_eq(len(ops), 1, "no ops sent after helper death");
+
+        // Next remote.start brings a fresh helper back on demand.
+        dead = false;
+        let restart = remote.start(c, s, null, 2000);
+        assert(restart["ok"], json_write(restart));
+        assert_eq(restart["already"], false);
+        assert(remote.handle_input(c, s, map("kind", "click", "button", "left"), 2100)["ok"]);
+        assert_eq(len(ops), 2);
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- clipboard paste + RPC surface -------------------------------------
+
+    let tr = test_suite("rpc + clipboard");
+
+    tr.case("clipboard.paste writes text then sends Ctrl+V, never reads", fn(ctx) {
+        let c = new_rc(ctx["dir"], "r1");
+        let ops = c["ops"];
+        let clip = c["clip"];
+        let s = fake_sess("s_clip");
+        assert(remote.start(c, s, null, 1000)["ok"]);
+        // Pending moves are flushed before the paste chord.
+        remote.handle_input(c, s, map("kind", "move", "dx", 3, "dy", 0), 1000);
+        remote.handle_input(c, s, map("kind", "move", "dx", 5, "dy", 0), 1001);
+        remote.handle_input(c, s, map("kind", "move", "dx", 2, "dy", 1), 1002);
+        let r = remote.clipboard_paste(c, s, map("text", "hello PC — ✓"), 1004);
+        assert(r["ok"] and r["pasted"], json_write(r));
+        assert_eq(len(clip), 1);
+        assert_eq(clip[0], "hello PC — ✓");
+        // first move, coalesced move flush, then ctrl+v
+        assert_eq(len(ops), 3);
+        assert_eq(ops[1]["op"], "move");
+        assert_eq(ops[1]["dx"], 7);
+        assert_eq(ops[1]["dy"], 1);
+        let last = ops[len(ops) - 1];
+        assert_eq(last["op"], "key");
+        assert_eq(last["vk"], 86);
+        assert_eq(json_write(last["mods"]), json_write(["ctrl"]));
+
+        // No session: refused before touching the clipboard.
+        let no = remote.clipboard_paste(c, fake_sess("s_none"), map("text", "x"), 1010);
+        assert_eq(no["error"], "conflict");
+        assert_eq(len(clip), 1);
+        // Empty / oversized / missing text are rejected.
+        assert_eq(remote.clipboard_paste(c, s, map("text", ""), 1020)["error"], "bad_request");
+        assert_eq(remote.clipboard_paste(c, s, map(), 1020)["error"], "bad_request");
+        let long = "";
+        let i = 0;
+        while i < 50010 { long = long + "a"; i = i + 1; }
+        let big = remote.clipboard_paste(c, s, map("text", long), 1030);
+        assert_eq(big["error"], "bad_request");
+        assert(big["hint"].contains("too long"), big["hint"]);
+        assert_eq(len(clip), 1);
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("RPC: remote.start / input.event / clipboard.paste / remote.stop are scope-guarded", fn(ctx) {
+        let c = new_rc(ctx["dir"], "r2");
+        let ops = c["ops"];
+        let clip = c["clip"];
+        let env = map("db", c["db"], "identity", c["identity"], "ctx", c, "name", "T", "version", "0.1.0");
+        let now = unix_ms();
+        let s_ok = sessions.new_session("dev_phone", "files,remote,power", null, "ws", now);
+        sessions.sessions_add(c, s_ok);
+        let s_files = sessions.new_session("dev_files", "files", null, "ws", now);
+
+        assert_eq(rpc.required_scope("remote.start"), "remote");
+        assert_eq(rpc.required_scope("remote.stop"), "remote");
+        assert_eq(rpc.required_scope("input.event"), "remote");
+        assert_eq(rpc.required_scope("clipboard.paste"), "remote");
+
+        let denied = rpc_call(s_files, env, "1", "input.event", map("kind", "click"));
+        assert(denied.has("envelope_error"), json_write(denied));
+        assert_eq(denied["envelope_error"]["code"], "scope_denied");
+        let denied2 = rpc_call(s_files, env, "2", "remote.start", map());
+        assert_eq(denied2["envelope_error"]["code"], "scope_denied");
+
+        // No active session yet: input is refused with an honest hint.
+        let early = rpc_call(s_ok, env, "3", "input.event", map("kind", "click", "button", "left"));
+        assert_eq(early["result"]["ok"], false);
+        assert_eq(early["result"]["error"], "conflict");
+
+        let start = rpc_call(s_ok, env, "4", "remote.start", map());
+        assert(start["result"]["ok"], json_write(start));
+        assert_eq(start["result"]["active"], true);
+
+        let mv = rpc_call(s_ok, env, "5", "input.event", map("kind", "move", "dx", 8, "dy", -2));
+        assert(mv["result"]["ok"], json_write(mv));
+        assert_eq(ops[len(ops) - 1]["op"], "move");
+        assert_eq(ops[len(ops) - 1]["dx"], 8);
+
+        let bad = rpc_call(s_ok, env, "6", "input.event", map("kind", "explode"));
+        assert_eq(bad["result"]["ok"], false);
+        assert_eq(bad["result"]["error"], "bad_request");
+
+        let paste = rpc_call(s_ok, env, "7", "clipboard.paste", map("text", "from the phone"));
+        assert(paste["result"]["ok"], json_write(paste));
+        assert_eq(clip[0], "from the phone");
+        assert_eq(ops[len(ops) - 1]["vk"], 86);
+
+        let stop = rpc_call(s_ok, env, "8", "remote.stop", map());
+        assert(stop["result"]["ok"] and stop["result"]["stopped"], json_write(stop));
+        let after = rpc_call(s_ok, env, "9", "input.event", map("kind", "click"));
+        assert_eq(after["result"]["error"], "conflict");
+
+        // system.info advertises remote capabilities; app.state carries status.
+        let info = rpc_call(s_ok, env, "10", "system.info", map());
+        let res = info["result"];
+        let caps = remote.capabilities_for(os_name());
+        assert(res.has("remote"), "remote in system.info");
+        assert_eq(res["remote"]["available"], caps["available"]);
+        assert_eq(res["remote"]["backend"], caps["backend"]);
+        assert_eq(res["remote"]["os"], caps["os"]);
+
+        let st = actions.app_state(c);
+        assert(st.has("remote"), "remote in app.state");
+        assert(st["remote"].has("active"));
+        assert_eq(st["remote"]["active"], false);
+        assert_eq(st["remote"]["available"], caps["available"]);
+        assert(st["remote"].has("sessions"));
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("contract lists the desktop remote Stop invoke and banner event", fn(_ctx) {
+        assert(contract.is_invoke("remote.stop"));
+        assert(contract.is_event("remote.session"));
+        assert(not contract.is_event("remote.stop"));
+        let prev = actions.preview_ctx();
+        let r = remote.stop_all(prev, "desktop", 1000);
+        assert(r["ok"]);
+        assert_eq(r["stopped"], 0);
+        let pst = actions.app_state(prev);
+        assert(pst.has("remote"));
+        assert_eq(pst["remote"]["active"], false);
+    });
+
+    let a = tv.done();
+    let b = tc.done();
+    let c1 = tl.done();
+    let d = tr.done();
+    if a != 0 or b != 0 or c1 != 0 or d != 0 { return 1; }
+    return 0;
+}

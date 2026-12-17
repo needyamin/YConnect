@@ -122,6 +122,31 @@
     .banner.info { background: var(--lime-soft); border: 1px solid rgba(169, 221, 37, .5); color: #33470A; }
     .banner code { font-family: var(--font-mono); font-size: 11px; background: rgba(16, 18, 13, .07); border-radius: 5px; padding: 1px 5px; word-break: break-all; }
 
+    /* ---------- remote control banner + page ---------- */
+    .remote-banner {
+      position: sticky; top: -22px; z-index: 45;
+      display: flex; align-items: center; gap: 10px;
+      margin: -22px -28px 16px; padding: 12px 28px;
+      background: var(--coral); color: #2A0D05; border-bottom: 2px solid #C4401F;
+      font-family: var(--font-display); font-size: 14px; font-weight: 700; letter-spacing: -.01em;
+      box-shadow: 0 10px 24px -18px rgba(180, 55, 31, .8);
+    }
+    .remote-banner .ic { width: 17px; height: 17px; }
+    .remote-banner #remoteBannerText { flex: 1; min-width: 0; }
+    .remote-banner .btn { background: #2A0D05; border-color: #2A0D05; color: #fff; flex: none; }
+    .remote-banner .btn:hover:not(:disabled) { background: #000; }
+    .remote-live { border-color: rgba(255, 106, 74, .55); box-shadow: 0 0 0 3px rgba(255, 106, 74, .14), var(--shadow-card); }
+    .remote-live .card-head h4 { color: var(--coral-ink); }
+    .remote-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+    .remote-list li { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+    .remote-list li .ic { width: 14px; height: 14px; color: var(--muted-2); }
+    .remote-list li b { color: var(--ink); font-weight: 700; }
+    .remote-list li.off { opacity: .55; }
+    .remote-actions { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+    .remote-note { margin: 10px 0 0; font-size: 12px; color: var(--muted); line-height: 1.55; max-width: 62ch; }
+    .remote-note code { font-family: var(--font-mono); font-size: 11px; background: rgba(16, 18, 13, .07); border-radius: 5px; padding: 1px 5px; word-break: break-all; }
+    .remote-card .power-warn { margin: 0 0 10px; max-width: none; }
+
     /* ---------- cards + grid ---------- */
     .grid { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr); gap: 16px; align-items: start; }
     .grid + .grid { margin-top: 16px; }
@@ -571,6 +596,11 @@
     </aside>
 
     <main class="main" id="main">
+      <div class="remote-banner" id="remoteBanner" hidden role="alert">
+        <svg class="ic"><use href="#i-mouse"/></svg>
+        <span id="remoteBannerText">A phone is controlling this PC</span>
+        <button class="btn sm danger" type="button" data-action="remote-stop" id="remoteStopBtn">Stop</button>
+      </div>
       <div class="banner info" id="bridgeBanner" hidden>
         <svg class="ic"><use href="#i-bolt"/></svg>
         <div><b>Waiting for the Spid3r bridge…</b> This page talks to the node only inside the YConnect desktop window. Launch it with <code>spid3r gui src/main.matrix --html ui/desktop/index.html</code>.</div>

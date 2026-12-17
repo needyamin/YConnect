@@ -297,6 +297,33 @@ a { color: inherit; }
 .remote-tools .ic { width: 17px; height: 17px; color: var(--ink); }
 .disabled { opacity: .55; }
 .remote-tools button:disabled { opacity: .5; }
+.remote-status { display: flex; align-items: flex-start; gap: 10px; background: #fff; border: 1px solid var(--line); border-radius: 15px; padding: 11px 12px; }
+.remote-status.on { background: #10120D; color: var(--paper); border-color: #10120D; }
+.remote-status.on small { color: #A9AE9C; }
+.remote-status.off { background: var(--amber-soft); border-color: rgba(245, 185, 59, .5); }
+.remote-status b { display: block; font-size: 13px; line-height: 1.3; }
+.remote-status small { display: block; font-size: 11.5px; color: var(--muted); line-height: 1.45; margin-top: 2px; }
+.remote-status .live { flex: none; margin-top: 3px; }
+.remote-actions { display: flex; flex-direction: column; gap: 8px; }
+.remote-actions .btn { width: 100%; }
+.trackpad { touch-action: none; user-select: none; -webkit-user-select: none; }
+.trackpad.live { border-color: var(--ink); box-shadow: inset 0 0 0 2px rgba(199, 242, 77, .45); background-color: #FCFDF6; }
+.trackpad.live .tp-label { color: var(--muted-2); }
+.remote-row { display: flex; flex-wrap: wrap; gap: 7px; }
+.rbtn { display: inline-flex; align-items: center; gap: 6px; background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 8px 11px; font-size: 12px; font-weight: 700; color: #3E4238; }
+.rbtn .ic { width: 14px; height: 14px; }
+.rbtn:disabled, .rkey:disabled { opacity: .45; }
+.rbtn:active:not(:disabled), .rkey:active:not(:disabled) { background: var(--lime-soft); }
+.remote-pad { display: flex; flex-direction: column; gap: 7px; }
+.keyrow { display: flex; gap: 7px; }
+.rkey { flex: 1; min-height: 42px; background: #fff; border: 1px solid var(--line); border-radius: 11px; font-size: 14px; font-weight: 700; color: var(--ink); }
+.rkey.mod { font-size: 12px; background: #F7F5EE; }
+.rkey.mod.on { background: var(--ink); color: var(--lime); border-color: var(--ink); }
+.pastebox { display: flex; flex-direction: column; gap: 8px; background: #fff; border: 1px solid var(--line); border-radius: 15px; padding: 12px; }
+.field textarea { border: 1px solid var(--line); border-radius: 11px; padding: 9px 10px; font: inherit; font-size: 13px; background: #FCFBF7; resize: vertical; min-height: 54px; color: var(--ink); }
+.field textarea:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgba(199, 242, 77, .55); }
+.field textarea:disabled { opacity: .55; }
+.chip.live { color: var(--ink); background: var(--lime); }
 
 /* ---------- power ---------- */
 .powercard { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: radial-gradient(120% 140% at 100% 0%, #2A351E, #151811 60%, #0F120C); color: var(--paper); border-radius: 18px; padding: 14px 15px; }

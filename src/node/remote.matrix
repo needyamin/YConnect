@@ -1,0 +1,963 @@
+// Remote control session manager (Phase 8, steps 03-07).
+//
+// The node never injects OS input itself: it owns a small AOT helper process
+// (src/adapters/input_agent.matrix -> bin/yconnect-input.exe on Windows, or
+// fixed-argv xdotool calls on Linux/X11) and routes coalesced input.event RPCs
+// to it. macOS and unknown OSes advertise remote as unavailable so the phone
+// hides the Remote controls instead of failing on tap.
+//
+// Safety rails:
+//   - 120 events/second per session; excess is dropped and logged once
+//   - moves coalesce at ~60 Hz; queued moves older than MOVE_STALE_MS are
+//     dropped instead of queueing up behind a slow helper
+//   - auto-stop after 10 minutes without input, on socket close, on device
+//     revoke, or when the desktop clicks Stop
+//   - helper exit stops the session, emits an error and never auto-restarts
+//     mid-gesture; the next remote.start spawns a fresh helper
+//   - only session start/stop (and the one-time rate-limit hit) are audited
+//
+// ctx keys (created in actions.make_ctx / preview_ctx):
+//   remote_sessions  map control-session-id -> remote session record
+//   remote_lock      mutex guarding remote_sessions + helper handle
+//   remote_helper    helper process handle or null
+//   remote_backend   "helper" | "xdotool" | ""
+//   remote_exec      optional test hook: fn(wire_op) -> {ok, error, hint}
+//   clipboard_write  optional test hook: fn(text)
+//   on_remote        optional desktop callback: fn(payload) for remote.session
+
+import "src/core/ids.matrix" as ids;
+import "src/core/protocol.matrix" as proto;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+
+public const REMOTE_IDLE_MS = 600000;      // 10 minutes without input
+public const RATE_LIMIT_PER_SEC = 120;     // events per session per second
+public const MOVE_INTERVAL_MS = 16;        // ~60 Hz move coalescing
+public const MOVE_STALE_MS = 250;          // queued move older than this is dropped
+public const MAX_STEP = 400;               // max |dx| / |dy| per move event
+public const MAX_SCROLL = 30;              // wheel notches per scroll event
+public const MAX_CLIPBOARD = 50000;        // characters per clipboard paste
+public const HELPER_TIMEOUT_MS = 1500;     // wait for one helper JSON reply
+
+// ---- capabilities ----------------------------------------------------------
+
+public fn platform_of(os: string) -> string {
+    let o = os.trim().lower();
+    if o == "windows" { return "windows"; }
+    if o == "linux" { return "linux"; }
+    if o == "macos" or o == "darwin" or o == "osx" { return "macos"; }
+    return "";
+}
+
+// Pure capability table by OS name (also asserted by tests). Linux is
+// advertised as available with the xdotool fallback; macOS is hidden behind
+// "not available on this PC" until CGEvent + Accessibility support exists.
+public fn capabilities_for(os: string) -> map {
+    let p = platform_of(os);
+    if p == "windows" {
+        return map("available", true, "backend", "helper", "os", p, "reason", "");
+    }
+    if p == "linux" {
+        return map("available", true, "backend", "xdotool", "os", p, "reason", "");
+    }
+    if p == "macos" {
+        return map(
+            "available", false, "backend", "", "os", p,
+            "reason", "Remote control is not available on this PC (macOS needs Accessibility permission and CGEvent support)."
+        );
+    }
+    return map("available", false, "backend", "", "os", p, "reason", "Remote control is not supported on this PC.");
+}
+
+// Runtime capabilities: pure table plus a Wayland check on Linux (Wayland
+// generally blocks synthetic input, so the phone hides Remote there too).
+public fn capabilities(ctx: map) -> map {
+    if ctx != null and ctx.has("remote_caps_override") and ctx["remote_caps_override"] != null {
+        return ctx["remote_caps_override"];
+    }
+    let caps = capabilities_for(os_name());
+    if caps["available"] == true and string(caps["backend"]) == "xdotool" {
+        let wt = env("XDG_SESSION_TYPE");
+        let wayland = false;
+        try {
+            if wt.is_some() and string(wt.unwrap()).trim().lower() == "wayland" { wayland = true; }
+        } catch (_e) { wayland = false; }
+        if wayland {
+            return map(
+                "available", false, "backend", "", "os", "linux",
+                "reason", "Wayland blocks synthetic input — log in with an X11 session to use remote control."
+            );
+        }
+    }
+    return caps;
+}
+
+// Helper binary location: YCONNECT_INPUT_HELPER override, else bin/ next to
+// the working directory (or the executable's project root when launched there).
+public fn helper_path() -> string {
+    let v = env("YCONNECT_INPUT_HELPER");
+    if v.is_some() {
+        let s = string(v.unwrap()).trim();
+        if s != "" { return s; }
+    }
+    let rel = "bin/yconnect-input.exe";
+    if file_exists(rel) { return rel; }
+    try {
+        let c = cwd();
+        if c.is_ok() {
+            let p = path_join(string(c.unwrap()), rel);
+            if file_exists(p) { return p; }
+        }
+    } catch (_e) { }
+    return rel;
+}
+
+// ---- audit / events --------------------------------------------------------
+
+fn log_audit(ctx: map, actor: string, action: string, detail: string) {
+    if ctx["db"] == null { return null; }
+    let row = null;
+    try { row = store.log_audit(ctx["db"], actor, action, detail, unix_time()); } catch (_e) { row = null; }
+    if row != null and ctx.has("on_audit") and ctx["on_audit"] != null {
+        let cb = ctx["on_audit"];
+        try { cb(row); } catch (_e) { }
+    }
+    return null;
+}
+
+fn emit_remote(ctx: map, payload: map) {
+    if ctx.has("on_remote") and ctx["on_remote"] != null {
+        let cb = ctx["on_remote"];
+        try { cb(payload); } catch (_e) { }
+    }
+    return null;
+}
+
+// Tells the phone's control socket that the PC ended the session.
+fn notify_phone(ctx: map, sid: string, reason: string) {
+    let s = null;
+    try { s = sessions.sessions_get(ctx, sid); } catch (_e) { s = null; }
+    if s == null { return null; }
+    let conn = s["conn"];
+    if conn == null { return null; }
+    try {
+        ws_send(conn, proto.event_msg("remote.ended", map("reason", reason, "at", unix_ms())));
+    } catch (_e) { }
+    return null;
+}
+
+// ---- validation ------------------------------------------------------------
+
+fn num_of(params: map, key: string) {
+    if not params.has(key) { return null; }
+    let v = params[key];
+    if v == null { return null; }
+    let t = type_of(v);
+    if t == "int" { return int(v); }
+    if t == "float" { return int(v); }
+    return null;
+}
+
+// Validates and clamps one input.event payload. Returns {ok, op} or
+// {ok:false, error:"bad_request", hint}. Pure: no side effects.
+public fn validate(params) -> map {
+    if params == null or type_of(params) != "map" {
+        return map("ok", false, "error", "bad_request", "hint", "input.event needs params");
+    }
+    let kind = "";
+    if params.has("kind") and params["kind"] != null and type_of(params["kind"]) == "string" {
+        kind = string(params["kind"]).trim().lower();
+    }
+    if kind == "move" {
+        let dx = num_of(params, "dx");
+        let dy = num_of(params, "dy");
+        if dx == null or dy == null {
+            return map("ok", false, "error", "bad_request", "hint", "move needs numeric dx and dy");
+        }
+        let ix = int(dx);
+        let iy = int(dy);
+        if ix > MAX_STEP { ix = MAX_STEP; }
+        if ix < -MAX_STEP { ix = -MAX_STEP; }
+        if iy > MAX_STEP { iy = MAX_STEP; }
+        if iy < -MAX_STEP { iy = -MAX_STEP; }
+        return map("ok", true, "op", map("kind", "move", "dx", ix, "dy", iy));
+    }
+    if kind == "click" {
+        let button = "left";
+        if params.has("button") and params["button"] != null and type_of(params["button"]) == "string" {
+            button = string(params["button"]).trim().lower();
+        }
+        if button != "left" and button != "right" and button != "middle" {
+            return map("ok", false, "error", "bad_request", "hint", "click button must be left, right or middle");
+        }
+        return map("ok", true, "op", map("kind", "click", "button", button));
+    }
+    if kind == "scroll" {
+        let dy = num_of(params, "dy");
+        if dy == null {
+            return map("ok", false, "error", "bad_request", "hint", "scroll needs numeric dy");
+        }
+        let iy = int(dy);
+        if iy == 0 {
+            return map("ok", false, "error", "bad_request", "hint", "scroll dy must be non-zero");
+        }
+        if iy > MAX_SCROLL { iy = MAX_SCROLL; }
+        if iy < -MAX_SCROLL { iy = -MAX_SCROLL; }
+        return map("ok", true, "op", map("kind", "scroll", "dy", iy));
+    }
+    if kind == "key" {
+        let vk = num_of(params, "vk");
+        if vk == null {
+            return map("ok", false, "error", "bad_request", "hint", "key needs a numeric vk");
+        }
+        let ivk = int(vk);
+        if ivk < 1 or ivk > 254 {
+            return map("ok", false, "error", "bad_request", "hint", "vk must be 1..254");
+        }
+        let mods = [];
+        if params.has("mods") and params["mods"] != null {
+            if type_of(params["mods"]) != "list" {
+                return map("ok", false, "error", "bad_request", "hint", "mods must be a list");
+            }
+            for m in params["mods"] {
+                if type_of(m) != "string" {
+                    return map("ok", false, "error", "bad_request", "hint", "mods must be names");
+                }
+                let name = string(m).trim().lower();
+                if name != "ctrl" and name != "alt" and name != "shift" and name != "win" {
+                    return map("ok", false, "error", "bad_request", "hint", "Unknown modifier: " + name);
+                }
+                if not mods.contains(name) { mods.push(name); }
+            }
+        }
+        return map("ok", true, "op", map("kind", "key", "vk", ivk, "mods", mods));
+    }
+    return map("ok", false, "error", "bad_request", "hint", "Unknown input kind: " + kind);
+}
+
+// Converts an internal op into the JSON-lines wire op the helper understands.
+public fn to_wire(op: map) -> map {
+    let kind = string(op["kind"]);
+    if kind == "move" {
+        return map("op", "move", "dx", int(op["dx"]), "dy", int(op["dy"]));
+    }
+    if kind == "click" {
+        return map("op", "click", "button", string(op["button"]));
+    }
+    if kind == "scroll" {
+        return map("op", "scroll", "dy", int(op["dy"]));
+    }
+    if kind == "key" {
+        return map("op", "key", "vk", int(op["vk"]), "mods", op["mods"]);
+    }
+    if kind == "release" {
+        return map("op", "release");
+    }
+    return map("op", kind);
+}
+
+// ---- Linux/X11 xdotool fallback -------------------------------------------
+// Fixed argv only, never a shell string. Virtual-key codes are mapped through
+// a closed table; unknown keys are refused instead of interpolated.
+
+public fn key_name(vk: int) -> string {
+    if vk == 13 { return "Return"; }
+    if vk == 27 { return "Escape"; }
+    if vk == 9 { return "Tab"; }
+    if vk == 8 { return "BackSpace"; }
+    if vk == 46 { return "Delete"; }
+    if vk == 32 { return "space"; }
+    if vk == 37 { return "Left"; }
+    if vk == 38 { return "Up"; }
+    if vk == 39 { return "Right"; }
+    if vk == 40 { return "Down"; }
+    if vk >= 48 and vk <= 57 { return "0123456789".slice(vk - 48, vk - 48 + 1); }
+    if vk >= 65 and vk <= 90 { return "abcdefghijklmnopqrstuvwxyz".slice(vk - 65, vk - 65 + 1); }
+    return "";
+}
+
+public fn mod_xdotool(name: string) -> string {
+    let n = name.trim().lower();
+    if n == "ctrl" or n == "control" { return "ctrl"; }
+    if n == "alt" { return "alt"; }
+    if n == "shift" { return "shift"; }
+    if n == "win" or n == "meta" or n == "super" { return "super"; }
+    return "";
+}
+
+// Returns the xdotool argv for one op (without the leading "xdotool").
+// An empty list means the op is unsupported by this fallback.
+public fn xdotool_argv(op: map) -> list {
+    let kind = string(op["kind"]);
+    if kind == "move" {
+        return ["mousemove_relative", "--", string(int(op["dx"])), string(int(op["dy"]))];
+    }
+    if kind == "click" {
+        let b = string(op["button"]);
+        if b == "right" { return ["click", "3"]; }
+        if b == "middle" { return ["click", "2"]; }
+        return ["click", "1"];
+    }
+    if kind == "scroll" {
+        let dy = int(op["dy"]);
+        if dy == 0 { return []; }
+        let btn = "4";
+        if dy < 0 { btn = "5"; }
+        let n = dy;
+        if n < 0 { n = -n; }
+        if n > 10 { n = 10; }
+        let args = [];
+        let i = 0;
+        while i < n {
+            args.push("click");
+            args.push(btn);
+            i = i + 1;
+        }
+        return args;
+    }
+    if kind == "key" {
+        let kn = key_name(int(op["vk"]));
+        if kn == "" { return []; }
+        let chord = "";
+        if op.has("mods") and op["mods"] != null and type_of(op["mods"]) == "list" {
+            for m in op["mods"] {
+                let mn = mod_xdotool(string(m));
+                if mn == "" { return []; }
+                if chord != "" { chord = chord + "+"; }
+                chord = chord + mn;
+            }
+        }
+        if chord != "" { chord = chord + "+"; }
+        return ["key", chord + kn];
+    }
+    if kind == "release" {
+        return ["keyup", "ctrl", "alt", "shift", "super"];
+    }
+    return [];
+}
+
+fn send_via_xdotool(op: map) -> map {
+    let args = xdotool_argv(op);
+    if len(args) == 0 {
+        return map("ok", false, "error", "helper_error", "hint", "That input is not supported by the xdotool fallback");
+    }
+    let r = exec_capture("xdotool", args, null);
+    if r.is_err() {
+        return map("ok", false, "error", "helper_dead", "hint", "xdotool is not available: " + string(r.unwrap_err()));
+    }
+    let code = -1;
+    try { code = int(r.unwrap()["code"]); } catch (_e) { code = -1; }
+    if code != 0 {
+        let err = "";
+        try { err = string(r.unwrap()["stderr"]).trim(); } catch (_e) { err = ""; }
+        let msg = "xdotool exit " + string(code);
+        if err != "" { msg = msg + ": " + err; }
+        return map("ok", false, "error", "helper_dead", "hint", msg);
+    }
+    return map("ok", true);
+}
+
+// ---- helper process --------------------------------------------------------
+
+fn ensure_backend(ctx: map, backend: string) -> map {
+    if ctx.has("remote_exec") and ctx["remote_exec"] != null {
+        ctx["remote_backend"] = backend;
+        return map("ok", true, "backend", backend);
+    }
+    if backend == "xdotool" {
+        ctx["remote_backend"] = "xdotool";
+        return map("ok", true, "backend", "xdotool");
+    }
+    if backend != "helper" {
+        return map("ok", false, "error", "not_supported", "hint", "Remote control is not available on this PC");
+    }
+    if ctx["remote_helper"] != null {
+        ctx["remote_backend"] = "helper";
+        return map("ok", true, "backend", "helper");
+    }
+    let path = helper_path();
+    if not file_exists(path) {
+        return map(
+            "ok", false, "error", "not_supported",
+            "hint", "Input helper is missing (" + path + ") — build it with: spidr build src/adapters/input_agent.matrix -o bin/yconnect-input.exe --release"
+        );
+    }
+    let r = proc_spawn(path, [], map("hidden", true));
+    if r.is_err() {
+        return map("ok", false, "error", "internal", "hint", "Could not start the input helper: " + string(r.unwrap_err()));
+    }
+    ctx["remote_helper"] = r.unwrap();
+    ctx["remote_backend"] = "helper";
+    return map("ok", true, "backend", "helper");
+}
+
+fn stop_helper(ctx: map) {
+    let h = ctx["remote_helper"];
+    if h != null {
+        // Best-effort: ask for a modifier release, then kill the process.
+        try {
+            let w = proc_write(h, "{\"op\":\"release\"}\n");
+            if w.is_ok() { proc_read_line(h, 300); }
+        } catch (_e) { }
+        try { proc_kill(h); } catch (_e) { }
+    }
+    ctx["remote_helper"] = null;
+    return null;
+}
+
+fn send_via_helper(ctx: map, wire: map) -> map {
+    let h = ctx["remote_helper"];
+    if h == null {
+        return map("ok", false, "error", "helper_dead", "hint", "Input helper is not running");
+    }
+    let w = proc_write(h, json_write(wire) + "\n");
+    if w.is_err() {
+        return map("ok", false, "error", "helper_dead", "hint", string(w.unwrap_err()));
+    }
+    let r = proc_read_line(h, HELPER_TIMEOUT_MS);
+    if r.is_err() {
+        return map("ok", false, "error", "helper_dead", "hint", "Input helper did not answer in time");
+    }
+    let raw = r.unwrap();
+    if raw == null {
+        return map("ok", false, "error", "helper_dead", "hint", "Input helper closed its pipe");
+    }
+    let reply = null;
+    try { reply = json_parse(string(raw)); } catch (_e) { reply = null; }
+    if reply == null or type_of(reply) != "map" {
+        return map("ok", false, "error", "helper_dead", "hint", "Input helper sent an invalid reply");
+    }
+    if reply.has("ok") and reply["ok"] == true {
+        return map("ok", true);
+    }
+    let err = "helper_error";
+    if reply.has("error") and reply["error"] != null { err = string(reply["error"]); }
+    return map("ok", false, "error", "helper_error", "hint", err);
+}
+
+// Sends one internal op through the active backend. Fatal backend failures
+// (closed pipe, missing xdotool) come back as error "helper_dead".
+fn send_op(ctx: map, op: map) -> map {
+    if ctx.has("remote_exec") and ctx["remote_exec"] != null {
+        let f = ctx["remote_exec"];
+        let r = null;
+        try { r = f(to_wire(op)); } catch (_e) { r = null; }
+        if r == null or type_of(r) != "map" {
+            return map("ok", false, "error", "helper_dead", "hint", "Input executor failed");
+        }
+        if r.has("ok") and r["ok"] == true { return map("ok", true); }
+        let code = "helper_dead";
+        if r.has("error") and r["error"] != null { code = string(r["error"]); }
+        let hint = "";
+        if r.has("hint") and r["hint"] != null { hint = string(r["hint"]); }
+        return map("ok", false, "error", code, "hint", hint);
+    }
+    let backend = "";
+    if ctx.has("remote_backend") and ctx["remote_backend"] != null { backend = string(ctx["remote_backend"]); }
+    if backend == "helper" { return send_via_helper(ctx, to_wire(op)); }
+    if backend == "xdotool" { return send_via_xdotool(op); }
+    return map("ok", false, "error", "not_supported", "hint", "Remote control is not available on this PC");
+}
+
+// ---- session registry ------------------------------------------------------
+
+fn find_locked(ctx: map, sid: string) {
+    if ctx["remote_sessions"].has(sid) { return ctx["remote_sessions"][sid]; }
+    return null;
+}
+
+// Stops one session (lock must be held): removes it, releases modifiers,
+// audits the stop, pushes the desktop banner event and tells the phone.
+fn stop_locked(ctx: map, rec: map, reason: string, now_ms: int) -> map {
+    if rec == null { return null; }
+    let sid = string(rec["sid"]);
+    if ctx["remote_sessions"].has(sid) {
+        let cur = ctx["remote_sessions"][sid];
+        if cur["id"] == rec["id"] { ctx["remote_sessions"].remove(sid); }
+    }
+    rec["state"] = "ended";
+    rec["ended_at"] = now_ms;
+    rec["end_reason"] = reason;
+    // Release Ctrl/Alt/Shift/Win so a held modifier can never stick after stop.
+    send_op(ctx, map("kind", "release"));
+    let detail = string(rec["device"]) + " reason=" + reason + " events=" + string(rec["events"]) + " sent=" + string(rec["sent"]);
+    log_audit(ctx, string(rec["device_id"]), "remote.stop", detail);
+    emit_remote(ctx, map(
+        "active", false, "device", rec["device"], "since", rec["since"],
+        "reason", reason, "ended_at", now_ms
+    ));
+    notify_phone(ctx, sid, reason);
+    return rec;
+}
+
+// Helper exit: kill the handle, stop every session with reason "helper_died"
+// and leave remote_helper null so nothing restarts mid-gesture.
+fn helper_died(ctx: map, now_ms: int, hint: string) -> int {
+    let h = ctx["remote_helper"];
+    if h != null {
+        try { proc_kill(h); } catch (_e) { }
+    }
+    ctx["remote_helper"] = null;
+    let sids = [];
+    for k in ctx["remote_sessions"].keys() { sids.push(k); }
+    let count = 0;
+    for sid in sids {
+        if ctx["remote_sessions"].has(sid) {
+            let rec = ctx["remote_sessions"][sid];
+            stop_locked(ctx, rec, "helper_died", now_ms);
+            count = count + 1;
+        }
+    }
+    log_audit(ctx, "system", "remote.helper_died", hint);
+    return count;
+}
+
+fn device_name_of(ctx: map, device_id: string) -> string {
+    let name = "Phone";
+    if ctx["db"] != null {
+        let d = null;
+        try { d = store.get_device(ctx["db"], device_id); } catch (_e) { d = null; }
+        if d != null and d["name"] != null { name = string(d["name"]); }
+    }
+    return name;
+}
+
+// ---- public API ------------------------------------------------------------
+
+// remote.start: requires the remote scope (checked by the router). Starts the
+// helper if needed, creates the session, audits once and emits the banner.
+public fn start(ctx: map, sess, _params, now_ms: int) -> map {
+    if ctx == null or ctx["db"] == null {
+        return map("ok", false, "error", "internal", "hint", "Remote control is unavailable");
+    }
+    let caps = capabilities(ctx);
+    if caps["available"] != true {
+        return map("ok", false, "error", "not_supported", "hint", string(caps["reason"]));
+    }
+    let backend = string(caps["backend"]);
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    let existing = find_locked(ctx, string(sess["id"]));
+    if existing != null and existing["state"] == "active" {
+        let out = map(
+            "ok", true, "active", true, "already", true, "id", existing["id"],
+            "since", existing["since"], "device", existing["device"], "backend", backend
+        );
+        lock.unlock();
+        return out;
+    }
+    let h = ensure_backend(ctx, backend);
+    if not h["ok"] {
+        lock.unlock();
+        return map("ok", false, "error", string(h["error"]), "hint", string(h["hint"]));
+    }
+    let device = device_name_of(ctx, string(sess["device_id"]));
+    let rec = map(
+        "id", "rm_" + string(ids.new_session_id()),
+        "sid", sess["id"],
+        "device_id", sess["device_id"],
+        "device", device,
+        "since", now_ms,
+        "last_input", now_ms,
+        "last_flush", now_ms - MOVE_INTERVAL_MS,
+        "pending_dx", 0, "pending_dy", 0, "queued_at", 0,
+        "win_start", now_ms, "win_count", 0, "rate_logged", false,
+        "events", 0, "sent", 0, "dropped", 0, "stale", 0,
+        "state", "active"
+    );
+    ctx["remote_sessions"][string(sess["id"])] = rec;
+    lock.unlock();
+    log_audit(ctx, string(sess["device_id"]), "remote.start", device + " backend=" + backend);
+    emit_remote(ctx, map(
+        "active", true, "device", device, "since", now_ms,
+        "backend", backend, "id", rec["id"]
+    ));
+    return map(
+        "ok", true, "active", true, "already", false, "id", rec["id"],
+        "since", now_ms, "device", device, "backend", backend, "capabilities", caps
+    );
+}
+
+// remote.stop: the phone ends its own session.
+public fn stop(ctx: map, sess, _params, now_ms: int) -> map {
+    if ctx == null {
+        return map("ok", false, "error", "internal", "hint", "Remote control is unavailable");
+    }
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    let rec = find_locked(ctx, string(sess["id"]));
+    if rec == null {
+        lock.unlock();
+        return map("ok", true, "active", false, "stopped", false);
+    }
+    let stopped = stop_locked(ctx, rec, "user", now_ms);
+    lock.unlock();
+    return map("ok", true, "active", false, "stopped", true, "id", stopped["id"], "reason", "user");
+}
+
+// Desktop Stop: ends every active remote session immediately.
+public fn stop_all(ctx: map, reason: string, now_ms: int) -> map {
+    if ctx == null or not ctx.has("remote_sessions") or ctx["remote_sessions"] == null {
+        return map("ok", false, "error", "internal", "hint", "Remote control is unavailable");
+    }
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    let sids = [];
+    for k in ctx["remote_sessions"].keys() { sids.push(k); }
+    let count = 0;
+    for sid in sids {
+        if ctx["remote_sessions"].has(sid) {
+            stop_locked(ctx, ctx["remote_sessions"][sid], reason, now_ms);
+            count = count + 1;
+        }
+    }
+    lock.unlock();
+    return map("ok", true, "stopped", count, "reason", reason);
+}
+
+// Control socket closed (disconnect, evicted, trusted LAN off, expired).
+public fn on_session_closed(ctx: map, sid: string, reason: string, now_ms: int) -> bool {
+    if ctx == null or not ctx.has("remote_sessions") or ctx["remote_sessions"] == null { return false; }
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    let rec = find_locked(ctx, sid);
+    if rec == null {
+        lock.unlock();
+        return false;
+    }
+    stop_locked(ctx, rec, reason, now_ms);
+    lock.unlock();
+    return true;
+}
+
+// Device revoked: stop every remote session that device owns.
+public fn stop_for_device(ctx: map, device_id: string, reason: string, now_ms: int) -> int {
+    if ctx == null or not ctx.has("remote_sessions") or ctx["remote_sessions"] == null { return 0; }
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    let sids = [];
+    for k in ctx["remote_sessions"].keys() {
+        let rec = ctx["remote_sessions"][k];
+        if string(rec["device_id"]) == device_id { sids.push(k); }
+    }
+    let count = 0;
+    for sid in sids {
+        if ctx["remote_sessions"].has(sid) {
+            stop_locked(ctx, ctx["remote_sessions"][sid], reason, now_ms);
+            count = count + 1;
+        }
+    }
+    lock.unlock();
+    return count;
+}
+
+// Flushes a queued move (lock held). force=true flushes before a non-move
+// event so a click lands where the cursor went. Returns
+// {flushed, op, error, hint}; error "helper_dead" means the backend died.
+fn flush_move_locked(ctx: map, rec: map, now_ms: int, force: bool) -> map {
+    let pdx = int(rec["pending_dx"]);
+    let pdy = int(rec["pending_dy"]);
+    if pdx == 0 and pdy == 0 {
+        rec["queued_at"] = 0;
+        return map("flushed", false, "op", null, "error", "", "hint", "");
+    }
+    if not force and now_ms - int(rec["last_flush"]) < MOVE_INTERVAL_MS {
+        return map("flushed", false, "op", null, "error", "", "hint", "");
+    }
+    // Drop stale moves instead of queueing them behind a slow helper.
+    if now_ms - int(rec["queued_at"]) > MOVE_STALE_MS {
+        rec["pending_dx"] = 0;
+        rec["pending_dy"] = 0;
+        rec["queued_at"] = 0;
+        rec["stale"] = int(rec["stale"]) + 1;
+        return map("flushed", false, "op", null, "error", "", "hint", "");
+    }
+    rec["pending_dx"] = 0;
+    rec["pending_dy"] = 0;
+    rec["queued_at"] = 0;
+    rec["last_flush"] = now_ms;
+    let op = map("kind", "move", "dx", pdx, "dy", pdy);
+    let r = send_op(ctx, op);
+    if not r["ok"] {
+        return map("flushed", false, "op", op, "error", string(r["error"]), "hint", string(r["hint"]));
+    }
+    rec["sent"] = int(rec["sent"]) + 1;
+    return map("flushed", true, "op", op, "error", "", "hint", "");
+}
+
+fn helper_dead_reply(ctx: map, now_ms: int, hint: string) -> map {
+    helper_died(ctx, now_ms, hint);
+    return map("ok", false, "error", "helper_died", "hint", "The input helper stopped unexpectedly — remote session ended");
+}
+
+// input.event: validates, rate-limits, coalesces moves, routes to the helper.
+public fn handle_input(ctx: map, sess, params, now_ms: int) -> map {
+    if ctx == null {
+        return map("ok", false, "error", "internal", "hint", "Remote control is unavailable");
+    }
+    let v = validate(params);
+    if not v["ok"] { return v; }
+    let op = v["op"];
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    let rec = find_locked(ctx, string(sess["id"]));
+    if rec == null or rec["state"] != "active" {
+        lock.unlock();
+        return map("ok", false, "error", "conflict", "hint", "No active remote session — tap Start on the phone");
+    }
+    // 10 minutes without input auto-stops the session.
+    if now_ms - int(rec["last_input"]) >= REMOTE_IDLE_MS {
+        stop_locked(ctx, rec, "idle", now_ms);
+        lock.unlock();
+        return map("ok", false, "error", "conflict", "hint", "Remote session ended after 10 minutes without input");
+    }
+    // Rate limit: 120 events per second per session, drop excess, log once.
+    if now_ms - int(rec["win_start"]) >= 1000 {
+        rec["win_start"] = now_ms;
+        rec["win_count"] = 0;
+    }
+    if int(rec["win_count"]) >= RATE_LIMIT_PER_SEC {
+        rec["dropped"] = int(rec["dropped"]) + 1;
+        if rec["rate_logged"] != true {
+            rec["rate_logged"] = true;
+            log_audit(ctx, string(rec["device_id"]), "remote.rate_limited", "dropped events over " + string(RATE_LIMIT_PER_SEC) + "/s");
+        }
+        rec["last_input"] = now_ms;
+        lock.unlock();
+        return map("ok", true, "dropped", true, "sent", false);
+    }
+    rec["win_count"] = int(rec["win_count"]) + 1;
+    rec["events"] = int(rec["events"]) + 1;
+    rec["last_input"] = now_ms;
+    let kind = string(op["kind"]);
+
+    if kind == "move" {
+        rec["pending_dx"] = int(rec["pending_dx"]) + int(op["dx"]);
+        rec["pending_dy"] = int(rec["pending_dy"]) + int(op["dy"]);
+        if int(rec["queued_at"]) == 0 { rec["queued_at"] = now_ms; }
+        let f = flush_move_locked(ctx, rec, now_ms, false);
+        let err = string(f["error"]);
+        if err == "helper_dead" {
+            let r = helper_dead_reply(ctx, now_ms, string(f["hint"]));
+            lock.unlock();
+            return r;
+        }
+        if err != "" {
+            lock.unlock();
+            return map("ok", false, "error", err, "hint", string(f["hint"]));
+        }
+        let out = map("ok", true, "sent", f["flushed"]);
+        if f["flushed"] {
+            out["dx"] = int(op["dx"]);
+            out["dy"] = int(op["dy"]);
+        } else {
+            out["queued"] = true;
+        }
+        lock.unlock();
+        return out;
+    }
+
+    // Non-move event: flush a pending move first so clicks land in order.
+    let pre = flush_move_locked(ctx, rec, now_ms, true);
+    let perr = string(pre["error"]);
+    if perr == "helper_dead" {
+        let r = helper_dead_reply(ctx, now_ms, string(pre["hint"]));
+        lock.unlock();
+        return r;
+    }
+    if perr != "" {
+        lock.unlock();
+        return map("ok", false, "error", perr, "hint", string(pre["hint"]));
+    }
+    let r = send_op(ctx, op);
+    if not r["ok"] {
+        let code = string(r["error"]);
+        if code == "helper_dead" {
+            let dead = helper_dead_reply(ctx, now_ms, string(r["hint"]));
+            lock.unlock();
+            return dead;
+        }
+        lock.unlock();
+        return map("ok", false, "error", code, "hint", string(r["hint"]));
+    }
+    rec["sent"] = int(rec["sent"]) + 1;
+    lock.unlock();
+    return map("ok", true, "sent", true);
+}
+
+// clipboard.paste: writes the PC clipboard only because the user tapped Paste
+// on the phone, then injects Ctrl+V. Never reads the PC clipboard.
+public fn clipboard_paste(ctx: map, sess, params, now_ms: int) -> map {
+    if ctx == null {
+        return map("ok", false, "error", "internal", "hint", "Remote control is unavailable");
+    }
+    let text = "";
+    if params != null and type_of(params) == "map" and params.has("text") and type_of(params["text"]) == "string" {
+        text = params["text"];
+    }
+    if text == "" {
+        return map("ok", false, "error", "bad_request", "hint", "clipboard.paste needs non-empty text");
+    }
+    if len(text) > MAX_CLIPBOARD {
+        return map("ok", false, "error", "bad_request", "hint", "Text is too long for the clipboard (" + string(MAX_CLIPBOARD) + " chars max)");
+    }
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    let rec = find_locked(ctx, string(sess["id"]));
+    if rec == null or rec["state"] != "active" {
+        lock.unlock();
+        return map("ok", false, "error", "conflict", "hint", "No active remote session — tap Start on the phone");
+    }
+    if now_ms - int(rec["last_input"]) >= REMOTE_IDLE_MS {
+        stop_locked(ctx, rec, "idle", now_ms);
+        lock.unlock();
+        return map("ok", false, "error", "conflict", "hint", "Remote session ended after 10 minutes without input");
+    }
+    if now_ms - int(rec["win_start"]) >= 1000 {
+        rec["win_start"] = now_ms;
+        rec["win_count"] = 0;
+    }
+    if int(rec["win_count"]) >= RATE_LIMIT_PER_SEC {
+        rec["dropped"] = int(rec["dropped"]) + 1;
+        if rec["rate_logged"] != true {
+            rec["rate_logged"] = true;
+            log_audit(ctx, string(rec["device_id"]), "remote.rate_limited", "dropped events over " + string(RATE_LIMIT_PER_SEC) + "/s");
+        }
+        lock.unlock();
+        return map("ok", true, "dropped", true, "pasted", false);
+    }
+    rec["win_count"] = int(rec["win_count"]) + 1;
+    rec["events"] = int(rec["events"]) + 1;
+    rec["last_input"] = now_ms;
+    let wrote = false;
+    if ctx.has("clipboard_write") and ctx["clipboard_write"] != null {
+        let f = ctx["clipboard_write"];
+        try { f(text); wrote = true; } catch (_e) { wrote = false; }
+    } else {
+        try { gui_clipboard_write(text); wrote = true; } catch (_e) { wrote = false; }
+    }
+    if not wrote {
+        lock.unlock();
+        return map("ok", false, "error", "not_supported", "hint", "Clipboard is unavailable in this runtime");
+    }
+    let pre = flush_move_locked(ctx, rec, now_ms, true);
+    if string(pre["error"]) == "helper_dead" {
+        let r = helper_dead_reply(ctx, now_ms, string(pre["hint"]));
+        lock.unlock();
+        return r;
+    }
+    let r = send_op(ctx, map("kind", "key", "vk", 86, "mods", ["ctrl"]));
+    if not r["ok"] {
+        let code = string(r["error"]);
+        if code == "helper_dead" {
+            let dead = helper_dead_reply(ctx, now_ms, string(r["hint"]));
+            lock.unlock();
+            return dead;
+        }
+        lock.unlock();
+        return map("ok", false, "error", code, "hint", string(r["hint"]));
+    }
+    rec["sent"] = int(rec["sent"]) + 1;
+    lock.unlock();
+    return map("ok", true, "pasted", true, "chars", len(text));
+}
+
+// Periodic tick: idle auto-stop + flushing coalesced moves. Returns the number
+// of sessions stopped. Safe to call with fake time in tests.
+public fn tick(ctx: map, now_ms: int) -> int {
+    if ctx == null or not ctx.has("remote_sessions") or ctx["remote_sessions"] == null { return 0; }
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    let sids = [];
+    for k in ctx["remote_sessions"].keys() { sids.push(k); }
+    let stopped = 0;
+    for sid in sids {
+        if not ctx["remote_sessions"].has(sid) { continue; }
+        let rec = ctx["remote_sessions"][sid];
+        if now_ms - int(rec["last_input"]) >= REMOTE_IDLE_MS {
+            stop_locked(ctx, rec, "idle", now_ms);
+            stopped = stopped + 1;
+            continue;
+        }
+        let f = flush_move_locked(ctx, rec, now_ms, false);
+        if string(f["error"]) == "helper_dead" {
+            helper_died(ctx, now_ms, string(f["hint"]));
+            stopped = stopped + 1;
+        }
+    }
+    lock.unlock();
+    return stopped;
+}
+
+public fn loop(ctx: map) {
+    while not ctx["stop"] {
+        sleep_ms(40);
+        if ctx["stop"] { break; }
+        try { tick(ctx, unix_ms()); } catch (_e) { }
+    }
+    return null;
+}
+
+// Status snapshot for app.state / the desktop Remote page.
+public fn status(ctx: map, _now_ms: int) -> map {
+    let caps = capabilities_for(os_name());
+    if ctx != null { caps = capabilities(ctx); }
+    let active = false;
+    let device = "";
+    let since = 0;
+    let sessions_out = [];
+    if ctx != null and ctx.has("remote_sessions") and ctx["remote_sessions"] != null {
+        let lock = ctx["remote_lock"];
+        lock.lock();
+        for k in ctx["remote_sessions"].keys() {
+            let rec = ctx["remote_sessions"][k];
+            if rec["state"] != "active" { continue; }
+            sessions_out.push(map(
+                "id", rec["id"], "device", rec["device"], "device_id", rec["device_id"],
+                "since", rec["since"], "events", rec["events"], "sent", rec["sent"], "dropped", rec["dropped"]
+            ));
+            if not active {
+                active = true;
+                device = string(rec["device"]);
+                since = rec["since"];
+            }
+        }
+        lock.unlock();
+    }
+    let backend = "";
+    if ctx != null and ctx.has("remote_backend") and ctx["remote_backend"] != null {
+        backend = string(ctx["remote_backend"]);
+    }
+    if backend == "" and caps["available"] == true { backend = string(caps["backend"]); }
+    let helper_ok = true;
+    if caps["available"] == true and string(caps["backend"]) == "helper" {
+        helper_ok = file_exists(helper_path());
+    }
+    let reason = string(caps["reason"]);
+    if caps["available"] == true and string(caps["backend"]) == "helper" and not helper_ok {
+        reason = "Input helper bin/yconnect-input.exe is not built yet — run: spidr build src/adapters/input_agent.matrix -o bin/yconnect-input.exe --release";
+    }
+    return map(
+        "available", caps["available"],
+        "backend", backend,
+        "helper_ok", helper_ok,
+        "active", active,
+        "device", device,
+        "since", since,
+        "sessions", sessions_out,
+        "reason", reason,
+        "idle_ms", REMOTE_IDLE_MS,
+        "rate_limit", RATE_LIMIT_PER_SEC
+    );
+}
+
+// Stops every session and kills the helper process (window close / shutdown).
+public fn shutdown(ctx: map) {
+    if ctx == null or not ctx.has("remote_sessions") or ctx["remote_sessions"] == null { return null; }
+    stop_all(ctx, "shutdown", unix_ms());
+    let lock = ctx["remote_lock"];
+    lock.lock();
+    stop_helper(ctx);
+    lock.unlock();
+    return null;
+}

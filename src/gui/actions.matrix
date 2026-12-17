@@ -13,6 +13,7 @@ import "src/node/gateway.matrix" as gateway;
 import "src/node/identity.matrix" as identity;
 import "src/node/pairing.matrix" as pairing;
 import "src/node/relay.matrix" as relay;
+import "src/node/remote.matrix" as remote;
 import "src/node/store.matrix" as store;
 import "src/node/transfer.matrix" as transfer;
 
@@ -85,6 +86,13 @@ public fn make_ctx(home: string) -> map {
         "on_power_tick", null,
         "on_power_done", null,
         "on_local_done", null,
+        "remote_sessions", map(),
+        "remote_lock", mutex(1),
+        "remote_helper", null,
+        "remote_backend", "",
+        "remote_exec", null,
+        "clipboard_write", null,
+        "on_remote", null,
         "http_tokens", map(),
         "http_tokens_lock", mutex(1),
         "pwa_listener", null,
@@ -137,6 +145,13 @@ public fn preview_ctx() -> map {
         "on_power_tick", null,
         "on_power_done", null,
         "on_local_done", null,
+        "remote_sessions", map(),
+        "remote_lock", mutex(1),
+        "remote_helper", null,
+        "remote_backend", "",
+        "remote_exec", null,
+        "clipboard_write", null,
+        "on_remote", null,
         "http_tokens", map(),
         "http_tokens_lock", mutex(1),
         "pwa_listener", null,
@@ -440,6 +455,14 @@ public fn handle_power_wol(ctx: map, args) -> map {
     return relay.wol(ctx, "desktop", args);
 }
 
+// ---- remote control --------------------------------------------------------
+
+// remote.stop -> the desktop banner's Stop button ends every active remote
+// session immediately (the phone receives remote.ended).
+public fn handle_remote_stop(ctx: map, _args) -> map {
+    return remote.stop_all(ctx, "desktop", unix_ms());
+}
+
 // ---- transfers -------------------------------------------------------------
 
 // transfer.offer {target?, paths:[abs...], dest_root?, policy?}
@@ -715,6 +738,7 @@ public fn app_state(ctx: map) -> map {
         "power", power.view(ctx),
         "relay", relay.status(ctx, unix_ms()),
         "mac", relay.own_mac(ctx),
+        "remote", remote.status(ctx, unix_ms()),
         "active_transfers", active
     );
 }

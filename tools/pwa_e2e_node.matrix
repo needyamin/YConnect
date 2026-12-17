@@ -14,11 +14,19 @@
 //   cmd_peer_seed  create -> remember a sleeping peer "Studio-PC" with a MAC
 //   cmd_peer_on    create -> that peer starts beaconing (appears online)
 //   cmd_peer_clear create -> forget the peer + cached MAC
+//   cmd_remote_ops create -> dump recorded remote input ops + clipboard writes
+//   cmd_remote_clear create -> clear recorded remote ops + clipboard writes
+//   cmd_remote_stop create -> desktop Stop button (ends remote sessions)
+//   cmd_remote_die create -> make the fake input backend fail (helper died)
+//   cmd_remote_alive create -> restore the fake input backend
+//   cmd_remote_off create -> simulate an OS where remote control is unavailable
+//   cmd_remote_on  create -> restore remote capability advertisement
 //   stop           create -> exit cleanly
 
 import "src/gui/actions.matrix" as actions;
 import "src/node/gateway.matrix" as gateway;
 import "src/node/pwa_api.matrix" as pwa;
+import "src/node/remote.matrix" as remote;
 import "src/node/store.matrix" as store;
 
 const HOME = "data/_pwa_e2e";
@@ -43,6 +51,22 @@ fn main() {
     c["probe_mac"] = false;
     let peer_id = "peer_e2e_sleep";
     let peer_on = false;
+    // Remote control runs against a recording fake backend: automated tests
+    // must never move the real mouse or type into whatever window is focused.
+    let remote_ops = [];
+    let remote_clip = [];
+    let remote_dead = false;
+    c["remote_exec"] = fn(wire) {
+        if remote_dead { return map("ok", false, "error", "helper_dead", "hint", "E2E simulated helper exit"); }
+        remote_ops.push(wire);
+        return map("ok", true);
+    };
+    c["clipboard_write"] = fn(t) { remote_clip.push(t); return null; };
+    c["on_remote"] = fn(p) { put("remote_event.json", p); return null; };
+    spawn fn() {
+        remote.loop(c);
+        return null;
+    };
     // Same scopes a phone gets when the user keeps the defaults.
     store.set_setting(c["db"], "trusted_lan", "on");
     let pub = c["identity"]["pub"];
@@ -93,6 +117,46 @@ fn main() {
             try { store.delete_setting(c["db"], "peer_name:" + peer_id); } catch (_e) { }
             println("E2E peer cleared");
             put("peer_clear_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_remote_ops")) {
+            try { file_delete(path_join(OUT, "cmd_remote_ops")); } catch (_e) { }
+            put("remote_ops.json", map("at", unix_ms(), "ops", remote_ops, "clip", remote_clip, "active", remote.status(c, unix_ms())["active"]));
+        }
+        if file_exists(path_join(OUT, "cmd_remote_clear")) {
+            try { file_delete(path_join(OUT, "cmd_remote_clear")); } catch (_e) { }
+            remote_ops = [];
+            remote_clip = [];
+            put("remote_clear_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_remote_stop")) {
+            try { file_delete(path_join(OUT, "cmd_remote_stop")); } catch (_e) { }
+            let rs = actions.handle_remote_stop(c, map());
+            println("E2E remote desktop stop stopped=" + string(rs["stopped"]));
+            put("remote_stop_ack", map("at", unix_ms(), "stopped", rs["stopped"]));
+        }
+        if file_exists(path_join(OUT, "cmd_remote_die")) {
+            try { file_delete(path_join(OUT, "cmd_remote_die")); } catch (_e) { }
+            remote_dead = true;
+            println("E2E remote backend now dead");
+            put("remote_die_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_remote_alive")) {
+            try { file_delete(path_join(OUT, "cmd_remote_alive")); } catch (_e) { }
+            remote_dead = false;
+            println("E2E remote backend alive");
+            put("remote_alive_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_remote_off")) {
+            try { file_delete(path_join(OUT, "cmd_remote_off")); } catch (_e) { }
+            c["remote_caps_override"] = map("available", false, "backend", "", "os", "macos", "reason", "Remote control is not available on this PC (simulated unsupported OS).");
+            println("E2E remote caps off");
+            put("remote_off_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_remote_on")) {
+            try { file_delete(path_join(OUT, "cmd_remote_on")); } catch (_e) { }
+            c["remote_caps_override"] = null;
+            println("E2E remote caps on");
+            put("remote_on_ack", map("at", unix_ms()));
         }
         if peer_on {
             c["peers"][peer_id] = map(

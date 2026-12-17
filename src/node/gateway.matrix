@@ -7,6 +7,7 @@ import "src/core/protocol.matrix" as proto;
 import "src/gui/settings.matrix" as settings;
 import "src/node/pairing.matrix" as pairing;
 import "src/node/pwa_api.matrix" as pwa;
+import "src/node/remote.matrix" as remote;
 import "src/node/rpc.matrix" as rpc;
 import "src/node/sessions.matrix" as sessions;
 import "src/node/store.matrix" as store;
@@ -30,16 +31,20 @@ public fn make_env(ctx: map) -> map {
     return env;
 }
 
-fn close_sessions(list: list) {
+fn close_sessions(ctx: map, list: list, reason: string) {
     for s in list {
         try { ws_close(s["conn"]); } catch (_e) { }
+        // Closing a control socket always ends any remote session riding on it.
+        try { remote.on_session_closed(ctx, string(s["id"]), reason, unix_ms()); } catch (_e) { }
     }
     return null;
 }
 
 public fn close_device_sessions(ctx: map, device_id: string) -> int {
+    // Revocation kills remote control before the sockets even close.
+    try { remote.stop_for_device(ctx, device_id, "revoked", unix_ms()); } catch (_e) { }
     let removed = sessions.sessions_revoke_device(ctx, device_id);
-    close_sessions(removed);
+    close_sessions(ctx, removed, "revoked");
     // HTTP bearer tokens die with the sessions so the phone must re-pair.
     try { pwa.revoke_http_tokens(ctx, device_id); } catch (_e) { }
     return len(removed);
@@ -47,7 +52,7 @@ public fn close_device_sessions(ctx: map, device_id: string) -> int {
 
 public fn cleanup_once(ctx: map, now_ms: int) -> int {
     let expired = sessions.sessions_expire(ctx, now_ms);
-    close_sessions(expired);
+    close_sessions(ctx, expired, "expired");
     return len(expired);
 }
 
@@ -102,17 +107,19 @@ fn auth_response(ctx: map, ws, kind: string, id, params, nonce: string) {
     let now = unix_ms();
     let sess = sessions.new_session(d["id"], d["scopes"], ws, kind, now);
     let evicted = sessions.sessions_add(ctx, sess);
-    close_sessions(evicted);
+    close_sessions(ctx, evicted, "evicted");
     store.touch_device(ctx["db"], d["id"], now / 1000);
     store.log_audit(ctx["db"], d["id"], "auth.ok", kind, now / 1000);
     let res = proto.ok_res(id, map(
         "session", sess["id"],
         "scopes", store.scopes_from_list(d["scopes"]),
         "expires_in", sessions.SESSION_IDLE_MS / 1000,
-        "http_token", pwa.issue_http_token(ctx, d["id"])
+        "http_token", pwa.issue_http_token(ctx, d["id"]),
+        "capabilities", map("remote", remote.capabilities(ctx))
     ));
     if ws_send(ws, res).is_err() {
         sessions.sessions_remove(ctx, sess["id"]);
+        remote.on_session_closed(ctx, string(sess["id"]), "disconnect", unix_ms());
         return null;
     }
     return sess;
@@ -182,7 +189,8 @@ public fn pair_begin_flow(ctx: map, ws, id, params, nonce: string) {
         // The window token (not the request's) so a phone that typed the code
         // by hand can rebuild the exact transcript the PC signed above.
         "token", w["token"],
-        "http_token", pwa.issue_http_token(ctx, outcome["device"]["id"])
+        "http_token", pwa.issue_http_token(ctx, outcome["device"]["id"]),
+        "capabilities", map("remote", remote.capabilities(ctx))
     ));
     try { ws_send(ws, res); } catch (_e) { }
     return null;
@@ -270,6 +278,8 @@ public fn serve_peer(ctx: map, ws, sess: map) {
         if ws_send(ws, reply).is_err() { break; }
     }
     sessions.sessions_remove(ctx, sess["id"]);
+    // Socket closed (phone tab closed, network drop, revoke): stop input now.
+    remote.on_session_closed(ctx, string(sess["id"]), "disconnect", unix_ms());
     if not peer_closed { try { ws_close(ws); } catch (_e) { } }
     return null;
 }
@@ -379,7 +389,7 @@ public fn stop_plain_gateway(ctx: map) -> int {
         waited = waited + 50;
     }
     let removed = sessions.sessions_remove_kind(ctx, "ws");
-    close_sessions(removed);
+    close_sessions(ctx, removed, "disconnect");
     ctx["gateway"]["ws"] = false;
     return len(removed);
 }

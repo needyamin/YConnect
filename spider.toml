@@ -6,3 +6,6 @@ description = "Private LAN mesh for files, remote control, and power"
 license = "MIT"
 
 [dependencies]
+
+[ffi]
+libs = ["user32"]

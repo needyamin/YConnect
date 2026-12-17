@@ -1,0 +1,175 @@
+// Windows input helper for remote control (Phase 8, steps 01-02).
+// Spid3r's `extern fn` is AOT-only: the tree interpreter and VM behind
+// `spid3r gui` reject it, so this lives in its own small binary that the node
+// spawns hidden (proc_spawn) and talks to over JSON lines on stdin/stdout:
+//
+//   node -> helper   {"op":"move","dx":12,"dy":-4}
+//   node -> helper   {"op":"click","button":"left"}       left | right | middle
+//   node -> helper   {"op":"scroll","dy":-3}              wheel notches (+up, -down)
+//   node -> helper   {"op":"key","vk":65,"mods":["ctrl"]}
+//   node -> helper   {"op":"release"}                     release Ctrl/Alt/Shift/Win
+//   helper -> node   {"ok":true}  |  {"ok":false,"error":"..."}
+//
+// Every request gets exactly one reply. The loop is stateless between lines
+// except for the virtual cursor position, which starts at screen center (the
+// six FFI value types cannot read the real cursor without a pointer). Modifier
+// keys are pressed before and released after each chord, so a helper crash can
+// never leave Ctrl held; "release" is a belt-and-braces key-up on stop.
+//
+// Build: spid3r build src/adapters/input_agent.matrix -o bin/yconnect-input.exe --link-lib user32 --release
+
+extern fn GetSystemMetrics(nIndex: int) -> int;
+extern fn SetCursorPos(x: int, y: int) -> int;
+extern fn mouse_event(flags: int, dx: int, dy: int, data: int, extra: int);
+extern fn keybd_event(vk: int, scan: int, flags: int, extra: int);
+
+// mouse_event flags
+const MOUSE_L_DOWN = 2;
+const MOUSE_L_UP = 4;
+const MOUSE_R_DOWN = 8;
+const MOUSE_R_UP = 16;
+const MOUSE_M_DOWN = 32;
+const MOUSE_M_UP = 64;
+const MOUSE_WHEEL = 2048;
+
+// keybd_event flags
+const KEY_UP = 2;
+
+// Virtual-key codes
+const VK_SHIFT = 16;
+const VK_CTRL = 17;
+const VK_ALT = 18;
+const VK_WIN = 91;
+
+fn clamp_int(v: int, lo: int, hi: int) -> int {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn mod_vk(name: string) -> int {
+    let n = name.trim().lower();
+    if n == "ctrl" or n == "control" { return VK_CTRL; }
+    if n == "alt" { return VK_ALT; }
+    if n == "shift" { return VK_SHIFT; }
+    if n == "win" or n == "meta" or n == "super" { return VK_WIN; }
+    return 0;
+}
+
+// Reads an integer field, tolerating missing keys and JSON floats.
+fn num_field(cmd: map, key: string) -> int {
+    if not cmd.has(key) { return 0; }
+    let v = cmd[key];
+    if v == null { return 0; }
+    let out = 0;
+    try { out = int(v); } catch (_e) { out = 0; }
+    return out;
+}
+
+fn process(cmd: map, st: map) -> map {
+    let op = "";
+    if cmd.has("op") and cmd["op"] != null { op = string(cmd["op"]).trim().lower(); }
+
+    if op == "move" {
+        let sw = int(st["sw"]);
+        let sh = int(st["sh"]);
+        let dx = clamp_int(num_field(cmd, "dx"), -2000, 2000);
+        let dy = clamp_int(num_field(cmd, "dy"), -2000, 2000);
+        let x = clamp_int(int(st["x"]) + dx, 0, sw - 1);
+        let y = clamp_int(int(st["y"]) + dy, 0, sh - 1);
+        st["x"] = x;
+        st["y"] = y;
+        SetCursorPos(x, y);
+        return map("ok", true, "x", x, "y", y);
+    }
+
+    if op == "click" {
+        let button = "left";
+        if cmd.has("button") and cmd["button"] != null { button = string(cmd["button"]).trim().lower(); }
+        if button == "left" {
+            mouse_event(MOUSE_L_DOWN, 0, 0, 0, 0);
+            mouse_event(MOUSE_L_UP, 0, 0, 0, 0);
+            return map("ok", true);
+        }
+        if button == "right" {
+            mouse_event(MOUSE_R_DOWN, 0, 0, 0, 0);
+            mouse_event(MOUSE_R_UP, 0, 0, 0, 0);
+            return map("ok", true);
+        }
+        if button == "middle" {
+            mouse_event(MOUSE_M_DOWN, 0, 0, 0, 0);
+            mouse_event(MOUSE_M_UP, 0, 0, 0, 0);
+            return map("ok", true);
+        }
+        return map("ok", false, "error", "bad_button");
+    }
+
+    if op == "scroll" {
+        let dy = clamp_int(num_field(cmd, "dy"), -50, 50);
+        if dy != 0 {
+            mouse_event(MOUSE_WHEEL, 0, 0, dy * 120, 0);
+        }
+        return map("ok", true);
+    }
+
+    if op == "key" {
+        let vk = num_field(cmd, "vk");
+        if vk < 1 or vk > 254 { return map("ok", false, "error", "bad_vk"); }
+        let mods = [];
+        if cmd.has("mods") and cmd["mods"] != null {
+            if type_of(cmd["mods"]) == "list" { mods = cmd["mods"]; }
+        }
+        let mkeys = [];
+        for m in mods {
+            let mv = mod_vk(string(m));
+            if mv == 0 { return map("ok", false, "error", "bad_mod:" + string(m)); }
+            mkeys.push(mv);
+        }
+        for mv in mkeys {
+            keybd_event(int(mv), 0, 0, 0);
+        }
+        keybd_event(vk, 0, 0, 0);
+        keybd_event(vk, 0, KEY_UP, 0);
+        let n = len(mkeys);
+        let i = 0;
+        while i < n {
+            let mv = mkeys[n - 1 - i];
+            keybd_event(int(mv), 0, KEY_UP, 0);
+            i = i + 1;
+        }
+        return map("ok", true);
+    }
+
+    if op == "release" {
+        for mv in [VK_CTRL, VK_ALT, VK_SHIFT, VK_WIN] {
+            keybd_event(int(mv), 0, KEY_UP, 0);
+        }
+        return map("ok", true);
+    }
+
+    return map("ok", false, "error", "unknown_op");
+}
+
+fn main() {
+    let sw = GetSystemMetrics(0);
+    let sh = GetSystemMetrics(1);
+    if sw < 1 { sw = 1; }
+    if sh < 1 { sh = 1; }
+    // Start at screen center: the first relative move may jump there.
+    let st = map("sw", sw, "sh", sh, "x", int(sw / 2), "y", int(sh / 2));
+    while true {
+        let line = read_line();
+        if line == null { break; }
+        let text = string(line).trim();
+        if text == "" { continue; }
+        let parsed = null;
+        try { parsed = json_parse(text); } catch (_e) { parsed = null; }
+        if parsed == null or type_of(parsed) != "map" {
+            println(json_write(map("ok", false, "error", "bad_json")));
+            continue;
+        }
+        let reply = process(parsed, st);
+        println(json_write(reply));
+    }
+    return 0;
+}
