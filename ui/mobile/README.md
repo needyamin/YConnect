@@ -28,8 +28,43 @@ control socket is `ws://`. Nothing here pretends the link is encrypted.
 * No in-app camera: the QR is scanned by the phone's camera app, which opens
   this page with `#pair=…&code=…&host=…&port=…&pub=…`. The fragment is cleared
   with `history.replaceState` after it is read.
-* Remote control is an honest placeholder (Phase 8 / Phase 9); wake-from-off
-  is disabled until a wake relay exists (Phase 7).
+* Remote control (Phase 8) needs the `remote` scope and a live control
+  session; screen view (Phase 9) is optional and needs `screen_view` granted
+  explicitly on the PC. Wake-from-off is disabled until a wake relay exists
+  (Phase 7).
+
+## Screen view (Phase 9, optional)
+
+The Remote tab has a **Show PC screen** card. It stays off until you tap it
+and the PC user taps **Allow** in the prompt on the PC (consent is remembered
+for that control session only; a desktop Stop, lock-screen stop, revoke or
+disconnect makes the next tap ask again). `screen_view` is never granted at
+pairing — turn it on per device in **YConnect → Devices → Manage**.
+
+Frames arrive as binary WebSocket messages (`binaryType = "blob"`), rendered
+through a revoked-every-frame `blob:` URL; control messages stay text JSON.
+The card shows live fps, resolution, frame count, last-frame age and a
+**Stop viewing** button. If no frame arrives for 5 s it shows **Stream
+stalled** and stops capture on the PC. Default mode is **View only**;
+**Control** requires an active remote session and keeps the PC banner visible.
+
+## HTTPS / native-shell path (step 06)
+
+True PWA installability (service worker, install prompt) and an in-app camera
+need a secure context. This v1 PWA is served over plain HTTP on the LAN, so
+it deliberately does without both — QR is scanned by the phone's camera app
+and the vendored crypto replaces `crypto.subtle`. Two legitimate paths when
+that polish is wanted, neither required for v1:
+
+* **(a) Native phone shell** built with Spid3r Studio: `tls_connect` with a
+  pinned PC CA plus the OS keystore for the phone key, native camera for QR,
+  native media view for frames.
+* **(b) HTTPS PWA**: serve the same static files from the PC behind a locally
+  trusted CA (self-signed cert installed on the phone), so `https://` makes
+  the page a secure context and `sw.js` can register.
+
+Until one of those ships, expect no install prompt and no in-app camera on
+`http://<pc>:47880`.
 
 ## Files
 
