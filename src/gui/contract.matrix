@@ -20,6 +20,9 @@
 //   power.confirm  - run the pending power action now instead of waiting
 //   power.wol      - broadcast a Wake-on-LAN magic packet for a known PC
 //   remote.stop    - desktop Stop button: end every active remote session
+//   screen.stop    - desktop banner Stop: end every active screen-view session
+//   screen.consent - desktop answer to a pending screen-view consent request
+//                    ({id, allow}); allow=true starts capture
 //   activity.list  - recent_audit rows for the Activity panel
 //   drives.list    - refresh the drive probe on demand
 //   files.dropped  - OS file_drop paths forwarded to the UI so it can open the
@@ -27,6 +30,10 @@
 //   audit.appended - a new audit row was written; payload is the row
 //   remote.session - a phone remote session started/ended; payload is
 //                    {active, device, since, reason?} for the coral banner
+//   screen.state   - screen view started/stopped; payload is
+//                    {active, device, since, viewers, pending, reason}
+//   screen.request - a phone asked to view this PC's screen; payload is
+//                    {id, device, device_id, at, expires_in_ms}
 //
 // Every invoke handler spawns its work and settles with gui_ipc_reply /
 // gui_ipc_reject; no handler blocks the window thread on disk, network, or
@@ -40,7 +47,7 @@ public const INVOKES = [
     "transfer.offer", "transfer.pause", "transfer.resume", "transfer.cancel",
     "fs.pick_folder", "fs.pick_files",
     "power.request", "power.cancel", "power.confirm", "power.wol",
-    "remote.stop",
+    "remote.stop", "screen.stop", "screen.consent",
     "settings.get", "settings.set",
     "activity.list", "drives.list"
 ];
@@ -53,6 +60,7 @@ public const EVENTS = [
     "transfer.progress", "transfer.done", "transfer.error",
     "power.tick", "power.done",
     "remote.session",
+    "screen.state", "screen.request",
     "audit.appended", "files.dropped", "toast"
 ];
 

@@ -13,6 +13,7 @@ import "src/node/gateway.matrix" as gateway;
 import "src/node/pwa_api.matrix" as pwa;
 import "src/node/relay.matrix" as relay;
 import "src/node/remote.matrix" as remote;
+import "src/node/screen.matrix" as screen;
 
 fn boot_ctx() -> map {
     try {
@@ -70,6 +71,12 @@ fn boot_ctx() -> map {
             remote.loop(ctx);
             return null;
         };
+        // Screen view: consent timeouts + JPEG frame pacing. The capture
+        // worker is only spawned after the PC user allows a screen.start.
+        spawn fn() {
+            screen.loop(ctx);
+            return null;
+        };
         bridge.start_audit_watch(ctx);
 
         return ctx;
@@ -92,6 +99,8 @@ fn main() {
         ctx["stop"] = true;
         // End any live remote session and release modifiers before exit.
         try { remote.shutdown(ctx); } catch (_e) { }
+        // Stop screen capture and kill the capture worker before exit.
+        try { screen.shutdown(ctx); } catch (_e) { }
         return null;
     });
     return 0;

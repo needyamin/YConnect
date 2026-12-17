@@ -21,12 +21,24 @@
 //   cmd_remote_alive create -> restore the fake input backend
 //   cmd_remote_off create -> simulate an OS where remote control is unavailable
 //   cmd_remote_on  create -> restore remote capability advertisement
+//   cmd_pair_close create -> cancel the pairing window and stop auto-opening it (screen capture is paused while a window is open)
+//   cmd_pair_open  create -> auto-open pairing windows again
+//   cmd_screen_grant create -> add screen_view scope to the paired device (closes session so it reconnects)
+//   cmd_screen_revoke create -> remove screen_view scope again
+//   cmd_screen_allow create -> answer the pending screen-view consent request with allow
+//   cmd_screen_deny  create -> answer the pending screen-view consent request with deny
+//   cmd_screen_stop  create -> desktop banner Stop (ends every screen-view session)
+//   cmd_screen_status create -> dump screen.status + screen.* audit rows + frame-file existence
+//   cmd_screen_off / cmd_screen_on  -> simulate a PC without screen view / restore
+//   cmd_screen_stall_on / cmd_screen_stall_off -> fake capture stops producing new frames (5 s stall test)
+//   cmd_screen_lock_on / cmd_screen_lock_off   -> fake capture reports the lock screen
 //   stop           create -> exit cleanly
 
 import "src/gui/actions.matrix" as actions;
 import "src/node/gateway.matrix" as gateway;
 import "src/node/pwa_api.matrix" as pwa;
 import "src/node/remote.matrix" as remote;
+import "src/node/screen.matrix" as screen;
 import "src/node/store.matrix" as store;
 
 const HOME = "data/_pwa_e2e";
@@ -67,6 +79,26 @@ fn main() {
         remote.loop(c);
         return null;
     };
+    // Screen view runs against a fake capture hook producing a tiny 1x1 GIF
+    // (valid image bytes for the browser, never the real screen).
+    let screen_frame = hex_decode("47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b");
+    let screen_stall = false;
+    let screen_locked = false;
+    let screen_frames = 0;
+    c["screen_capture"] = fn(_rec) {
+        if screen_locked { return map("ok", false, "locked", true); }
+        if screen_stall { return map("ok", false, "pending", true); }
+        screen_frames = screen_frames + 1;
+        return map("ok", true, "bytes", screen_frame, "capture_ms", 12);
+    };
+    c["on_screen"] = fn(p) { put("screen_event.json", p); return null; };
+    c["on_screen_consent"] = fn(p) { put("screen_request.json", p); return null; };
+    spawn fn() {
+        screen.loop(c);
+        return null;
+    };
+    let dev_id = "";
+    let pair_enabled = true;
     // Same scopes a phone gets when the user keeps the defaults.
     store.set_setting(c["db"], "trusted_lan", "on");
     let pub = c["identity"]["pub"];
@@ -158,6 +190,129 @@ fn main() {
             println("E2E remote caps on");
             put("remote_on_ack", map("at", unix_ms()));
         }
+        if file_exists(path_join(OUT, "cmd_pair_close")) {
+            try { file_delete(path_join(OUT, "cmd_pair_close")); } catch (_e) { }
+            pair_enabled = false;
+            if c["window"] != null { actions.handle_pair_cancel(c, map()); }
+            println("E2E pair window closed (capture unpaused)");
+            put("pair_close_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_pair_open")) {
+            try { file_delete(path_join(OUT, "cmd_pair_open")); } catch (_e) { }
+            pair_enabled = true;
+            put("pair_open_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_grant")) {
+            try { file_delete(path_join(OUT, "cmd_screen_grant")); } catch (_e) { }
+            let did = dev_id;
+            if did == "" and file_exists(path_join(OUT, "allowed.json")) {
+                let aj = json_parse(read_file(path_join(OUT, "allowed.json")));
+                if aj != null and aj.has("device_id") { did = string(aj["device_id"]); }
+            }
+            let ok = false;
+            let closed = 0;
+            if did != "" {
+                let d = store.get_device(c["db"], did);
+                if d != null {
+                    let cur = store.scopes_from_list(d["scopes"]);
+                    if not cur.contains("screen_view") { cur.push("screen_view"); }
+                    store.set_scopes(c["db"], did, cur);
+                    closed = gateway.close_device_sessions(c, did);
+                    ok = true;
+                }
+            }
+            println("E2E screen grant ok=" + string(ok) + " closed=" + string(closed));
+            put("screen_grant_ack", map("at", unix_ms(), "ok", ok, "closed", closed));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_revoke")) {
+            try { file_delete(path_join(OUT, "cmd_screen_revoke")); } catch (_e) { }
+            let did = dev_id;
+            if did == "" and file_exists(path_join(OUT, "allowed.json")) {
+                let aj2 = json_parse(read_file(path_join(OUT, "allowed.json")));
+                if aj2 != null and aj2.has("device_id") { did = string(aj2["device_id"]); }
+            }
+            let ok2 = false;
+            let closed2 = 0;
+            if did != "" {
+                let d2 = store.get_device(c["db"], did);
+                if d2 != null {
+                    let cur2 = [];
+                    for sc in store.scopes_from_list(d2["scopes"]) {
+                        if sc != "screen_view" { cur2.push(sc); }
+                    }
+                    store.set_scopes(c["db"], did, cur2);
+                    closed2 = gateway.close_device_sessions(c, did);
+                    ok2 = true;
+                }
+            }
+            println("E2E screen revoke ok=" + string(ok2) + " closed=" + string(closed2));
+            put("screen_revoke_ack", map("at", unix_ms(), "ok", ok2, "closed", closed2));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_allow")) or file_exists(path_join(OUT, "cmd_screen_deny")) {
+            let allow_it = file_exists(path_join(OUT, "cmd_screen_allow"));
+            try { file_delete(path_join(OUT, "cmd_screen_allow")); } catch (_e) { }
+            try { file_delete(path_join(OUT, "cmd_screen_deny")); } catch (_e) { }
+            let rid = "";
+            for k in c["screen_pending"].keys() { if rid == "" { rid = string(k); } }
+            let out = map("ok", false, "error", "no_pending");
+            if rid != "" {
+                out = actions.handle_screen_consent(c, map("id", rid, "allow", allow_it));
+            }
+            println("E2E screen consent allow=" + string(allow_it) + " ok=" + string(out["ok"]));
+            let ackname = "screen_deny_ack";
+            if allow_it { ackname = "screen_allow_ack"; }
+            put(ackname, map("at", unix_ms(), "ok", out["ok"], "allowed", out["allowed"], "id", rid));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_stop")) {
+            try { file_delete(path_join(OUT, "cmd_screen_stop")); } catch (_e) { }
+            let ss = actions.handle_screen_stop(c, map());
+            println("E2E screen desktop stop stopped=" + string(ss["stopped"]));
+            put("screen_stop_ack", map("at", unix_ms(), "stopped", ss["stopped"]));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_status")) {
+            try { file_delete(path_join(OUT, "cmd_screen_status")); } catch (_e) { }
+            let rows = [];
+            for r in store.recent_audit(c["db"], 40) {
+                let a = string(r["action"]);
+                if a.starts_with("screen.") { rows.push(map("action", a, "detail", r["detail"], "actor", r["actor"])); }
+            }
+            put("screen_status.json", map(
+                "at", unix_ms(), "status", screen.status(c, unix_ms()),
+                "pending", len(c["screen_pending"]), "sessions", len(c["screen_sessions"]),
+                "frame_file", file_exists(screen.frame_path_for(c)), "frames_captured", screen_frames,
+                "audit", rows
+            ));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_off")) {
+            try { file_delete(path_join(OUT, "cmd_screen_off")); } catch (_e) { }
+            c["screen_caps_override"] = map("available", false, "backend", "", "os", "macos", "reason", "Screen view is not available on this PC (simulated unsupported OS).");
+            put("screen_off_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_on")) {
+            try { file_delete(path_join(OUT, "cmd_screen_on")); } catch (_e) { }
+            c["screen_caps_override"] = null;
+            put("screen_on_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_stall_on")) {
+            try { file_delete(path_join(OUT, "cmd_screen_stall_on")); } catch (_e) { }
+            screen_stall = true;
+            put("screen_stall_on_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_stall_off")) {
+            try { file_delete(path_join(OUT, "cmd_screen_stall_off")); } catch (_e) { }
+            screen_stall = false;
+            put("screen_stall_off_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_lock_on")) {
+            try { file_delete(path_join(OUT, "cmd_screen_lock_on")); } catch (_e) { }
+            screen_locked = true;
+            put("screen_lock_on_ack", map("at", unix_ms()));
+        }
+        if file_exists(path_join(OUT, "cmd_screen_lock_off")) {
+            try { file_delete(path_join(OUT, "cmd_screen_lock_off")); } catch (_e) { }
+            screen_locked = false;
+            put("screen_lock_off_ack", map("at", unix_ms()));
+        }
         if peer_on {
             c["peers"][peer_id] = map(
                 "node", peer_id, "name", "Studio-PC", "os", "windows",
@@ -172,7 +327,7 @@ fn main() {
             let exp = w["expires_at"];
             if exp != null and unix_ms() > int(exp) { c["window"] = null; w = null; }
         }
-        if w == null {
+        if w == null and pair_enabled {
             let o = actions.handle_pair_open(c, map());
             seq = seq + 1;
             put("pair.json", map(
@@ -181,7 +336,7 @@ fn main() {
                 "url", "http://127.0.0.1:" + string(UI_PORT) + "/#pair=" + o["token"] + "&code=" + o["code"] + "&host=127.0.0.1&port=" + string(WS_PORT) + "&pub=" + o["pc_pub"]
             ));
             println("E2E pair window " + string(seq) + " code=" + o["code"]);
-        } else {
+        } else if w != null {
             let cur = c["window"];
             let pend = cur["pending"];
             if pend != null and pend["id"] != last_allowed {
@@ -189,8 +344,9 @@ fn main() {
                 sleep_ms(400);
                 let r = actions.handle_pair_allow(c, map("id", pend["id"], "scopes", ["files", "remote", "power"]));
                 if r["ok"] {
-                    println("E2E allowed " + pend["name"] + " device=" + r["device"]["id"]);
-                    put("allowed.json", map("device_id", r["device"]["id"], "name", pend["name"], "at", unix_ms()));
+                    dev_id = string(r["device"]["id"]);
+                    println("E2E allowed " + pend["name"] + " device=" + dev_id);
+                    put("allowed.json", map("device_id", dev_id, "name", pend["name"], "at", unix_ms()));
                 } else {
                     println("E2E allow failed: " + string(r["error"]));
                 }

@@ -145,6 +145,35 @@
     <!-- ============================ REMOTE ============================ -->
     <section class="screen" id="scr-remote" data-screen="remote" hidden>
       <div class="title"><h2>Remote</h2><span class="chip muted" id="remoteChip">Idle</span></div>
+
+      <div class="sv-card" id="svCard">
+        <div class="sv-head">
+          <span class="sv-ico"><svg class="ic"><use href="#i-eye"/></svg></span>
+          <div class="sv-title"><b>Screen view</b><small id="svSub">Off — nothing is captured until you tap Show PC screen</small></div>
+          <span class="chip muted" id="svChip">Off</span>
+        </div>
+        <div class="sv-stage" id="svStage" hidden>
+          <img id="svImg" alt="Live view of the PC screen" />
+          <span class="sv-tag" id="svTag">LIVE · 1280×720</span>
+        </div>
+        <div class="sv-stalled" id="svStalled" role="alert" hidden>
+          <svg class="ic"><use href="#i-alert"/></svg><span>Stream stalled — no frame for 5 seconds. Capture was stopped on the PC.</span>
+        </div>
+        <div class="sv-msg" id="svMsg" role="status" hidden></div>
+        <div class="sv-stats" id="svStats" hidden></div>
+        <div class="sv-actions">
+          <button class="btn primary" type="button" id="svStartBtn"><svg class="ic"><use href="#i-eye"/></svg> Show PC screen</button>
+          <button class="btn ghost danger-text" type="button" id="svStopBtn" hidden><svg class="ic"><use href="#i-x"/></svg> Stop viewing</button>
+        </div>
+        <p class="fineprint left" id="svHint">View only by default. The PC shows a banner with a Stop button and asks you there before the first frame. Frames are deleted after each send and never saved.</p>
+      </div>
+
+      <div class="seg sv-mode" id="svMode" role="group" aria-label="Remote mode">
+        <button type="button" data-svmode="view" class="on" aria-pressed="true">View only</button>
+        <button type="button" data-svmode="control" aria-pressed="false">Control</button>
+      </div>
+      <p class="fineprint left" id="svModeNote">View only — switch to Control (needs an active remote session) to use the trackpad and keys.</p>
+
       <div class="remote-status" id="remoteStatus" role="status" hidden></div>
       <div class="notice" id="remoteUnavailable" hidden>
         <b><svg class="ic"><use href="#i-alert"/></svg> Remote control is not available on this PC</b>

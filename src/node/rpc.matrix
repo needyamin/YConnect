@@ -11,6 +11,7 @@ import "src/core/protocol.matrix" as proto;
 import "src/node/discovery.matrix" as discovery;
 import "src/node/relay.matrix" as relay;
 import "src/node/remote.matrix" as remote;
+import "src/node/screen.matrix" as screen;
 import "src/node/sessions.matrix" as sessions;
 import "src/node/store.matrix" as store;
 import "src/node/transfer.matrix" as transfer;
@@ -54,12 +55,14 @@ fn h_system_info(sess, _params, env) {
     );
     let peers = [];
     let remote_caps = remote.capabilities_for(os_name());
+    let screen_caps = screen.capabilities_for(os_name());
     if env.has("ctx") and env["ctx"] != null {
         let c = env["ctx"];
         if c.has("window") { pairing_open = c["window"] != null; }
         let now = unix_ms();
         relay_state = relay.status(c, now);
         remote_caps = remote.capabilities(c);
+        screen_caps = screen.capabilities(c);
         if c.has("peers") and c["peers"] != null { peers = discovery.list_peers(c["peers"], now); }
     }
     return map(
@@ -71,7 +74,8 @@ fn h_system_info(sess, _params, env) {
         "relay", relay_state,
         "peers", peers,
         "wol_targets", relay_state["targets"],
-        "remote", remote_caps
+        "remote", remote_caps,
+        "screen", screen_caps
     );
 }
 
@@ -352,6 +356,35 @@ fn h_clipboard_paste(sess, params, env) {
     return remote.clipboard_paste(ctx, sess, params, unix_ms());
 }
 
+// ---- screen view (phone side) ----------------------------------------------
+// The router already required the screen_view scope for screen.*. Consent is
+// requested per control session on screen.start and answered on the PC.
+
+fn screen_ctx(env) {
+    if not env.has("ctx") or env["ctx"] == null { return null; }
+    let ctx = env["ctx"];
+    if not ctx.has("screen_lock") or ctx["screen_lock"] == null { return null; }
+    return ctx;
+}
+
+fn h_screen_start(sess, params, env) {
+    let ctx = screen_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Screen view is unavailable"); }
+    return screen.start(ctx, sess, params, unix_ms());
+}
+
+fn h_screen_stop(sess, params, env) {
+    let ctx = screen_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Screen view is unavailable"); }
+    return screen.stop(ctx, sess, params, unix_ms());
+}
+
+fn h_screen_status(sess, _params, env) {
+    let ctx = screen_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Screen view is unavailable"); }
+    return screen.session_status(ctx, sess, unix_ms());
+}
+
 // ---- dispatch --------------------------------------------------------------
 
 public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
@@ -396,6 +429,9 @@ public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
         if method == "remote.stop" { return proto.ok_res(id, h_remote_stop(sess, params, env)); }
         if method == "input.event" { return proto.ok_res(id, h_input_event(sess, params, env)); }
         if method == "clipboard.paste" { return proto.ok_res(id, h_clipboard_paste(sess, params, env)); }
+        if method == "screen.start" { return proto.ok_res(id, h_screen_start(sess, params, env)); }
+        if method == "screen.stop" { return proto.ok_res(id, h_screen_stop(sess, params, env)); }
+        if method == "screen.status" { return proto.ok_res(id, h_screen_status(sess, params, env)); }
         if method == "fs.list" { return proto.ok_res(id, h_fs_list(sess, params, env)); }
         if method == "fs.mkdir" { return proto.ok_res(id, h_fs_mkdir(sess, params, env)); }
     } catch (_e) {

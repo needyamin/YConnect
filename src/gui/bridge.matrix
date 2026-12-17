@@ -44,6 +44,16 @@ public fn attach_ui(ctx: map) {
         gui_send("state.changed", map("reason", "remote"));
         return null;
     };
+    ctx["on_screen"] = fn(payload) {
+        gui_send("screen.state", payload);
+        gui_send("state.changed", map("reason", "screen"));
+        return null;
+    };
+    ctx["on_screen_consent"] = fn(payload) {
+        gui_send("screen.request", payload);
+        gui_send("state.changed", map("reason", "screen"));
+        return null;
+    };
     ctx["on_local_done"] = fn(payload) {
         let st = string(payload["state"]);
         if st == "done" {
@@ -374,6 +384,27 @@ public fn register_bridge(ctx: map) {
             let r = actions.handle_remote_stop(ctx, _args);
             settle(req_id, r);
             if r["ok"] { state_changed("remote.stop"); }
+            return null;
+        };
+        return null;
+    });
+
+    // ---- screen view -------------------------------------------------------
+    gui_ipc_handle_async("screen.stop", fn(req_id, _args) {
+        spawn fn() {
+            let r = actions.handle_screen_stop(ctx, _args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("screen.stop"); }
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("screen.consent", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_screen_consent(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("screen.consent"); }
             return null;
         };
         return null;

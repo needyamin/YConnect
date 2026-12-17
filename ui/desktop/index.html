@@ -147,6 +147,22 @@
     .remote-note code { font-family: var(--font-mono); font-size: 11px; background: rgba(16, 18, 13, .07); border-radius: 5px; padding: 1px 5px; word-break: break-all; }
     .remote-card .power-warn { margin: 0 0 10px; max-width: none; }
 
+    /* ---------- screen view banner + card ---------- */
+    .screen-banner { background: #1B2436; color: #E8EEFB; border-bottom: 2px solid #33456E; box-shadow: 0 10px 24px -18px rgba(16, 24, 40, .85); }
+    .screen-banner #screenBannerText { flex: 1; min-width: 0; }
+    .screen-banner .btn { background: #0E1626; border-color: #0E1626; color: #fff; }
+    .screen-banner .btn:hover:not(:disabled) { background: #000; }
+    .screen-banner.stacked { top: 24px; }
+    .screen-card.screen-live { border-color: rgba(64, 110, 200, .5); box-shadow: 0 0 0 3px rgba(64, 110, 200, .12), var(--shadow-card); }
+    .screen-card.screen-live .card-head h4 { color: #2B4C8C; }
+    .screen-live-line { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-family: var(--font-display); font-size: 14px; font-weight: 700; letter-spacing: -.01em; }
+    .screen-live-line .ic { width: 16px; height: 16px; flex: none; }
+    .screen-live-line.off { color: var(--muted); font-weight: 600; }
+    .screen-live-line .meta { font-family: var(--font-mono); font-size: 9.5px; font-weight: 500; color: var(--muted); }
+    .screen-pending-line { display: flex; align-items: center; gap: 8px; }
+    .screen-pending-line .ic { width: 14px; height: 14px; flex: none; }
+    .screen-consent-meta { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+
     /* ---------- cards + grid ---------- */
     .grid { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr); gap: 16px; align-items: start; }
     .grid + .grid { margin-top: 16px; }
@@ -600,6 +616,11 @@
         <svg class="ic"><use href="#i-mouse"/></svg>
         <span id="remoteBannerText">A phone is controlling this PC</span>
         <button class="btn sm danger" type="button" data-action="remote-stop" id="remoteStopBtn">Stop</button>
+      </div>
+      <div class="remote-banner screen-banner" id="screenBanner" hidden role="alert">
+        <svg class="ic"><use href="#i-eye"/></svg>
+        <span id="screenBannerText">Screen is being viewed by a phone</span>
+        <button class="btn sm danger" type="button" data-action="screen-stop" id="screenStopBtn">Stop</button>
       </div>
       <div class="banner info" id="bridgeBanner" hidden>
         <svg class="ic"><use href="#i-bolt"/></svg>

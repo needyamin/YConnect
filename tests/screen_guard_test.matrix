@@ -1,0 +1,560 @@
+// Screen view guard tests (Phase 9, steps 01-08).
+// Run: spid3r run tests/screen_guard_test.matrix
+//
+// Covers: OS capability table + fixed worker argv, consent per control
+// session (pending -> allow/deny/expiry), 4 fps frame pacing with fake time,
+// frame broadcast to every active session, lock-screen stop, capture-failure
+// stop, pairing-window pause, stop paths (user / desktop / disconnect /
+// revoke / shutdown), frame-file cleanup, no frame content in audit, RPC
+// scope guard, system.info / app.state status blocks and contract entries.
+// The capture worker is replaced by a recording fake hook so no test ever
+// captures the real screen.
+
+import "testkit";
+import "src/gui/actions.matrix" as actions;
+import "src/gui/contract.matrix" as contract;
+import "src/node/gateway.matrix" as gateway;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/screen.matrix" as screen;
+import "src/node/store.matrix" as store;
+
+fn rand_pub() -> string {
+    return hex_encode(random_bytes(32).unwrap());
+}
+
+fn seed_device(c: map, id: string, name: string, scopes: list) -> string {
+    let pub = rand_pub();
+    store.add_device(c["db"], id, name, "android", pub, scopes, null, 1000);
+    return pub;
+}
+
+fn rpc_call(sess: map, env: map, id: string, method: string, params) -> map {
+    let raw = rpc.dispatch(sess, map("id", id, "method", method, "params", params), env, unix_ms());
+    let msg = json_parse(raw);
+    if msg.has("error") { return map("envelope_error", msg["error"]); }
+    return map("result", msg["result"]);
+}
+
+fn audit_pairs(c: map, n: int) -> list {
+    let out = [];
+    for r in store.recent_audit(c["db"], n) {
+        out.push(string(r["action"]) + ":" + string(r["detail"]));
+    }
+    return out;
+}
+
+// A ctx with a recording fake capture backend (never touches the real
+// screen), a frame sink instead of ws_send_bytes, and captured desktop events.
+fn new_rc(dir: string, name: string) -> map {
+    let c = actions.make_ctx(path_join(dir, name));
+    seed_device(c, "dev_phone", "Pixel 9", ["files", "remote", "screen_view", "power"]);
+    let frames = [];
+    c["screen_emit_frame"] = fn(sid, data) {
+        frames.push(map("sid", sid, "data", data, "len", len(data)));
+        return true;
+    };
+    c["frames"] = frames;
+    let events = [];
+    c["on_screen"] = fn(p) { events.push(p); return null; };
+    c["events"] = events;
+    let consents = [];
+    c["on_screen_consent"] = fn(p) { consents.push(p); return null; };
+    c["consents"] = consents;
+    let st = map("n", 0, "locked", false, "fail", false, "pending", false, "ms", 40);
+    c["cap"] = st;
+    c["screen_capture"] = fn(_rec) {
+        if st["locked"] == true { return map("ok", false, "locked", true); }
+        if st["pending"] == true { return map("ok", false, "pending", true); }
+        if st["fail"] == true { return map("ok", false, "hint", "simulated capture error"); }
+        st["n"] = int(st["n"]) + 1;
+        let data = bytes("JF" + string(st["n"]));
+        return map("ok", true, "bytes", data, "capture_ms", int(st["ms"]));
+    };
+    return c;
+}
+
+fn fake_sess(id: string) -> map {
+    return map("id", id, "device_id", "dev_phone", "scopes", "files,remote,screen_view,power", "active", true, "last_seen", unix_ms());
+}
+
+// Registers a control session in the registry so notify_phone finds it.
+fn reg_sess(c: map, id: string) {
+    c["sessions"][id] = map(
+        "id", id, "device_id", "dev_phone", "scopes", "files,remote,screen_view,power",
+        "conn", null, "kind", "ws", "created_at", 1000, "last_seen", unix_ms(), "active", true
+    );
+    return null;
+}
+
+fn main() {
+    // ---- capabilities + argv ------------------------------------------------
+
+    let tc = test_suite("capabilities");
+
+    tc.case("capabilities: Windows powershell, Linux ffmpeg, macOS hidden, unknown refused", fn(_ctx) {
+        let w = screen.capabilities_for("Windows");
+        assert_eq(w["available"], true);
+        assert_eq(w["backend"], "powershell");
+        assert_eq(w["width"], 1280);
+        assert_eq(w["height"], 720);
+        assert_eq(w["fps"], 4);
+        let l = screen.capabilities_for("linux");
+        assert_eq(l["available"], true);
+        assert_eq(l["backend"], "ffmpeg");
+        let m = screen.capabilities_for("macOS");
+        assert_eq(m["available"], false);
+        assert_eq(m["backend"], "");
+        assert(m["reason"].contains("not available on this PC"), m["reason"]);
+        assert(m["reason"].contains("Screen Recording"), m["reason"]);
+        let d = screen.capabilities_for("darwin");
+        assert_eq(d["available"], false);
+        let x = screen.capabilities_for("plan9");
+        assert_eq(x["available"], false);
+        assert(x["reason"].contains("not supported"), x["reason"]);
+        assert(screen.worker_path().ends_with("capture_worker.ps1"), screen.worker_path());
+        assert_eq(screen.worker_program("powershell"), "powershell.exe");
+        assert_eq(screen.worker_program("ffmpeg"), "ffmpeg");
+        assert_eq(screen.worker_program("nope"), "");
+    });
+
+    tc.case("worker_argv: fixed argv per OS, empty list when unsupported", fn(_ctx) {
+        let w = screen.worker_argv("windows", "tools/capture_worker.ps1", "C:/h/staging/screen_frame.jpg", 1280, 720, 4);
+        assert_eq(len(w), 12);
+        assert_eq(w[0], "-NoProfile");
+        assert_eq(w[1], "-NonInteractive");
+        assert_eq(w[3], "Bypass");
+        assert_eq(w[4], "-File");
+        assert_eq(w[5], "tools/capture_worker.ps1");
+        assert_eq(w[6], "-Out");
+        assert_eq(w[7], "C:/h/staging/screen_frame.jpg");
+        assert_eq(w[8], "-Width");
+        assert_eq(w[9], "1280");
+        assert_eq(w[10], "-Height");
+        assert_eq(w[11], "720");
+        let l = screen.worker_argv("linux", "tools/capture_worker.ps1", "/tmp/f.jpg", 1280, 720, 4);
+        assert_eq(len(l), 16);
+        assert_eq(l[0], "-loglevel");
+        assert_eq(l[2], "-f");
+        assert_eq(l[3], "x11grab");
+        assert_eq(l[4], "-framerate");
+        assert_eq(l[5], "4");
+        assert_eq(l[6], "-video_size");
+        assert_eq(l[7], "1280x720");
+        assert_eq(l[8], "-i");
+        assert_eq(l[9], ":0.0");
+        assert_eq(l[15], "/tmp/f.jpg");
+        assert_eq(len(screen.worker_argv("macos", "s", "f", 1280, 720, 4)), 0);
+        assert_eq(len(screen.worker_argv("plan9", "s", "f", 1280, 720, 4)), 0);
+    });
+
+    tc.case("target_fps clamps overrides; frame path sits under home/staging", fn(_ctx) {
+        let c = actions.preview_ctx();
+        assert_eq(screen.target_fps(c), screen.SCREEN_FPS);
+        c["screen_fps"] = 8;
+        assert_eq(screen.target_fps(c), 8);
+        c["screen_fps"] = 99;
+        assert_eq(screen.target_fps(c), screen.SCREEN_FPS);
+        c["screen_fps"] = 0;
+        assert_eq(screen.target_fps(c), screen.SCREEN_FPS);
+        c["screen_fps"] = 3;
+        assert_eq(screen.target_fps(c), 3);
+        assert(screen.frame_path_for(c).ends_with("staging/screen_frame.jpg"), screen.frame_path_for(c));
+        assert_eq(screen.reason_hint("desktop").contains("stopped from the PC"), true);
+        assert_eq(screen.reason_hint("locked").contains("PC is locked"), true);
+        assert_eq(screen.reason_hint("revoked").contains("revoked"), true);
+    });
+
+    // ---- consent + sessions (fake capture backend) --------------------------
+
+    let ts = test_suite("consent + sessions");
+
+    ts.case("start without consent is pending, reuses the request, and captures nothing", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "consent_pending");
+        let s = fake_sess("s1");
+        let r = screen.start(c, s, map(), 1000);
+        assert_eq(r["ok"], true);
+        assert_eq(r["state"], "pending");
+        assert_eq(r["expires_in_ms"], screen.CONSENT_TIMEOUT_MS);
+        assert_eq(len(c["consents"]), 1);
+        assert_eq(c["consents"][0]["device"], "Pixel 9");
+        assert_eq(c["consents"][0]["id"], r["id"]);
+        // second start while pending reuses the same request id
+        let r2 = screen.start(c, s, map(), 1500);
+        assert_eq(r2["state"], "pending");
+        assert_eq(r2["id"], r["id"]);
+        assert_eq(len(c["consents"]), 1);
+        // nothing is captured while pending
+        assert_eq(screen.tick(c, 2000), 0);
+        assert_eq(int(c["cap"]["n"]), 0);
+        let st = screen.session_status(c, s, 2000);
+        assert_eq(st["state"], "pending");
+        assert_eq(st["ok"], true);
+        // stop cancels the pending request
+        let stp = screen.stop(c, s, map(), 2100);
+        assert_eq(stp["ok"], true);
+        assert_eq(stp["stopped"], false);
+        assert_eq(stp["cancelled"], 1);
+        assert_eq(len(c["screen_pending"]), 0);
+    });
+
+    ts.case("desktop allow starts capture once; same session restart skips consent", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "consent_allow");
+        let s = fake_sess("s1");
+        reg_sess(c, "s1");
+        let r = screen.start(c, s, map(), 1000);
+        let rid = r["id"];
+        let a = screen.resolve_consent(c, rid, true, 1100);
+        assert_eq(a["ok"], true);
+        assert_eq(a["allowed"], true);
+        assert_eq(a["session"] != "", true);
+        assert_eq(len(c["screen_sessions"]), 1);
+        let st = screen.session_status(c, s, 1200);
+        assert_eq(st["state"], "active");
+        // desktop got the started event with the device name
+        assert_eq(len(c["events"]), 1);
+        assert_eq(c["events"][0]["active"], true);
+        assert_eq(c["events"][0]["device"], "Pixel 9");
+        assert_eq(c["events"][0]["viewers"], 1);
+        // unknown request id is not_found
+        assert_eq(screen.resolve_consent(c, rid, true, 1300)["error"], "not_found");
+        // stop, then start again in the SAME session: no new consent request
+        screen.stop(c, s, map(), 1400);
+        assert_eq(len(c["consents"]), 1);
+        let r2 = screen.start(c, s, map(), 1500);
+        assert_eq(r2["state"], "active");
+        assert_eq(r2["already"], false);
+        assert_eq(len(c["consents"]), 1);
+        // already active: idempotent
+        let r3 = screen.start(c, s, map(), 1600);
+        assert_eq(r3["state"], "active");
+        assert_eq(r3["already"], true);
+        screen.shutdown(c);
+    });
+
+    ts.case("deny tells the phone, re-ask creates a new request, expiry denies on tick", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "consent_deny");
+        let s = fake_sess("s1");
+        let r = screen.start(c, s, map(), 1000);
+        let d = screen.resolve_consent(c, r["id"], false, 1100);
+        assert_eq(d["ok"], true);
+        assert_eq(d["allowed"], false);
+        assert_eq(len(c["screen_sessions"]), 0);
+        assert_eq(screen.session_status(c, s, 1150)["state"], "denied");
+        // asking again creates a fresh request
+        let r2 = screen.start(c, s, map(), 1200);
+        assert_eq(r2["state"], "pending");
+        assert(r2["id"] != r["id"]);
+        // unanswered request expires after CONSENT_TIMEOUT_MS (strictly past expires_at)
+        assert_eq(screen.tick(c, 1200 + screen.CONSENT_TIMEOUT_MS), 0);
+        assert_eq(len(c["screen_pending"]), 1);
+        assert_eq(screen.tick(c, 1200 + screen.CONSENT_TIMEOUT_MS + 1), 0);
+        assert_eq(len(c["screen_pending"]), 0);
+        assert_eq(screen.session_status(c, s, 1200 + screen.CONSENT_TIMEOUT_MS + 2)["state"], "denied");
+        let pairs = audit_pairs(c, 10);
+        let joined = pairs.join("|");
+        assert(joined.contains("screen.consent:Pixel 9 denied"), joined);
+        assert(joined.contains("screen.consent:Pixel 9 expired"), joined);
+        // answering an expired request is not_found
+        assert_eq(screen.resolve_consent(c, r2["id"], true, 1200 + screen.CONSENT_TIMEOUT_MS + 3)["error"], "not_found");
+    });
+
+    ts.case("tick sends frames at the fps interval, broadcasts to every viewer, and audits no frame content", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "pacing");
+        let s = fake_sess("s1");
+        reg_sess(c, "s1");
+        let r = screen.start(c, s, map(), 1000);
+        screen.resolve_consent(c, r["id"], true, 1000);
+        // first tick sends immediately (last_grab == 0)
+        assert_eq(screen.tick(c, 1000), 1);
+        assert_eq(len(c["frames"]), 1);
+        assert_eq(c["frames"][0]["sid"], "s1");
+        assert_eq(c["frames"][0]["len"], 3); // "JF1"
+        // 100 ms later: inside the 250 ms interval -> nothing
+        assert_eq(screen.tick(c, 1100), 0);
+        // 250 ms after the last grab -> next frame
+        assert_eq(screen.tick(c, 1250), 1);
+        assert_eq(c["frames"][1]["len"], 3); // "JF2"
+        let rec = c["screen_sessions"]["s1"];
+        assert_eq(rec["frames"], 2);
+        assert_eq(rec["last_size"], 3);
+        assert_eq(rec["capture_ms"], 40);
+        // a second viewer joins: one capture feeds both sessions
+        let s2 = fake_sess("s2");
+        c["sessions"]["s2"] = map("id", "s2", "device_id", "dev_phone", "scopes", "files,remote,screen_view,power", "conn", null, "kind", "ws", "created_at", 1000, "last_seen", unix_ms(), "active", true);
+        let r2 = screen.start(c, s2, map(), 1300);
+        screen.resolve_consent(c, r2["id"], true, 1300);
+        let before = int(c["cap"]["n"]);
+        assert_eq(screen.tick(c, 1500), 2);
+        assert_eq(int(c["cap"]["n"]) - before, 1);
+        assert_eq(len(c["frames"]), 4);
+        let st = screen.status(c, 2000);
+        assert_eq(st["active"], true);
+        assert_eq(st["viewers"], 2);
+        assert_eq(st["width"], 1280);
+        assert_eq(st["height"], 720);
+        assert_eq(st["fps_cap"], 4);
+        assert(st["fps"] >= 1, string(st["fps"]));
+        assert_eq(st["bytes_per_frame"], 3);
+        // audit only carries counters, never frame bytes
+        let joined = audit_pairs(c, 20).join("|");
+        assert(joined.contains("screen.start:Pixel 9 backend=fake via=consent 1280x720@4"), joined);
+        assert(not joined.contains("JF"), joined);
+        screen.shutdown(c);
+        assert_eq(len(c["screen_sessions"]), 0);
+        assert_eq(len(c["screen_pending"]), 0);
+        let stops = audit_pairs(c, 8).join("|");
+        assert(stops.contains("screen.stop:Pixel 9 reason=shutdown frames="), stops);
+        // Step 05 metrics row: counters and timings only, never frame content.
+        assert(stops.contains("screen.session:{\"event\":\"screen.session\""), stops);
+        assert(stops.contains("\"width\":1280,\"height\":720"), stops);
+        assert(stops.contains("\"capture_ms\":40"), stops);
+        assert(not stops.contains("JF"), stops);
+    });
+
+    ts.case("lock screen stops capture and says so; pairing window pauses frames", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "lock_pause");
+        let s = fake_sess("s1");
+        reg_sess(c, "s1");
+        let r = screen.start(c, s, map(), 1000);
+        screen.resolve_consent(c, r["id"], true, 1000);
+        // pairing window open: capture paused (no frames, no capture calls)
+        c["window"] = map("token", "t", "code", "123456", "opened_at", 900, "expires_at", 999999);
+        assert_eq(screen.tick(c, 1000), 0);
+        assert_eq(int(c["cap"]["n"]), 0);
+        assert_eq(screen.status(c, 1050)["active"], true);
+        c["window"] = null;
+        assert_eq(screen.tick(c, 1200), 1);
+        // lock screen detected -> session stops with reason locked
+        c["cap"]["locked"] = true;
+        assert_eq(screen.tick(c, 1500), 0);
+        assert_eq(len(c["screen_sessions"]), 0);
+        assert_eq(len(c["screen_consents"]), 0);
+        let last = c["events"][len(c["events"]) - 1];
+        assert_eq(last["active"], false);
+        assert_eq(last["reason"], "locked");
+        let pairs = audit_pairs(c, 6).join("|");
+        assert(pairs.contains("screen.stop:Pixel 9 reason=locked frames=1"), pairs);
+        // after a lock stop the next start asks the PC again
+        c["cap"]["locked"] = false;
+        let r2 = screen.start(c, s, map(), 2000);
+        assert_eq(r2["state"], "pending");
+        screen.shutdown(c);
+    });
+
+    ts.case("repeated capture failures stop the session instead of looping forever", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "failures");
+        let s = fake_sess("s1");
+        reg_sess(c, "s1");
+        let r = screen.start(c, s, map(), 1000);
+        screen.resolve_consent(c, r["id"], true, 1000);
+        c["cap"]["fail"] = true;
+        let t = 1000;
+        for _i in 0..(screen.MAX_ERRORS - 1) {
+            t = t + 300;
+            assert_eq(screen.tick(c, t), 0);
+            assert_eq(len(c["screen_sessions"]), 1);
+        }
+        t = t + 300;
+        assert_eq(screen.tick(c, t), 0);
+        assert_eq(len(c["screen_sessions"]), 0);
+        let pairs = audit_pairs(c, 5).join("|");
+        assert(pairs.contains("reason=capture_failed"), pairs);
+        screen.shutdown(c);
+    });
+
+    ts.case("capture pending (no new frame yet) keeps the session alive and is not an error", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "pending");
+        let s = fake_sess("s1");
+        reg_sess(c, "s1");
+        let r = screen.start(c, s, map(), 1000);
+        screen.resolve_consent(c, r["id"], true, 1000);
+        assert_eq(screen.tick(c, 1000), 1);
+        c["cap"]["pending"] = true;
+        let t = 1000;
+        // far more ticks than MAX_ERRORS: a stalled capture must not stop the session
+        for _i in 0..(screen.MAX_ERRORS + 4) {
+            t = t + 300;
+            assert_eq(screen.tick(c, t), 0);
+            assert_eq(len(c["screen_sessions"]), 1);
+        }
+        let rec = c["screen_sessions"]["s1"];
+        assert_eq(rec["errors"], 0);
+        assert_eq(rec["frames"], 1);
+        // a new frame after the stall is delivered again
+        c["cap"]["pending"] = false;
+        assert_eq(screen.tick(c, t + 300), 1);
+        assert_eq(int(c["screen_sessions"]["s1"]["frames"]), 2);
+        screen.shutdown(c);
+    });
+
+    ts.case("stop paths: phone stop, disconnect, revoke, desktop stop all end capture and drop consent", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "stops");
+        let s1 = fake_sess("s1");
+        reg_sess(c, "s1");
+        let r1 = screen.start(c, s1, map(), 1000);
+        screen.resolve_consent(c, r1["id"], true, 1000);
+        assert_eq(screen.tick(c, 1000), 1);
+        // phone screen.stop
+        let st = screen.stop(c, s1, map(), 1100);
+        assert_eq(st["stopped"], true);
+        assert_eq(st["frames"], 1);
+        assert_eq(screen.tick(c, 1400), 0);
+        assert_eq(screen.on_session_closed(c, "s1", "disconnect", 1500), false);
+        assert_eq(len(c["screen_consents"]), 0);
+
+        // disconnect with an active session
+        let s2 = fake_sess("s2");
+        reg_sess(c, "s2");
+        let r2 = screen.start(c, s2, map(), 2000);
+        screen.resolve_consent(c, r2["id"], true, 2000);
+        assert_eq(screen.on_session_closed(c, "s2", "disconnect", 2100), true);
+        assert_eq(len(c["screen_sessions"]), 0);
+        let ev = c["events"][len(c["events"]) - 1];
+        assert_eq(ev["reason"], "disconnect");
+
+        // device revoke
+        let s3 = fake_sess("s3");
+        reg_sess(c, "s3");
+        let r3 = screen.start(c, s3, map(), 3000);
+        screen.resolve_consent(c, r3["id"], true, 3000);
+        assert_eq(screen.stop_for_device(c, "dev_phone", "revoked", 3100), 1);
+        assert_eq(len(c["screen_sessions"]), 0);
+        assert_eq(len(c["screen_consents"]), 0);
+        assert(audit_pairs(c, 4).join("|").contains("reason=revoked"), audit_pairs(c, 4).join("|"));
+
+        // desktop stop ends every viewer
+        let s4 = fake_sess("s4");
+        reg_sess(c, "s4");
+        let r4 = screen.start(c, s4, map(), 4000);
+        screen.resolve_consent(c, r4["id"], true, 4000);
+        let all = screen.stop_all(c, "desktop", 4100);
+        assert_eq(all["ok"], true);
+        assert_eq(all["stopped"], 1);
+        assert_eq(len(c["screen_sessions"]), 0);
+        assert_eq(len(c["screen_consents"]), 0);
+    });
+
+    ts.case("frame file is deleted on shutdown and on stop; pending cancel cleans up", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "cleanup");
+        let fp = screen.frame_path_for(c);
+        let w = write_bytes(fp, bytes("jpeg-bytes-here"));
+        assert(w.is_ok());
+        assert_eq(file_exists(fp), true);
+        c["screen_frame_path"] = fp;
+        screen.shutdown(c);
+        assert_eq(file_exists(fp), false);
+        // stopping a pending request leaves no worker and no frame file
+        let s = fake_sess("s1");
+        reg_sess(c, "s1");
+        let r = screen.start(c, s, map(), 1000);
+        screen.resolve_consent(c, r["id"], true, 1000);
+        assert_eq(screen.tick(c, 1000), 1);
+        let fp2 = screen.frame_path_for(c);
+        let w2 = write_bytes(fp2, bytes("leftover"));
+        assert(w2.is_ok());
+        screen.stop(c, s, map(), 1100);
+        assert_eq(file_exists(fp2), false);
+        assert_eq(c["screen_worker"], null);
+        assert_eq(c["screen_backend"], "");
+    });
+
+    // ---- rpc + contract + state ---------------------------------------------
+
+    let tr = test_suite("rpc + contract");
+
+    tr.case("screen.* requires the screen_view scope", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "scope");
+        seed_device(c, "dev_files", "Old Phone", ["files"]);
+        let env = gateway.make_env(c);
+        let s_files = map("id", "sf", "device_id", "dev_files", "scopes", "files", "active", true, "last_seen", unix_ms());
+        let r = rpc_call(s_files, env, "1", "screen.start", map());
+        assert_eq(r["envelope_error"]["code"], "scope_denied");
+        let s_view = map("id", "sv", "device_id", "dev_phone", "scopes", "files,screen_view", "active", true, "last_seen", unix_ms());
+        let ok = rpc_call(s_view, env, "2", "screen.start", map());
+        assert_eq(ok["result"]["state"], "pending");
+        let st = rpc_call(s_view, env, "3", "screen.status", map());
+        assert_eq(st["result"]["state"], "pending");
+        let stop = rpc_call(s_view, env, "4", "screen.stop", map());
+        assert_eq(stop["result"]["cancelled"], 1);
+    });
+
+    tr.case("RPC flow: start pending -> desktop consent allow -> active -> stop", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "rpc_flow");
+        let env = gateway.make_env(c);
+        let s = map("id", "sv1", "device_id", "dev_phone", "scopes", "files,remote,screen_view,power", "active", true, "last_seen", unix_ms());
+        reg_sess(c, "sv1");
+        let start = rpc_call(s, env, "1", "screen.start", map());
+        assert_eq(start["result"]["ok"], true);
+        assert_eq(start["result"]["state"], "pending");
+        let rid = start["result"]["id"];
+        let allow = actions.handle_screen_consent(c, map("id", rid, "allow", true));
+        assert_eq(allow["ok"], true);
+        assert_eq(allow["allowed"], true);
+        let st = rpc_call(s, env, "2", "screen.status", map());
+        assert_eq(st["result"]["state"], "active");
+        assert_eq(st["result"]["width"], 1280);
+        assert_eq(st["result"]["fps"], 4);
+        let stop = rpc_call(s, env, "3", "screen.stop", map());
+        assert_eq(stop["result"]["stopped"], true);
+        let st2 = rpc_call(s, env, "4", "screen.status", map());
+        assert_eq(st2["result"]["state"], "approved");
+        // bad consent args
+        let bad = actions.handle_screen_consent(c, map("allow", true));
+        assert_eq(bad["error"], "bad_request");
+        let gone = actions.handle_screen_consent(c, map("id", "sc_missing", "allow", false));
+        assert_eq(gone["error"], "not_found");
+        screen.shutdown(c);
+    });
+
+    tr.case("system.info.screen + app_state.screen + contract entries + preview ctx", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "state");
+        let env = gateway.make_env(c);
+        let s = map("id", "sv1", "device_id", "dev_phone", "scopes", "files,remote,screen_view,power", "active", true, "last_seen", unix_ms());
+        let info = rpc_call(s, env, "1", "system.info", map());
+        let sc = info["result"]["screen"];
+        assert_eq(sc["width"], 1280);
+        assert_eq(sc["height"], 720);
+        assert_eq(sc["fps"], 4);
+        assert(sc.has("available"), json_write(sc));
+        let st = actions.app_state(c);
+        let ss = st["screen"];
+        assert_eq(ss["active"], false);
+        assert_eq(ss["viewers"], 0);
+        assert_eq(ss["width"], 1280);
+        assert_eq(ss["consent_ms"], screen.CONSENT_TIMEOUT_MS);
+        assert_eq(len(ss["sessions"]), 0);
+        assert_eq(len(ss["pending"]), 0);
+        assert(contract.is_invoke("screen.stop"));
+        assert(contract.is_invoke("screen.consent"));
+        assert(contract.is_event("screen.state"));
+        assert(contract.is_event("screen.request"));
+        assert(not contract.is_event("screen.consent"));
+        // preview ctx has the screen keys and a safe stop_all
+        let p = actions.preview_ctx();
+        let pr = screen.stop_all(p, "desktop", 1000);
+        assert_eq(pr["ok"], true);
+        assert_eq(pr["stopped"], 0);
+        assert_eq(actions.app_state(p)["screen"]["active"], false);
+        assert_eq(actions.handle_screen_stop(p, map())["stopped"], 0);
+        screen.shutdown(p);
+    });
+
+    tr.case("desktop stop handler ends live sessions (app.state reflects it)", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "desktop_stop");
+        let s = fake_sess("s1");
+        reg_sess(c, "s1");
+        let r = screen.start(c, s, map(), 1000);
+        screen.resolve_consent(c, r["id"], true, 1000);
+        assert_eq(actions.app_state(c)["screen"]["active"], true);
+        let out = actions.handle_screen_stop(c, map());
+        assert_eq(out["ok"], true);
+        assert_eq(out["stopped"], 1);
+        assert_eq(actions.app_state(c)["screen"]["active"], false);
+    });
+
+    let a = tc.done();
+    let b = ts.done();
+    let c1 = tr.done();
+    if a != 0 or b != 0 or c1 != 0 { return 1; }
+    return 0;
+}

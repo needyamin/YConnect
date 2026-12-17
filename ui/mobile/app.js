@@ -166,6 +166,7 @@
     power: { ticket: null, action: null, deadline: 0, ttl: 10000, busy: false, last: '', lastTicket: null },
     wake: { busy: false, targetId: null, targetName: '', until: 0, timer: null, pollTimer: null, timedOut: false, last: '' },
     remote: { active: false, backend: '', since: 0, busy: false, mods: [], sent: 0, lastEnded: '', lastError: '' },
+    sv: { state: 'idle', mode: 'view', busy: false, frames: 0, bytes: 0, fps: 0, frameTimes: [], lastFrameAt: 0, since: 0, width: 1280, height: 720, fpsCap: 4, imgUrl: null, error: '', stalled: false, timer: null, reqId: '' },
     sheetOpen: false,
     toastTimer: null, renderQueued: false
   };
@@ -261,6 +262,11 @@
 
   function showScreen(name) {
     if (!S.pc && name !== 'pair') name = 'pair';
+    // Leaving the Remote tab ends screen view immediately (never keep
+    // streaming a PC screen in the background of another tab).
+    if (S.screen === 'remote' && name !== 'remote' && (S.sv.state === 'active' || S.sv.state === 'pending')) {
+      svStop(true);
+    }
     S.screen = name;
     if (name === 'remote') renderRemote();
     $$('.screen').forEach(function (sec) { sec.hidden = sec.dataset.screen !== name; });
@@ -816,6 +822,284 @@
   }
   function onPowerCancelled(p) { if (p && S.power.ticket && p.ticket === S.power.ticket) onPowerDone(p); }
 
+  // ---------------------------------------------------------------- screen view (Phase 9)
+
+  function screenCaps() {
+    var s = (S.info && S.info.screen) || null;
+    if (s) return s;
+    return { available: true, backend: '', width: 1280, height: 720, fps: 4, reason: '' };
+  }
+  function screenAvailable() {
+    if (!S.info) return true;
+    return screenCaps().available !== false;
+  }
+  function svWhy() {
+    if (!S.pc) return 'Pair a PC first.';
+    if (S.conn !== 'online') return 'Not connected to the PC — screen view needs a live connection.';
+    if (!hasScope('screen_view')) return 'Screen view is off for this phone. On the PC open YConnect \u2192 Devices \u2192 Manage \u2192 turn on Screen view (it is never granted at pairing).';
+    if (!screenAvailable()) return screenCaps().reason || 'Screen view is not available on this PC.';
+    return '';
+  }
+  function svStateWord() {
+    var st = S.sv.state;
+    if (st === 'active') return 'LIVE';
+    if (st === 'pending' || st === 'starting') return 'Waiting';
+    if (st === 'denied') return 'Denied';
+    if (st === 'error') return 'Error';
+    return 'Off';
+  }
+  function svClearTimers() {
+    if (S.sv.timer) { clearInterval(S.sv.timer); S.sv.timer = null; }
+  }
+  function svStartTimers() {
+    svClearTimers();
+    S.sv.timer = setInterval(svWatch, 400);
+  }
+  function svRevokeImg() {
+    if (S.sv.imgUrl) { try { URL.revokeObjectURL(S.sv.imgUrl); } catch (e) { } S.sv.imgUrl = null; }
+    var img = $('svImg');
+    if (img) { try { img.removeAttribute('src'); } catch (e) { } }
+  }
+  function svReset(reason, extraHint) {
+    var was = S.sv.state === 'active' || S.sv.state === 'pending';
+    svClearTimers();
+    svRevokeImg();
+    S.sv.state = 'idle';
+    S.sv.busy = false;
+    S.sv.frames = 0;
+    S.sv.bytes = 0;
+    S.sv.fps = 0;
+    S.sv.frameTimes = [];
+    S.sv.lastFrameAt = 0;
+    S.sv.reqId = '';
+    S.sv.error = '';
+    if (reason !== 'stalled') S.sv.stalled = false;
+    if (was) {
+      if (reason === 'offline') toast('Screen view stopped — connection lost');
+      else if (reason === 'server') toast(extraHint || 'Screen view stopped');
+      else if (reason === 'denied') toast(extraHint || 'Screen view was declined on the PC');
+      else if (reason === 'user') toast('Screen view stopped');
+    }
+    renderScreenView();
+  }
+  function svActivate(p) {
+    S.sv.state = 'active';
+    S.sv.busy = false;
+    S.sv.stalled = false;
+    S.sv.error = '';
+    S.sv.since = (p && p.since) || Date.now();
+    S.sv.width = Number((p && p.width) || screenCaps().width) || 1280;
+    S.sv.height = Number((p && p.height) || screenCaps().height) || 720;
+    S.sv.fpsCap = Number((p && p.fps) || screenCaps().fps) || 4;
+    S.sv.frames = 0;
+    S.sv.bytes = 0;
+    S.sv.fps = 0;
+    S.sv.frameTimes = [];
+    S.sv.lastFrameAt = Date.now();
+    svStartTimers();
+    renderScreenView();
+  }
+  function svStart() {
+    if (S.sv.busy) return;
+    if (S.sv.state === 'active' || S.sv.state === 'pending') return;
+    var why = svWhy();
+    if (why) { toast(why); renderScreenView(); return; }
+    S.sv.busy = true;
+    S.sv.stalled = false;
+    S.sv.error = '';
+    S.sv.state = 'starting';
+    renderScreenView();
+    rpc('screen.start', {}, 20000).then(function (r) {
+      S.sv.busy = false;
+      if (!r || r.ok === false) {
+        S.sv.state = 'error';
+        S.sv.error = (r && r.hint) || 'Could not start screen view';
+        toast(S.sv.error);
+        renderScreenView();
+        return;
+      }
+      if (r.state === 'pending') {
+        S.sv.state = 'pending';
+        S.sv.reqId = String(r.id || '');
+        renderScreenView();
+        return;
+      }
+      if (r.state === 'active') {
+        svActivate(r);
+        toast('Screen view live — ' + pcName());
+        return;
+      }
+      S.sv.state = 'error';
+      S.sv.error = 'Unexpected answer from the PC';
+      renderScreenView();
+    }).catch(function (e) {
+      S.sv.busy = false;
+      S.sv.state = 'error';
+      S.sv.error = errText(e);
+      toast(S.sv.error);
+      renderScreenView();
+    });
+  }
+  function svStop(silent) {
+    if (S.sv.state !== 'active' && S.sv.state !== 'pending') return;
+    if (S.sv.busy) return;
+    S.sv.busy = true;
+    renderScreenView();
+    rpc('screen.stop', {}, 6000).then(function () {
+      svReset(silent ? 'silent' : 'user');
+    }).catch(function () {
+      svReset('offline');
+    });
+  }
+  function onScreenState(p) {
+    if (!p) return;
+    if (p.state === 'active') {
+      if (S.sv.state === 'pending' || S.sv.state === 'starting') {
+        svActivate(p);
+        toast('Screen view allowed — live');
+      }
+      return;
+    }
+    if (p.state === 'stopped') {
+      if (S.sv.state === 'active' || S.sv.state === 'pending') {
+        svReset(p.reason === 'user' ? 'silent' : 'server', p.hint || 'Screen view stopped');
+      }
+      return;
+    }
+    if (p.state === 'denied') {
+      if (S.sv.state === 'pending' || S.sv.state === 'starting') {
+        S.sv.state = 'denied';
+        S.sv.busy = false;
+        S.sv.reqId = '';
+        S.sv.error = p.hint || 'The PC user declined screen view.';
+        toast(S.sv.error);
+        renderScreenView();
+      }
+    }
+  }
+  function onScreenFrame(blob) {
+    if (S.sv.state !== 'active' || !blob) return;
+    var url;
+    try { url = URL.createObjectURL(blob); } catch (e) { return; }
+    var img = $('svImg');
+    if (img) img.src = url;
+    if (S.sv.imgUrl) { try { URL.revokeObjectURL(S.sv.imgUrl); } catch (e) { } }
+    S.sv.imgUrl = url;
+    var now = Date.now();
+    S.sv.frames++;
+    S.sv.bytes += (typeof blob.size === 'number' ? blob.size : 0);
+    S.sv.lastFrameAt = now;
+    S.sv.frameTimes.push(now);
+    while (S.sv.frameTimes.length > 1 && now - S.sv.frameTimes[0] > 2500) S.sv.frameTimes.shift();
+    if (S.sv.frameTimes.length > 1) {
+      var span = now - S.sv.frameTimes[0];
+      S.sv.fps = span > 0 ? Math.round((S.sv.frameTimes.length - 1) * 10000 / span) / 10 : 0;
+    }
+    paintSvStats();
+  }
+  function svWatch() {
+    if (S.sv.state !== 'active') return;
+    var age = Date.now() - S.sv.lastFrameAt;
+    if (age >= 5000 && !S.sv.stalled) {
+      S.sv.stalled = true;
+      svClearTimers();
+      svRevokeImg();
+      S.sv.state = 'idle';
+      S.sv.busy = false;
+      S.sv.frames = 0;
+      S.sv.fps = 0;
+      S.sv.lastFrameAt = 0;
+      toast('Screen stream stalled — stopping capture on the PC');
+      rpc('screen.stop', {}, 6000).catch(function () { });
+      renderScreenView();
+      return;
+    }
+    paintSvStats();
+  }
+  function paintSvStats() {
+    var st = $('svStats'), tag = $('svTag');
+    if (!st) return;
+    if (S.sv.state !== 'active') { st.hidden = true; return; }
+    var age = Math.max(0, Date.now() - S.sv.lastFrameAt);
+    var ageTxt = age < 1000 ? Math.round(age) + ' ms' : (age / 1000).toFixed(1) + ' s';
+    st.hidden = false;
+    st.textContent = S.sv.fps.toFixed(1) + ' fps \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height + ' \u00b7 ' + S.sv.frames + ' frame' + (S.sv.frames === 1 ? '' : 's') + ' \u00b7 last frame ' + ageTxt + ' ago \u00b7 ' + fmtBytes(S.sv.bytes);
+    if (tag) {
+      if (S.sv.frames === 0) tag.textContent = 'WAITING FOR FIRST FRAME \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height;
+      else tag.textContent = 'LIVE \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height + ' \u00b7 ' + S.sv.fps.toFixed(1) + ' fps';
+    }
+  }
+  function setSvMode(mode) {
+    if (mode !== 'view' && mode !== 'control') return;
+    if (mode === 'control' && !S.remote.active) {
+      toast('Start remote control first — Control needs an active remote session.');
+      return;
+    }
+    S.sv.mode = mode;
+    renderRemote();
+  }
+  function renderScreenView() {
+    if (!$('svCard')) return;
+    var chip = $('svChip'), sub = $('svSub'), stage = $('svStage'), msg = $('svMsg');
+    var stats = $('svStats'), stalled = $('svStalled'), startBtn = $('svStartBtn'), stopBtn = $('svStopBtn');
+    var card = $('svCard'), modeNote = $('svModeNote');
+    var state = S.sv.state;
+    var active = state === 'active';
+    var pending = state === 'pending' || state === 'starting';
+    var why = svWhy();
+    var can = !why;
+    if (card) card.classList.toggle('live', active);
+    if (chip) {
+      chip.textContent = svStateWord();
+      var ccls = 'chip ';
+      if (active) ccls += 'live';
+      else if (state === 'error' || state === 'denied') ccls += 'warn';
+      else ccls += 'muted';
+      chip.className = ccls;
+    }
+    if (sub) {
+      if (active) sub.textContent = 'Live from ' + pcName() + ' — ' + S.sv.width + '\u00d7' + S.sv.height + ' JPEG, up to ' + S.sv.fpsCap + ' fps';
+      else if (state === 'pending') sub.textContent = 'Waiting for you to allow screen view on ' + pcName() + '\u2026';
+      else if (state === 'starting') sub.textContent = 'Asking ' + pcName() + '\u2026';
+      else if (state === 'denied') sub.textContent = 'Declined on the PC';
+      else if (state === 'error') sub.textContent = 'Could not start screen view';
+      else if (!can) sub.textContent = 'Unavailable';
+      else sub.textContent = 'Off — nothing is captured until you tap Show PC screen';
+    }
+    if (stage) stage.hidden = !active;
+    if (stalled) stalled.hidden = !S.sv.stalled;
+    if (msg) {
+      var mtext = '', mcls = '';
+      if (active) { mtext = ''; }
+      else if (pending) { mtext = state === 'pending' ? 'Allow it on the PC: a prompt appeared there. Nothing is captured until the PC user taps Allow.' : 'Contacting the PC\u2026'; }
+      else if (state === 'denied' || state === 'error') { mtext = S.sv.error || 'Screen view could not start.'; mcls = 'err'; }
+      else if (!can) { mtext = why; mcls = 'warn'; }
+      else if (S.sv.stalled) { mtext = 'Tap Show PC screen to try again.'; }
+      msg.hidden = !mtext;
+      msg.className = 'sv-msg ' + mcls;
+      msg.textContent = mtext;
+    }
+    if (stats) { if (!active) stats.hidden = true; else paintSvStats(); }
+    if (startBtn) {
+      startBtn.hidden = active || pending;
+      startBtn.disabled = !!why || S.sv.busy;
+      startBtn.innerHTML = '<svg class="ic"><use href="#i-eye"/></svg> ' + (state === 'denied' || state === 'error' || S.sv.stalled ? 'Try again' : 'Show PC screen');
+    }
+    if (stopBtn) {
+      stopBtn.hidden = !(active || pending);
+      stopBtn.disabled = S.sv.busy;
+    }
+    $$('#svMode button').forEach(function (b) {
+      var on = b.dataset.svmode === S.sv.mode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (modeNote) {
+      if (S.sv.mode === 'control') modeNote.textContent = 'Control mode — the trackpad, keys and paste below drive ' + pcName() + '.';
+      else modeNote.textContent = 'View only — switch to Control (needs an active remote session) to use the trackpad and keys.';
+    }
+  }
+
   // ---------------------------------------------------------------- remote control
 
   var PAD_SENS = 1.6;
@@ -831,7 +1115,7 @@
     return remoteCaps().available !== false;
   }
   function remoteCanDrive() {
-    return S.conn === 'online' && hasScope('remote') && remoteAvailable() && S.remote.active;
+    return S.conn === 'online' && hasScope('remote') && remoteAvailable() && S.remote.active && S.sv.mode === 'control';
   }
   function remoteWhy() {
     if (!S.pc) return 'Pair a PC first.';
@@ -883,6 +1167,7 @@
       S.remote.lastEnded = '';
       S.remote.lastError = '';
       S.remote.sent = 0;
+      S.sv.mode = 'control';
       toast('Remote session live — driving ' + pcName());
       renderRemote();
     }).catch(function (e) {
@@ -910,6 +1195,7 @@
     S.remote.active = false;
     S.remote.mods = [];
     S.remote.busy = false;
+    S.sv.mode = 'view';
     cancelPadGesture();
     if (!was) { renderRemote(); return; }
     S.remote.lastEnded = reason || 'ended';
@@ -970,6 +1256,7 @@
 
   function renderRemote() {
     if (!$('remoteStatus')) return;
+    renderScreenView();
     var online = S.conn === 'online';
     var available = remoteAvailable();
     var active = S.remote.active;
@@ -1011,7 +1298,12 @@
     if (pb) pb.disabled = !drive || S.remote.busy;
     var pad = $('trackpad'), lab = $('tpLabel');
     if (pad) pad.classList.toggle('live', drive);
-    if (lab) lab.textContent = drive ? 'LIVE · drag, tap, two-finger scroll' : (online ? 'Start remote control to use the trackpad' : 'Not connected to the PC');
+    if (lab) {
+      if (drive) lab.textContent = 'LIVE · drag, tap, two-finger scroll';
+      else if (!online) lab.textContent = 'Not connected to the PC';
+      else if (active) lab.textContent = 'View only — switch to Control to use the trackpad';
+      else lab.textContent = 'Start remote control to use the trackpad';
+    }
   }
 
   function cancelPadGesture() {
@@ -1253,6 +1545,7 @@
     S.ws = null; S.wsOpen = false;
     failAllPending({ code: 'offline', hint: 'Connection closed' });
     if (S.remote.active || S.remote.busy) remoteEnded('offline');
+    if (S.sv.state === 'active' || S.sv.state === 'pending' || S.sv.state === 'starting') svReset('offline');
     if (S.pendingPair) {
       if (S.pairFailed) { setConn('pair_error'); return; }
       S.pairTries++;
@@ -1299,7 +1592,8 @@
 
   function onMessage(ev) {
     if (typeof ev.data !== 'string') {
-      // Binary frames are reserved for screen view (Phase 9); ignore for now.
+      // Binary WS frames are JPEG screen-view frames (Phase 9).
+      onScreenFrame(ev.data);
       return;
     }
     var m;
@@ -1781,6 +2075,7 @@
     if (method === 'power.done') { onPowerDone(params); return; }
     if (method === 'power.cancelled') { onPowerCancelled(params); return; }
     if (method === 'remote.ended') { remoteEnded((params && params.reason) || 'ended'); return; }
+    if (method === 'screen.state') { onScreenState(params); return; }
   }
 
   // ---------------------------------------------------------------- toast + boot
@@ -1875,6 +2170,10 @@
       if (t.closest('#remoteStartBtn')) { remoteStart(); return; }
       if (t.closest('#remoteStopBtn')) { remoteStop(); return; }
       if (t.closest('#remotePasteBtn')) { remotePaste(); return; }
+      if (t.closest('#svStartBtn')) { svStart(); return; }
+      if (t.closest('#svStopBtn')) { svStop(false); return; }
+      var svm = t.closest('[data-svmode]');
+      if (svm) { setSvMode(svm.dataset.svmode); return; }
       var rclick = t.closest('[data-remote-click]');
       if (rclick) { if (remoteCanDrive()) sendInput('click', { button: rclick.dataset.remoteClick }); return; }
       var rkey = t.closest('[data-remote-key]');
@@ -1942,7 +2241,8 @@
         wsScheme: S.wsScheme, latency: S.latency,
         queue: S.queue.map(function (q) { return { tid: q.tid, state: q.state, done: q.done, total: q.total, paused: q.paused, error: q.error }; }),
         files: S.files.length, sheetOpen: S.sheetOpen, powerAction: S.power.action,
-        remote: { active: S.remote.active, mods: S.remote.mods.slice(), sent: S.remote.sent, backend: S.remote.backend, lastEnded: S.remote.lastEnded }
+        remote: { active: S.remote.active, mods: S.remote.mods.slice(), sent: S.remote.sent, backend: S.remote.backend, lastEnded: S.remote.lastEnded },
+        sv: { state: S.sv.state, mode: S.sv.mode, frames: S.sv.frames, bytes: S.sv.bytes, fps: S.sv.fps, stalled: S.sv.stalled, lastFrameAt: S.sv.lastFrameAt, width: S.sv.width, height: S.sv.height, error: S.sv.error, hasImg: !!S.sv.imgUrl }
       };
     }
   };

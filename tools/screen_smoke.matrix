@@ -1,0 +1,61 @@
+// MANUAL SMOKE (Phase 9, steps 01 + 05): drives the real screen-capture
+// worker through src/node/screen.matrix (no fake capture hook). Frames are
+// read, counted and discarded through a sink hook — nothing is written to
+// disk except the transient frame file the node deletes after every read.
+//
+// Usage:
+//   spid3r run tools/screen_smoke.matrix
+//
+// Prints capability, start/consent result, delivered frames over ~2.2 s at
+// the 4 fps target, frame size, capture latency, computed fps, and proves
+// the frame file is gone after stop.
+
+import "src/gui/actions.matrix" as actions;
+import "src/node/screen.matrix" as screen;
+
+fn main() {
+    let home = "data/_screen_smoke";
+    if is_dir(home) { try { dir_remove(home); } catch (_e) { } }
+    dir_create(home);
+    let c = actions.make_ctx(home);
+    let frames = [];
+    c["screen_emit_frame"] = fn(_sid, data) { frames.push(len(data)); return true; };
+    let sid = "sm_smoke";
+    c["sessions"][sid] = map(
+        "id", sid, "device_id", "dev_smoke", "scopes", "screen_view",
+        "conn", null, "kind", "ws", "created_at", 0, "last_seen", unix_ms(), "active", true
+    );
+    let s = map("id", sid, "device_id", "dev_smoke", "scopes", "screen_view", "active", true, "last_seen", unix_ms());
+    println("caps=" + json_write(screen.capabilities(c)));
+    let r = screen.start(c, s, map(), unix_ms());
+    println("start_state=" + string(r["state"]));
+    if r["state"] != "pending" { println("SMOKE FAIL: expected pending consent"); return 1; }
+    let a = screen.resolve_consent(c, string(r["id"]), true, unix_ms());
+    println("consent=" + json_write(a));
+    if a["ok"] != true { println("SMOKE FAIL: consent did not start capture"); return 1; }
+    let t0 = unix_ms();
+    let sent = 0;
+    let ticks = 0;
+    while unix_ms() - t0 < 2200 {
+        let n = screen.tick(c, unix_ms());
+        sent = sent + n;
+        ticks = ticks + 1;
+        sleep_ms(50);
+    }
+    let st = screen.status(c, unix_ms());
+    let fp = screen.frame_path_for(c);
+    println("frames=" + string(sent) + " ticks=" + string(ticks) + " bytes_per_frame=" + string(st["bytes_per_frame"]) + " capture_ms=" + string(st["capture_ms"]) + " fps=" + string(st["fps"]) + " frame_file_exists=" + string(file_exists(fp)));
+    let stop = screen.stop(c, s, map(), unix_ms());
+    println("stop=" + json_write(stop));
+    let active_after = screen.status(c, unix_ms())["active"];
+    let file_after = file_exists(fp);
+    println("after_stop_active=" + string(active_after) + " frame_file_exists=" + string(file_after));
+    screen.shutdown(c);
+    c["db"].close();
+    if sent < 1 or active_after != false or file_after != false {
+        println("SMOKE FAIL");
+        return 1;
+    }
+    println("SMOKE OK");
+    return 0;
+}

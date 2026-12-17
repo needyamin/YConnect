@@ -14,6 +14,7 @@ import "src/node/identity.matrix" as identity;
 import "src/node/pairing.matrix" as pairing;
 import "src/node/relay.matrix" as relay;
 import "src/node/remote.matrix" as remote;
+import "src/node/screen.matrix" as screen;
 import "src/node/store.matrix" as store;
 import "src/node/transfer.matrix" as transfer;
 
@@ -93,6 +94,18 @@ public fn make_ctx(home: string) -> map {
         "remote_exec", null,
         "clipboard_write", null,
         "on_remote", null,
+        "screen_sessions", map(),
+        "screen_consents", map(),
+        "screen_pending", map(),
+        "screen_lock", mutex(1),
+        "screen_worker", null,
+        "screen_backend", "",
+        "screen_frame_path", "",
+        "screen_last_sig", "",
+        "screen_capture", null,
+        "screen_emit_frame", null,
+        "on_screen", null,
+        "on_screen_consent", null,
         "http_tokens", map(),
         "http_tokens_lock", mutex(1),
         "pwa_listener", null,
@@ -152,6 +165,18 @@ public fn preview_ctx() -> map {
         "remote_exec", null,
         "clipboard_write", null,
         "on_remote", null,
+        "screen_sessions", map(),
+        "screen_consents", map(),
+        "screen_pending", map(),
+        "screen_lock", mutex(1),
+        "screen_worker", null,
+        "screen_backend", "",
+        "screen_frame_path", "",
+        "screen_last_sig", "",
+        "screen_capture", null,
+        "screen_emit_frame", null,
+        "on_screen", null,
+        "on_screen_consent", null,
         "http_tokens", map(),
         "http_tokens_lock", mutex(1),
         "pwa_listener", null,
@@ -463,6 +488,24 @@ public fn handle_remote_stop(ctx: map, _args) -> map {
     return remote.stop_all(ctx, "desktop", unix_ms());
 }
 
+// ---- screen view ------------------------------------------------------------
+
+// screen.stop -> the desktop "Screen is being viewed" banner's Stop button
+// ends every active screen session immediately (the phone gets screen.state).
+public fn handle_screen_stop(ctx: map, _args) -> map {
+    return screen.stop_all(ctx, "desktop", unix_ms());
+}
+
+// screen.consent {id, allow} -> the desktop answers a pending screen-view
+// consent request. allow=true starts the session; allow=false tells the phone.
+public fn handle_screen_consent(ctx: map, args) -> map {
+    let id = arg_str(args, "id");
+    if id == "" { return fail("bad_request", "screen.consent needs a request id"); }
+    let allow = false;
+    if args != null and type_of(args) == "map" and args.has("allow") and args["allow"] == true { allow = true; }
+    return screen.resolve_consent(ctx, id, allow, unix_ms());
+}
+
 // ---- transfers -------------------------------------------------------------
 
 // transfer.offer {target?, paths:[abs...], dest_root?, policy?}
@@ -739,6 +782,7 @@ public fn app_state(ctx: map) -> map {
         "relay", relay.status(ctx, unix_ms()),
         "mac", relay.own_mac(ctx),
         "remote", remote.status(ctx, unix_ms()),
+        "screen", screen.status(ctx, unix_ms()),
         "active_transfers", active
     );
 }

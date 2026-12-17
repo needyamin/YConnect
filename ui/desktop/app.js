@@ -3,9 +3,11 @@
      invoke: app.state, pair.open/allow/cancel, device.list/revoke/scopes,
              transfer.offer/pause/resume/cancel, fs.pick_folder/pick_files,
              power.request/cancel/confirm, power.wol, remote.stop,
+             screen.stop, screen.consent,
              settings.get/set, activity.list, drives.list
      events: app.state, state.changed, pair.pending, pair.closed, device.seen/gone,
              transfer.progress/done/error, power.tick/done, remote.session,
+             screen.state, screen.request,
              audit.appended, files.dropped, toast
    The server is authoritative for expiry, scope checks and power countdowns;
    timers here are display only. */
@@ -20,6 +22,10 @@
     { id: 'remote', title: 'Remote control', desc: 'Trackpad, keyboard, clipboard, media', icon: 'i-mouse' },
     { id: 'power', title: 'Power', desc: 'Lock, sleep, restart, shut down', icon: 'i-power' }
   ];
+  // screen_view is never offered at pairing: it is off by default and can only
+  // be granted later from a device's Manage panel on this PC.
+  var SCREEN_SCOPE = { id: 'screen_view', title: 'Screen view', desc: 'See this PC\u2019s screen on the phone \u2014 asks you here first, every session', icon: 'i-eye' };
+  var DEVICE_SCOPES = SCOPES.concat([SCREEN_SCOPE]);
   var POWER_LABEL = { lock: 'Lock', sleep: 'Sleep', restart: 'Restart', shutdown: 'Shut down' };
   var POWER_VERB = { lock: 'Locking', sleep: 'Sleeping', restart: 'Restarting', shutdown: 'Shutting down' };
   var POWER_DESC = {
@@ -51,6 +57,8 @@
     power: { pending: null, busy: false, needConfirm: false, action: null, error: '', dismissedId: null },
     wake: { busy: false, targetId: null, targetName: '', sentAt: 0, until: 0, timer: null, pollTimer: null, timedOut: false, error: '', last: null },
     remoteStopBusy: false,
+    screenStopBusy: false,
+    screenConsent: { req: null, busy: false, error: '', deadlineLocal: 0 },
     device: { id: null, scopes: [], busy: false, error: '' },
     confirm: { title: '', body: '', okLabel: 'Confirm', danger: false, onOk: null },
     settingsDraft: null,
@@ -153,7 +161,7 @@
     return Math.max(0, Math.min(100, Math.round((d / t) * 100)));
   }
   function actionLabel(action) {
-    return { 'pair.open': 'Pairing window opened', 'pair.allow': 'Device paired', 'pair.cancel': 'Pairing cancelled', 'auth.ok': 'Device connected', 'device.revoke': 'Device revoked', 'device.scopes': 'Scopes changed', 'settings.set': 'Setting changed', 'transfer.offer': 'Transfer offered', 'transfer.accept': 'Transfer started', 'transfer.pause': 'Transfer paused', 'transfer.resume': 'Transfer resumed', 'transfer.cancel': 'Transfer cancelled', 'transfer.done': 'Transfer finished', 'power.request': 'Power requested', 'power.cancel': 'Power cancelled', 'power.lock': 'Lock', 'power.sleep': 'Sleep', 'power.restart': 'Restart', 'power.shutdown': 'Shut down', 'power.wol': 'Wake-on-LAN' };
+    return { 'pair.open': 'Pairing window opened', 'pair.allow': 'Device paired', 'pair.cancel': 'Pairing cancelled', 'auth.ok': 'Device connected', 'device.revoke': 'Device revoked', 'device.scopes': 'Scopes changed', 'settings.set': 'Setting changed', 'transfer.offer': 'Transfer offered', 'transfer.accept': 'Transfer started', 'transfer.pause': 'Transfer paused', 'transfer.resume': 'Transfer resumed', 'transfer.cancel': 'Transfer cancelled', 'transfer.done': 'Transfer finished', 'power.request': 'Power requested', 'power.cancel': 'Power cancelled', 'power.lock': 'Lock', 'power.sleep': 'Sleep', 'power.restart': 'Restart', 'power.shutdown': 'Shut down', 'power.wol': 'Wake-on-LAN', 'screen.start': 'Screen view started', 'screen.stop': 'Screen view stopped', 'screen.consent': 'Screen view consent', 'screen.session': 'Screen view session', 'screen.worker_died': 'Screen capture worker stopped' };
     var a = String(action || '');
     if (a.indexOf('power.') === 0) { return 'Power · ' + a.slice(6); }
     return actionLabel[a] || a;
@@ -216,6 +224,24 @@
     } else if (S.power.pending) {
       S.power.pending = null;
       if (S.modal === 'power') { S.modal = null; }
+    }
+    // Adopt a screen-view consent request that is still pending (window
+    // reopened, or the event arrived before the state refresh).
+    if (s.screen && Array.isArray(s.screen.pending) && s.screen.pending.length > 0) {
+      if (S.modal !== 'screen' && !S.screenConsent.req) {
+        var pr = s.screen.pending[0];
+        S.screenConsent.req = {
+          id: pr.id, device: pr.device || 'A phone', device_id: pr.device_id || '',
+          deadlineLocal: Number(pr.expires_at) || (Date.now() + 60000)
+        };
+        S.screenConsent.busy = false;
+        S.screenConsent.error = '';
+        S.modal = 'screen';
+      }
+    } else if (S.modal === 'screen' && S.screenConsent.req && !S.screenConsent.busy) {
+      // Request vanished on the PC (expired / cancelled): close the prompt.
+      S.screenConsent.req = null;
+      S.modal = null;
     }
     renderChrome();
     renderView();
@@ -307,6 +333,20 @@
         var stopBtn = $('remoteStopBtn');
         if (stopBtn) { stopBtn.disabled = !!S.remoteStopBusy; }
       }
+    }
+    var sb = $('screenBanner');
+    if (sb) {
+      var scr = (st && st.screen) || null;
+      var viewing = !!(scr && scr.active === true);
+      sb.hidden = !viewing;
+      if (viewing) {
+        var who = scr.device || 'A phone';
+        var extra = (Number(scr.viewers) || 1) > 1 ? ' (+' + ((Number(scr.viewers) || 1) - 1) + ' more)' : '';
+        $('screenBannerText').textContent = 'Screen is being viewed by ' + who + extra;
+        var sbtn = $('screenStopBtn');
+        if (sbtn) { sbtn.disabled = !!S.screenStopBusy; }
+      }
+      sb.classList.toggle('stacked', viewing && rb && !rb.hidden);
     }
   }
 
@@ -503,6 +543,52 @@
     return head + '<div class="card">' + xfers.map(function (t) { return xferRow(t, false); }).join('') + '</div>';
   }
 
+  function screenCard() {
+    var st = S.state;
+    var scr = (st && st.screen) || {};
+    var avail = scr.available === true;
+    var workerOk = scr.worker_ok !== false;
+    var backend = String(scr.backend || '');
+    var backendLabel = backend === 'powershell' ? 'Windows capture worker \u00b7 tools/capture_worker.ps1'
+      : (backend === 'ffmpeg' ? 'Linux ffmpeg x11grab' : (backend === 'fake' ? 'Simulated capture (test)' : 'No capture backend'));
+    var pending = Array.isArray(scr.pending) ? scr.pending : [];
+    var sessions = Array.isArray(scr.sessions) ? scr.sessions : [];
+    if (!avail) {
+      return '<div class="card screen-card">' +
+        '<div class="card-head"><h4>Screen view</h4><span class="meta">Unavailable</span></div>' +
+        '<p class="remote-note">' + esc(scr.reason || 'Screen view is not available on this PC.') + '</p>' +
+        '<p class="remote-note">Remote control, files and power keep working without it.</p>' +
+        '</div>';
+    }
+    var warn = '';
+    if (!workerOk) {
+      warn = '<div class="power-warn">' + ic('i-alert') + ' The screen capture worker is missing. Keep <code>tools/capture_worker.ps1</code> next to the app, then start viewing from the phone again.</div>';
+    }
+    var head = '<div class="card-head"><h4>Screen view</h4><span class="meta">' + esc(backendLabel) + '</span></div>';
+    if (scr.active) {
+      var since = scr.since ? fmtClock(Math.floor(Number(scr.since) / 1000)) : '\u2014';
+      var stats = esc(String(scr.width || 1280)) + '\u00d7' + esc(String(scr.height || 720)) + ' JPEG \u00b7 up to ' + esc(String(scr.fps_cap || 4)) + ' fps \u00b7 ' + fmtBytes(scr.bytes_per_frame) + '/frame' + (scr.capture_ms ? ' \u00b7 ' + esc(String(scr.capture_ms)) + ' ms capture' : '');
+      return '<div class="card screen-card screen-live">' + head + warn +
+        '<p class="screen-live-line">' + ic('i-eye') + ' <b>Screen is being viewed by ' + esc(scr.device || 'A phone') + '</b>' + (Number(scr.viewers) > 1 ? ' <span class="meta">+' + (Number(scr.viewers) - 1) + ' more</span>' : '') + '</p>' +
+        '<p class="remote-note">Since ' + esc(since) + ' \u00b7 ' + plural(Number(scr.viewers) || 1, 'viewer') + ' \u00b7 ' + stats + '. Frames are deleted right after each send; nothing is recorded.</p>' +
+        '<div class="remote-actions">' +
+        '<button class="btn danger" type="button" data-action="screen-stop"' + (S.screenStopBusy ? ' disabled' : '') + '>' + ic('i-x') + ' Stop screen view</button>' +
+        '<span class="meta">The phone also stops when it taps Stop, closes the tab, or loses the connection.</span>' +
+        '</div></div>';
+    }
+    var pendLine = '';
+    if (pending.length > 0) {
+      pendLine = '<div class="msg err screen-pending-line" role="alert">' + ic('i-eye') + ' ' + esc(pending[0].device || 'A phone') + ' is asking to view this PC\u2019s screen. ' +
+        '<button class="link-btn" type="button" data-action="screen-review">Review request</button></div>';
+    }
+    return '<div class="card screen-card">' + head + warn +
+      '<p class="screen-live-line off">' + ic('i-eye') + ' <b>No phone is viewing this PC\u2019s screen</b></p>' +
+      pendLine +
+      '<p class="remote-note">Screen view is off by default and needs the <code>screen_view</code> scope, which you grant per device from <b>Devices \u2192 Manage</b> (never at pairing). When a phone taps <b>Show PC screen</b>, a prompt appears here first \u2014 nothing is captured until you allow it. A persistent banner with a Stop button stays pinned while someone is watching, capture pauses while the pairing window is open, and it stops if the PC locks.</p>' +
+      '<p class="remote-note">' + esc(String(scr.width || 1280)) + '\u00d7' + esc(String(scr.height || 720)) + ' JPEG \u00b7 target ' + esc(String(scr.fps_cap || 4)) + ' fps \u00b7 one persistent worker process, no per-frame spawn.</p>' +
+      '</div>';
+  }
+
   function viewRemote() {
     var st = S.state;
     if (!st) { return skeletonView(); }
@@ -545,11 +631,11 @@
       '<li>' + ic('i-check') + '<span><b>Trackpad</b> — relative moves at 60 Hz, tap to left-click, two-finger scroll</span></li>' +
       '<li>' + ic('i-check') + '<span><b>Keyboard</b> — Enter, Esc, Tab, Backspace, arrows, Ctrl/Alt/Shift/Win chords</span></li>' +
       '<li>' + ic('i-check') + '<span><b>Paste</b> — phone text goes to the PC clipboard, then Ctrl+V (never read back automatically)</span></li>' +
-      '<li class="off">' + ic('i-eye') + '<span><b>Screen view</b> — Phase 9, not built yet</span></li>' +
+      '<li>' + ic('i-eye') + '<span><b>Screen view</b> — on demand, asks you on this PC first, off by default</span></li>' +
       '</ul>' +
       '<p class="remote-note">Sessions stop on disconnect, device revoke, 10 minutes idle, or the Stop button. At most ' + esc(String(rem.rate_limit || 120)) + ' events/second per session are accepted; moves coalesce at 60 Hz.</p>' +
       '</div>';
-    return '<div style="display:flex;flex-direction:column;gap:14px;max-width:720px" class="remote-card">' + helperWarn + liveCard + capsCard + '</div>';
+    return '<div style="display:flex;flex-direction:column;gap:14px;max-width:720px" class="remote-card">' + helperWarn + liveCard + screenCard() + capsCard + '</div>';
   }
 
   function viewPower() {
@@ -850,10 +936,12 @@
     else if (S.modal === 'power') { html = modalPower(); }
     else if (S.modal === 'device') { html = modalDevice(); }
     else if (S.modal === 'confirm') { html = modalConfirm(); }
+    else if (S.modal === 'screen') { html = modalScreenConsent(); }
     if (!fresh) { html = html.replace('class="modal-back"', 'class="modal-back still"'); }
     host.innerHTML = html;
     if (S.modal === 'pair') { paintQr(); updatePairCountdown(); }
     if (S.modal === 'power') { updatePowerDom(); }
+    if (S.modal === 'screen') { updateScreenConsentDom(); }
   }
 
   function closeModal() {
@@ -1328,7 +1416,7 @@
     for (var i = 0; i < devs.length; i++) { if (devs[i].id === S.device.id) { dev = devs[i]; break; } }
     if (!dev) { return ''; }
     var scopes = S.device.scopes || [];
-    var perms = SCOPES.map(function (s) {
+    var perms = DEVICE_SCOPES.map(function (s) {
       var on = scopes.indexOf(s.id) >= 0;
       return '<label class="perm' + (on ? '' : ' off') + '">' +
         '<span class="pico">' + ic(s.icon) + '</span>' +
@@ -1382,6 +1470,69 @@
       S.device.error = friendlyError(e);
       renderModal();
     });
+  }
+
+  /* ----- screen view consent modal ----- */
+
+  function modalScreenConsent() {
+    var r = S.screenConsent.req;
+    if (!r) { return ''; }
+    var left = Math.max(0, Math.ceil((Number(r.deadlineLocal) - Date.now()) / 1000));
+    return '<div class="modal-back" data-action="modal-back" data-modal="screen">' +
+      '<div class="modal small" role="dialog" aria-modal="true" aria-label="Screen view request">' +
+      '<div class="modal-head"><div><h3>' + esc(r.device || 'A phone') + ' wants to view this PC\u2019s screen</h3>' +
+      '<p>Frames are captured on demand at 1280\u00d7720 JPEG, up to 4 fps, and sent only to this phone while the session is live. Nothing is recorded to disk.</p></div>' +
+      '<button class="icon-btn" type="button" data-action="screen-consent-deny" aria-label="Deny screen view">' + ic('i-x') + '</button></div>' +
+      '<div class="screen-consent-meta"><span class="chip warn" id="screenConsentChip"><i></i><span id="screenConsentLeft">Expires in ' + left + 's</span></span></div>' +
+      (S.screenConsent.error ? '<p class="msg err" role="alert">' + esc(S.screenConsent.error) + '</p>' : '') +
+      '<div class="modal-actions">' +
+      '<button class="btn ghost" type="button" data-action="screen-consent-deny"' + (S.screenConsent.busy ? ' disabled' : '') + '>Deny</button>' +
+      '<button class="btn dark" type="button" data-action="screen-consent-allow" id="screenAllowBtn"' + (S.screenConsent.busy ? ' disabled' : '') + '>' + ic('i-eye') + (S.screenConsent.busy ? ' Answering\u2026' : ' Allow screen view') + '</button>' +
+      '</div>' +
+      '<p class="modal-note">While a phone is viewing, a persistent banner stays pinned to the top of this window with a Stop button. Capture pauses while the pairing window is open and stops when the PC locks.</p>' +
+      '</div></div>';
+  }
+
+  function updateScreenConsentDom() {
+    var el = $('screenConsentLeft');
+    var r = S.screenConsent.req;
+    if (!el || !r) { return; }
+    var left = Math.max(0, Math.ceil((Number(r.deadlineLocal) - Date.now()) / 1000));
+    el.textContent = left > 0 ? 'Expires in ' + left + 's' : 'Expired \u2014 waiting for the PC to clear it';
+  }
+
+  function answerScreenConsent(allow) {
+    var r = S.screenConsent.req;
+    if (!r || S.screenConsent.busy) { return; }
+    S.screenConsent.busy = true;
+    S.screenConsent.error = '';
+    renderModal();
+    invoke('screen.consent', { id: r.id, allow: !!allow }).then(function () {
+      S.screenConsent.busy = false;
+      S.screenConsent.req = null;
+      if (S.modal === 'screen') { S.modal = null; renderModal(); }
+      toast(allow ? 'Screen view allowed \u2014 ' + (r.device || 'the phone') + ' can see this PC' : 'Screen view denied', allow ? 'ok' : 'info');
+      refresh();
+    }).catch(function (e) {
+      S.screenConsent.busy = false;
+      S.screenConsent.error = friendlyError(e);
+      renderModal();
+      refresh();
+    });
+  }
+
+  function openScreenRequestFromState() {
+    var pend = (S.state && S.state.screen && Array.isArray(S.state.screen.pending)) ? S.state.screen.pending : [];
+    if (!pend.length) { return; }
+    var pr = pend[0];
+    S.screenConsent.req = {
+      id: pr.id, device: pr.device || 'A phone', device_id: pr.device_id || '',
+      deadlineLocal: Number(pr.expires_at) || (Date.now() + 60000)
+    };
+    S.screenConsent.busy = false;
+    S.screenConsent.error = '';
+    S.modal = 'screen';
+    renderModal();
   }
 
   /* ----- confirm modal ----- */
@@ -1629,6 +1780,33 @@
         });
         break;
 
+      case 'screen-stop':
+        if (S.screenStopBusy) { break; }
+        S.screenStopBusy = true;
+        renderChrome();
+        renderView();
+        invoke('screen.stop').then(function (r) {
+          S.screenStopBusy = false;
+          var n = Number(r && r.stopped) || 0;
+          if (n > 0) { toast('Screen view stopped', 'ok'); }
+          refresh();
+        }).catch(function (e) {
+          S.screenStopBusy = false;
+          toast('Could not stop screen view: ' + friendlyError(e), 'err');
+          renderChrome();
+          renderView();
+        });
+        break;
+      case 'screen-consent-allow':
+        answerScreenConsent(true);
+        break;
+      case 'screen-consent-deny':
+        answerScreenConsent(false);
+        break;
+      case 'screen-review':
+        openScreenRequestFromState();
+        break;
+
       case 'activity-refresh':
         invoke('activity.list', { limit: 60 }).then(function (r) {
           if (S.state && r && Array.isArray(r.rows)) { S.state.audit = r.rows; renderView(); }
@@ -1654,6 +1832,7 @@
         if (ev && ev.target !== el) { break; }
         if (S.modal === 'pair') { closePairModal(); }
         else if (S.modal === 'power') { cancelPower(); }
+        else if (S.modal === 'screen') { answerScreenConsent(false); }
         else { S.modal = null; renderModal(); }
         break;
       default:
@@ -1831,6 +2010,68 @@
       refresh();
     });
 
+    bridge.on('screen.request', function (p) {
+      if (!p || !p.id) { return; }
+      S.screenConsent.req = {
+        id: p.id, device: p.device || 'A phone', device_id: p.device_id || '',
+        deadlineLocal: Date.now() + (Number(p.expires_in_ms) || 60000)
+      };
+      S.screenConsent.busy = false;
+      S.screenConsent.error = '';
+      S.modal = 'screen';
+      renderModal();
+      refresh();
+    });
+
+    bridge.on('screen.state', function (p) {
+      if (!p) { return; }
+      if (S.state) {
+        if (!S.state.screen) { S.state.screen = {}; }
+        S.state.screen.active = p.active === true;
+        if (p.active === true) {
+          S.state.screen.device = p.device || S.state.screen.device || 'A phone';
+          S.state.screen.since = p.since || Date.now();
+          S.state.screen.viewers = Number(p.viewers) || 1;
+        } else {
+          S.state.screen.device = '';
+          S.state.screen.since = 0;
+          S.state.screen.viewers = 0;
+        }
+        S.state.screen.pending = p.pending || [];
+      }
+      if (S.modal === 'screen' && S.screenConsent.req) {
+        if (p.active === true || p.pending === 0) {
+          S.screenConsent.req = null;
+          S.modal = null;
+          renderModal();
+        }
+      }
+      if (p.active === true) {
+        toast((p.device || 'A phone') + ' is viewing this PC\u2019s screen', 'info');
+      } else if (p.reason === 'desktop') {
+        toast('Screen view stopped', 'ok');
+      } else if (p.reason === 'user') {
+        toast('Screen view ended from ' + (p.device || 'the phone'), 'info');
+      } else if (p.reason === 'locked') {
+        toast('Screen view stopped \u2014 this PC is locked', 'info');
+      } else if (p.reason === 'revoked') {
+        toast('Screen view ended \u2014 device revoked', 'info');
+      } else if (p.reason === 'disconnect') {
+        toast('Screen view ended \u2014 phone disconnected', 'info');
+      } else if (p.reason === 'expired') {
+        toast('Screen view request expired', 'info');
+      } else if (p.reason === 'denied') {
+        toast('Screen view request denied', 'info');
+      } else if (p.reason === 'capture_failed' || p.reason === 'worker_died') {
+        toast('Screen capture stopped unexpectedly on this PC', 'err');
+      } else if (p.reason === 'shutdown') {
+        toast('Screen view ended \u2014 YConnect is closing', 'info');
+      }
+      renderChrome();
+      if (S.view === 'remote') { renderView(); }
+      refresh();
+    });
+
     bridge.on('audit.appended', mergeAudit);
     bridge.on('device.seen', function () { refresh(); });
     bridge.on('device.gone', function () { refresh(); });
@@ -1897,6 +2138,7 @@
     setInterval(function () {
       if (S.modal === 'pair') { updatePairCountdown(); }
       if (S.modal === 'power') { updatePowerDom(); }
+      if (S.modal === 'screen') { updateScreenConsentDom(); }
     }, 250);
 
     invoke('app.state').then(function (s) {

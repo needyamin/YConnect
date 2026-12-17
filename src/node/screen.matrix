@@ -1,0 +1,1042 @@
+// Screen view session manager (Phase 9, steps 01-07).
+//
+// Opt-in, consent-gated JPEG screen streaming to the phone. The node owns one
+// persistent OS capture worker (tools/capture_worker.ps1 on Windows, an
+// ffmpeg x11grab stream on Linux/X11) and pushes each captured JPEG frame to
+// the phone as a binary WebSocket message (ws_send_bytes). Control messages
+// stay text JSON, so the phone tells them apart with typeof ev.data.
+//
+// Safety model:
+//   - the screen_view scope is off by default at pairing; the router requires
+//     it for every screen.* RPC
+//   - screen.start asks the PC user for consent once per control session;
+//     nothing is captured while the request is pending
+//   - while any session is active the desktop shows a persistent
+//     "Screen is being viewed by <device>" banner with a Stop button
+//   - capture is paused while the pairing window is open (never capture the
+//     YConnect pairing card) and stops with reason "locked" when the worker
+//     detects the lock screen
+//   - screen.stop, socket close, session expiry, device revoke, desktop Stop
+//     and shutdown stop capture immediately, kill the worker, delete the
+//     frame file and tell the phone (screen.state event)
+//   - the frame file is deleted right after each send; frame content never
+//     reaches logs or the audit table (only device/frame counters)
+//
+// ctx keys (created in actions.make_ctx / preview_ctx):
+//   screen_sessions   map control-session-id -> active screen session record
+//   screen_consents   map control-session-id -> {approved, at, device_id}
+//   screen_pending    map request-id -> {id, sid, device_id, device, at, expires_at}
+//   screen_lock       mutex guarding the three maps + worker handle
+//   screen_worker     capture worker process handle or null
+//   screen_backend    "powershell" | "ffmpeg" | "fake" | ""
+//   screen_frame_path temp JPEG path written by the worker
+//   screen_last_sig   last seen frame signature (ffmpeg stream mode)
+//   screen_capture    optional test hook: fn(rec) -> {ok, bytes, capture_ms} |
+//                     {ok:false, locked:true} | {ok:false, hint}
+//   screen_emit_frame optional test hook: fn(sid, bytes) -> bool (replaces ws)
+//   on_screen         optional desktop callback: fn(payload) for screen.state
+//   on_screen_consent optional desktop callback: fn(payload) for screen.consent
+
+import "src/core/ids.matrix" as ids;
+import "src/core/protocol.matrix" as proto;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+
+public const SCREEN_WIDTH = 1280;
+public const SCREEN_HEIGHT = 720;
+public const SCREEN_FPS = 4;              // target frames per second (>= 3 fps gate)
+public const MAX_FPS = 8;
+public const CONSENT_TIMEOUT_MS = 60000;  // unanswered consent request expires
+public const GRAB_TIMEOUT_MS = 3000;      // wait for one "ok" line from the worker
+public const MAX_ERRORS = 5;              // consecutive capture failures stop the session
+
+// ---- capabilities ----------------------------------------------------------
+
+public fn platform_of(os: string) -> string {
+    let o = os.trim().lower();
+    if o == "windows" { return "windows"; }
+    if o == "linux" { return "linux"; }
+    if o == "macos" or o == "darwin" or o == "osx" { return "macos"; }
+    return "";
+}
+
+// Pure capability table by OS name (also asserted by tests).
+public fn capabilities_for(os: string) -> map {
+    let p = platform_of(os);
+    if p == "windows" {
+        return map(
+            "available", true, "backend", "powershell", "os", p,
+            "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", SCREEN_FPS,
+            "reason", ""
+        );
+    }
+    if p == "linux" {
+        return map(
+            "available", true, "backend", "ffmpeg", "os", p,
+            "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", SCREEN_FPS,
+            "reason", ""
+        );
+    }
+    if p == "macos" {
+        return map(
+            "available", false, "backend", "", "os", p,
+            "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", SCREEN_FPS,
+            "reason", "Screen view is not available on this PC (macOS needs Screen Recording permission and a persistent capture helper)."
+        );
+    }
+    return map(
+        "available", false, "backend", "", "os", p,
+        "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", SCREEN_FPS,
+        "reason", "Screen view is not supported on this PC."
+    );
+}
+
+// Runtime capabilities: pure table plus Wayland refusal on Linux and a
+// worker_ok flag on Windows (tools/capture_worker.ps1 present).
+public fn capabilities(ctx: map) -> map {
+    if ctx != null and ctx.has("screen_caps_override") and ctx["screen_caps_override"] != null {
+        return ctx["screen_caps_override"];
+    }
+    // Preview context (GUI dry-run sandbox, no store): never probe the OS.
+    if ctx != null and ctx.has("db") and ctx["db"] == null {
+        return map(
+            "available", false, "backend", "", "os", "",
+            "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", SCREEN_FPS,
+            "reason", "Screen view is unavailable in preview mode.", "worker_ok", true
+        );
+    }
+    // The GUI dry-run sandbox denies environment access; report "unsupported"
+    // there instead of throwing out of app.state.
+    let osn = "";
+    try { osn = os_name(); } catch (_e) { osn = ""; }
+    let caps = capabilities_for(osn);
+    if caps["available"] == true and string(caps["backend"]) == "ffmpeg" {
+        let wt = null;
+        try { wt = env("XDG_SESSION_TYPE"); } catch (_e) { wt = null; }
+        let wayland = false;
+        try {
+            if wt != null and wt.is_some() and string(wt.unwrap()).trim().lower() == "wayland" { wayland = true; }
+        } catch (_e) { wayland = false; }
+        if wayland {
+            return map(
+                "available", false, "backend", "", "os", "linux",
+                "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", SCREEN_FPS,
+                "reason", "Wayland blocks X11 screen capture — log in with an X11 session to use screen view."
+            );
+        }
+    }
+    if caps["available"] == true and string(caps["backend"]) == "powershell" {
+        let has_worker = false;
+        try { has_worker = file_exists(worker_path()); } catch (_e) { has_worker = false; }
+        caps["worker_ok"] = has_worker;
+    } else {
+        caps["worker_ok"] = true;
+    }
+    return caps;
+}
+
+// Capture worker script location: YCONNECT_SCREEN_WORKER override, else
+// tools/capture_worker.ps1 relative to the working directory.
+public fn worker_path() -> string {
+    let v = null;
+    try { v = env("YCONNECT_SCREEN_WORKER"); } catch (_e) { v = null; }
+    if v != null and v.is_some() {
+        let s = string(v.unwrap()).trim();
+        if s != "" { return s; }
+    }
+    let rel = "tools/capture_worker.ps1";
+    let present = false;
+    try { present = file_exists(rel); } catch (_e) { present = false; }
+    if present { return rel; }
+    try {
+        let c = cwd();
+        if c.is_ok() {
+            let p = path_join(string(c.unwrap()), rel);
+            if file_exists(p) { return p; }
+        }
+    } catch (_e) { }
+    return rel;
+}
+
+public fn worker_program(backend: string) -> string {
+    if backend == "powershell" { return "powershell.exe"; }
+    if backend == "ffmpeg" { return "ffmpeg"; }
+    return "";
+}
+
+// Fixed argv for the persistent capture worker (no shell string, ever).
+// Windows: PowerShell loop that captures on "grab" lines (see step 01).
+// Linux/X11: ffmpeg x11grab continuously overwriting the frame file at fps.
+public fn worker_argv(os: string, script: string, frame_path: string, w: int, h: int, fps: int) -> list {
+    let p = platform_of(os);
+    if p == "windows" {
+        return [
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", script,
+            "-Out", frame_path, "-Width", string(w), "-Height", string(h)
+        ];
+    }
+    if p == "linux" {
+        return [
+            "-loglevel", "error", "-f", "x11grab", "-framerate", string(fps),
+            "-video_size", string(w) + "x" + string(h), "-i", ":0.0",
+            "-q:v", "6", "-y", "-update", "1", frame_path
+        ];
+    }
+    return [];
+}
+
+public fn target_fps(ctx: map) -> int {
+    let fps = SCREEN_FPS;
+    if ctx != null and ctx.has("screen_fps") and ctx["screen_fps"] != null {
+        let v = int(ctx["screen_fps"]);
+        if v >= 1 and v <= MAX_FPS { fps = v; }
+    }
+    return fps;
+}
+
+public fn frame_path_for(ctx: map) -> string {
+    let home = "";
+    if ctx != null and ctx.has("home") and ctx["home"] != null { home = string(ctx["home"]); }
+    if home == "" { return "staging/screen_frame.jpg"; }
+    return path_join(path_join(home, "staging"), "screen_frame.jpg");
+}
+
+// ---- audit / events --------------------------------------------------------
+
+fn log_audit(ctx: map, actor: string, action: string, detail: string) {
+    if ctx["db"] == null { return null; }
+    let row = null;
+    try { row = store.log_audit(ctx["db"], actor, action, detail, unix_time()); } catch (_e) { row = null; }
+    if row != null and ctx.has("on_audit") and ctx["on_audit"] != null {
+        let cb = ctx["on_audit"];
+        try { cb(row); } catch (_e) { }
+    }
+    return null;
+}
+
+fn emit_screen(ctx: map, payload: map) {
+    if ctx.has("on_screen") and ctx["on_screen"] != null {
+        let cb = ctx["on_screen"];
+        try { cb(payload); } catch (_e) { }
+    }
+    return null;
+}
+
+fn emit_consent(ctx: map, payload: map) {
+    if ctx.has("on_screen_consent") and ctx["on_screen_consent"] != null {
+        let cb = ctx["on_screen_consent"];
+        try { cb(payload); } catch (_e) { }
+    }
+    return null;
+}
+
+fn notify_phone(ctx: map, sid: string, payload: map) {
+    let s = null;
+    try { s = sessions.sessions_get(ctx, sid); } catch (_e) { s = null; }
+    if s == null { return null; }
+    let conn = s["conn"];
+    if conn == null { return null; }
+    try { ws_send(conn, proto.event_msg("screen.state", payload)); } catch (_e) { }
+    return null;
+}
+
+fn device_name_of(ctx: map, device_id: string) -> string {
+    let name = "Phone";
+    if ctx["db"] != null {
+        let d = null;
+        try { d = store.get_device(ctx["db"], device_id); } catch (_e) { d = null; }
+        if d != null and d["name"] != null { name = string(d["name"]); }
+    }
+    return name;
+}
+
+public fn reason_hint(reason: string) -> string {
+    if reason == "desktop" { return "Screen view stopped from the PC."; }
+    if reason == "locked" { return "Screen view stopped because the PC is locked."; }
+    if reason == "revoked" { return "Screen view stopped — device revoked."; }
+    if reason == "shutdown" { return "Screen view stopped — YConnect is closing."; }
+    if reason == "capture_failed" or reason == "worker_died" { return "Screen capture stopped unexpectedly on the PC."; }
+    if reason == "evicted" { return "Screen view stopped — a newer session took over."; }
+    return "";
+}
+
+// Desktop banner payload: active + viewers + first device, computed under lock.
+fn emit_state_locked(ctx: map, now_ms: int, reason: string) {
+    let active = false;
+    let device = "";
+    let since = 0;
+    let viewers = 0;
+    for k in ctx["screen_sessions"].keys() {
+        let rec = ctx["screen_sessions"][k];
+        if rec["state"] != "active" { continue; }
+        viewers = viewers + 1;
+        if not active {
+            active = true;
+            device = string(rec["device"]);
+            since = rec["since"];
+        }
+    }
+    let pending = len(ctx["screen_pending"]);
+    emit_screen(ctx, map(
+        "active", active, "device", device, "since", since, "viewers", viewers,
+        "pending", pending, "reason", reason, "at", now_ms
+    ));
+    return null;
+}
+
+// ---- capture worker --------------------------------------------------------
+
+// Stops the worker and removes any frame file (lock held).
+fn stop_worker_locked(ctx: map) {
+    let h = ctx["screen_worker"];
+    if h != null {
+        try { proc_write(h, "quit\n"); } catch (_e) { }
+        try { proc_read_line(h, 200); } catch (_e) { }
+        try { proc_kill(h); } catch (_e) { }
+    }
+    ctx["screen_worker"] = null;
+    ctx["screen_backend"] = "";
+    ctx["screen_last_sig"] = "";
+    let fp = "";
+    if ctx.has("screen_frame_path") and ctx["screen_frame_path"] != null { fp = string(ctx["screen_frame_path"]); }
+    if fp != "" { try { file_delete(fp); } catch (_e) { } }
+    return null;
+}
+
+fn ensure_worker_locked(ctx: map, caps: map) -> map {
+    if ctx.has("screen_capture") and ctx["screen_capture"] != null {
+        ctx["screen_backend"] = "fake";
+        return map("ok", true);
+    }
+    let backend = string(caps["backend"]);
+    if backend != "powershell" and backend != "ffmpeg" {
+        return map("ok", false, "error", "not_supported", "hint", "Screen view is not available on this PC");
+    }
+    if ctx["screen_worker"] != null and string(ctx["screen_backend"]) == backend {
+        return map("ok", true);
+    }
+    if ctx["screen_worker"] != null { stop_worker_locked(ctx); }
+    let script = worker_path();
+    if backend == "powershell" and not file_exists(script) {
+        return map(
+            "ok", false, "error", "not_supported",
+            "hint", "Screen capture worker is missing (" + script + ") — keep tools/capture_worker.ps1 next to the app"
+        );
+    }
+    let fp = frame_path_for(ctx);
+    let home = "";
+    if ctx.has("home") and ctx["home"] != null { home = string(ctx["home"]); }
+    if home != "" { try { dir_create(path_join(home, "staging")); } catch (_e) { } }
+    let argv = worker_argv(os_name(), script, fp, SCREEN_WIDTH, SCREEN_HEIGHT, target_fps(ctx));
+    let prog = worker_program(backend);
+    let r = proc_spawn(prog, argv, map("hidden", true));
+    if r.is_err() {
+        return map("ok", false, "error", "not_supported", "hint", "Could not start the screen capture worker (" + prog + "): " + string(r.unwrap_err()));
+    }
+    let h = r.unwrap();
+    ctx["screen_worker"] = h;
+    ctx["screen_backend"] = backend;
+    ctx["screen_frame_path"] = fp;
+    ctx["screen_last_sig"] = "";
+    if backend == "powershell" {
+        let rr = proc_read_line(h, 8000);
+        let ready = false;
+        if rr.is_ok() {
+            let line = rr.unwrap();
+            if line != null and string(line).trim().starts_with("ready") { ready = true; }
+        }
+        if not ready {
+            try { proc_kill(h); } catch (_e) { }
+            ctx["screen_worker"] = null;
+            ctx["screen_backend"] = "";
+            return map("ok", false, "error", "internal", "hint", "Screen capture worker did not start (no ready line)");
+        }
+    }
+    return map("ok", true);
+}
+
+// Grabs one JPEG frame (lock held). Returns
+//   {ok:true, bytes, capture_ms, locked:false}
+//   {ok:false, locked:true}
+//   {ok:false, pending:true}            (ffmpeg stream has no new frame yet)
+//   {ok:false, error:"worker_died"|"capture_failed", hint}
+fn grab_locked(ctx: map, rec: map, _now_ms: int) -> map {
+    if ctx.has("screen_capture") and ctx["screen_capture"] != null {
+        let f = ctx["screen_capture"];
+        let r = null;
+        try { r = f(rec); } catch (_e) { r = null; }
+        if r == null or type_of(r) != "map" {
+            return map("ok", false, "error", "capture_failed", "hint", "Capture hook failed");
+        }
+        if r.has("ok") and r["ok"] == true {
+            let ms = 0;
+            if r.has("capture_ms") and r["capture_ms"] != null { ms = int(r["capture_ms"]); }
+            return map("ok", true, "bytes", r["bytes"], "capture_ms", ms, "locked", false);
+        }
+        if r.has("locked") and r["locked"] == true {
+            return map("ok", false, "locked", true);
+        }
+        if r.has("pending") and r["pending"] == true {
+            return map("ok", false, "pending", true, "hint", "");
+        }
+        let code = "capture_failed";
+        if r.has("error") and r["error"] != null { code = string(r["error"]); }
+        let hint = "";
+        if r.has("hint") and r["hint"] != null { hint = string(r["hint"]); }
+        return map("ok", false, "error", code, "hint", hint);
+    }
+    let backend = "";
+    if ctx.has("screen_backend") and ctx["screen_backend"] != null { backend = string(ctx["screen_backend"]); }
+    let fp = "";
+    if ctx.has("screen_frame_path") and ctx["screen_frame_path"] != null { fp = string(ctx["screen_frame_path"]); }
+    if backend == "powershell" {
+        let h = ctx["screen_worker"];
+        if h == null {
+            return map("ok", false, "error", "worker_died", "hint", "Screen capture worker is not running");
+        }
+        let t0 = unix_ms();
+        let w = proc_write(h, "grab\n");
+        if w.is_err() {
+            return map("ok", false, "error", "worker_died", "hint", string(w.unwrap_err()));
+        }
+        let r = proc_read_line(h, GRAB_TIMEOUT_MS);
+        if r.is_err() {
+            return map("ok", false, "error", "worker_died", "hint", "Screen capture worker did not answer in time");
+        }
+        let raw = r.unwrap();
+        if raw == null {
+            return map("ok", false, "error", "worker_died", "hint", "Screen capture worker closed its pipe");
+        }
+        let line = string(raw).trim();
+        if line == "locked" {
+            try { file_delete(fp); } catch (_e) { }
+            return map("ok", false, "locked", true);
+        }
+        if line.starts_with("ok") {
+            let rb = read_bytes(fp);
+            // Delete the frame file immediately: no frame stays on disk.
+            try { file_delete(fp); } catch (_e) { }
+            if rb.is_err() {
+                return map("ok", false, "error", "capture_failed", "hint", "Frame file was not written");
+            }
+            let data = rb.unwrap();
+            if len(data) == 0 {
+                return map("ok", false, "error", "capture_failed", "hint", "Frame file was empty");
+            }
+            let dt = unix_ms() - t0;
+            if dt < 1 { dt = 1; }
+            return map("ok", true, "bytes", data, "capture_ms", dt, "locked", false);
+        }
+        if line.starts_with("err") {
+            return map("ok", false, "error", "capture_failed", "hint", line);
+        }
+        return map("ok", false, "error", "worker_died", "hint", "Screen capture worker sent an unexpected reply");
+    }
+    if backend == "ffmpeg" {
+        let st = fs_stat(fp);
+        if st.is_err() {
+            return map("ok", false, "pending", true, "hint", "Waiting for the first frame");
+        }
+        let info = st.unwrap();
+        let sig = string(info["mtime"]) + ":" + string(info["size"]);
+        let last = "";
+        if ctx.has("screen_last_sig") and ctx["screen_last_sig"] != null { last = string(ctx["screen_last_sig"]); }
+        if sig == last {
+            return map("ok", false, "pending", true, "hint", "");
+        }
+        let rb = read_bytes(fp);
+        if rb.is_err() {
+            return map("ok", false, "pending", true, "hint", "");
+        }
+        ctx["screen_last_sig"] = sig;
+        let data = rb.unwrap();
+        if len(data) == 0 {
+            return map("ok", false, "pending", true, "hint", "");
+        }
+        return map("ok", true, "bytes", data, "capture_ms", 0, "locked", false);
+    }
+    return map("ok", false, "error", "worker_died", "hint", "No screen capture backend is running");
+}
+
+// Sends one JPEG frame to a phone session as a binary WS message (lock held).
+fn send_frame_locked(ctx: map, rec: map, data) -> bool {
+    if ctx.has("screen_emit_frame") and ctx["screen_emit_frame"] != null {
+        let f = ctx["screen_emit_frame"];
+        let ok = false;
+        try { ok = f(string(rec["sid"]), data); } catch (_e) { ok = false; }
+        return ok == true;
+    }
+    let s = null;
+    try { s = sessions.sessions_get(ctx, string(rec["sid"])); } catch (_e) { s = null; }
+    if s == null or s["conn"] == null { return false; }
+    let r = ws_send_bytes(s["conn"], data);
+    if r.is_err() { return false; }
+    return true;
+}
+
+// ---- session registry ------------------------------------------------------
+
+fn find_locked(ctx: map, sid: string) {
+    if ctx["screen_sessions"].has(sid) { return ctx["screen_sessions"][sid]; }
+    return null;
+}
+
+// Stops one screen session (lock held): removes it, audits the stop (counters
+// only — never frame content), tells the phone, and stops the worker when the
+// last viewer is gone.
+fn stop_locked(ctx: map, rec: map, reason: string, now_ms: int) -> map {
+    if rec == null { return null; }
+    let sid = string(rec["sid"]);
+    if ctx["screen_sessions"].has(sid) {
+        let cur = ctx["screen_sessions"][sid];
+        if cur["id"] == rec["id"] { ctx["screen_sessions"].remove(sid); }
+    }
+    rec["state"] = "ended";
+    rec["ended_at"] = now_ms;
+    rec["end_reason"] = reason;
+    // Metrics row (step 05): counters and timings only — never frame content.
+    let frames = int(rec["frames"]);
+    let elapsed = 0;
+    if now_ms > int(rec["since"]) { elapsed = now_ms - int(rec["since"]); }
+    let fps_r = 0.0;
+    if elapsed > 0 and frames > 0 {
+        let fps = (float(frames) * 1000.0) / float(elapsed);
+        fps_r = float(int(fps * 10.0 + 0.5)) / 10.0;
+    }
+    let bpf = 0;
+    if frames > 0 { bpf = int(rec["bytes"]) / frames; }
+    log_audit(ctx, string(rec["device_id"]), "screen.session", json_write(map(
+        "event", "screen.session", "device", rec["device"], "reason", reason,
+        "fps", fps_r, "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT,
+        "bytes_per_frame", bpf, "capture_ms", int(rec["capture_ms"]),
+        "frames", frames, "duration_ms", elapsed
+    )));
+    let detail = string(rec["device"]) + " reason=" + reason + " frames=" + string(rec["frames"]) + " bytes=" + string(rec["bytes"]);
+    log_audit(ctx, string(rec["device_id"]), "screen.stop", detail);
+    if len(ctx["screen_sessions"]) == 0 {
+        stop_worker_locked(ctx);
+    }
+    notify_phone(ctx, sid, map(
+        "state", "stopped", "reason", reason, "hint", reason_hint(reason),
+        "frames", rec["frames"], "at", now_ms
+    ));
+    emit_state_locked(ctx, now_ms, reason);
+    return rec;
+}
+
+fn start_locked(ctx: map, sess, now_ms: int, caps: map, via: string) -> map {
+    let w = ensure_worker_locked(ctx, caps);
+    if not w["ok"] {
+        return map("ok", false, "error", string(w["error"]), "hint", string(w["hint"]));
+    }
+    let sid = string(sess["id"]);
+    let device_id = string(sess["device_id"]);
+    let device = device_name_of(ctx, device_id);
+    let fps = target_fps(ctx);
+    let backend = string(caps["backend"]);
+    if ctx.has("screen_backend") and ctx["screen_backend"] != null and string(ctx["screen_backend"]) != "" {
+        backend = string(ctx["screen_backend"]);
+    }
+    let rec = map(
+        "id", "sv_" + string(ids.new_session_id()),
+        "sid", sid,
+        "device_id", device_id,
+        "device", device,
+        "since", now_ms,
+        "state", "active",
+        "frames", 0, "bytes", 0, "capture_ms", 0,
+        "last_frame_at", 0, "last_grab", 0, "last_size", 0, "errors", 0
+    );
+    ctx["screen_sessions"][sid] = rec;
+    log_audit(ctx, device_id, "screen.start", device + " backend=" + backend + " via=" + via + " " + string(SCREEN_WIDTH) + "x" + string(SCREEN_HEIGHT) + "@" + string(fps));
+    notify_phone(ctx, sid, map(
+        "state", "active", "id", rec["id"], "device", device, "since", now_ms,
+        "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", fps, "reason", ""
+    ));
+    emit_state_locked(ctx, now_ms, "started");
+    return map(
+        "ok", true, "state", "active", "already", false, "id", rec["id"],
+        "since", now_ms, "device", device, "width", SCREEN_WIDTH,
+        "height", SCREEN_HEIGHT, "fps", fps, "backend", backend
+    );
+}
+
+fn stop_all_locked(ctx: map, reason: string, now_ms: int) -> int {
+    let sids = [];
+    for k in ctx["screen_sessions"].keys() { sids.push(k); }
+    let count = 0;
+    for sid in sids {
+        if ctx["screen_sessions"].has(sid) {
+            stop_locked(ctx, ctx["screen_sessions"][sid], reason, now_ms);
+            count = count + 1;
+        }
+    }
+    let pids = [];
+    for k in ctx["screen_pending"].keys() { pids.push(k); }
+    for k in pids {
+        let p = ctx["screen_pending"][k];
+        ctx["screen_pending"].remove(k);
+        notify_phone(ctx, string(p["sid"]), map("state", "denied", "reason", "cancelled", "hint", "Screen-view request cancelled."));
+    }
+    let cids = [];
+    for k in ctx["screen_consents"].keys() { cids.push(k); }
+    for k in cids { ctx["screen_consents"].remove(k); }
+    stop_worker_locked(ctx);
+    if count > 0 or len(pids) > 0 {
+        emit_state_locked(ctx, now_ms, reason);
+    }
+    return count;
+}
+
+// ---- public API ------------------------------------------------------------
+
+// screen.start: requires the screen_view scope (checked by the router).
+// First call per control session asks the PC user for consent and returns
+// state "pending"; once approved (resolve_consent) the session starts.
+public fn start(ctx: map, sess, _params, now_ms: int) -> map {
+    if ctx == null or ctx["db"] == null or not ctx.has("screen_lock") or ctx["screen_lock"] == null {
+        return map("ok", false, "error", "internal", "hint", "Screen view is unavailable");
+    }
+    let caps = capabilities(ctx);
+    if caps["available"] != true {
+        return map("ok", false, "error", "not_supported", "hint", string(caps["reason"]));
+    }
+    let sid = string(sess["id"]);
+    let lock = ctx["screen_lock"];
+    lock.lock();
+    let existing = find_locked(ctx, sid);
+    if existing != null and existing["state"] == "active" {
+        let out = map(
+            "ok", true, "state", "active", "already", true, "id", existing["id"],
+            "since", existing["since"], "device", existing["device"],
+            "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", target_fps(ctx)
+        );
+        lock.unlock();
+        return out;
+    }
+    let con = null;
+    if ctx["screen_consents"].has(sid) { con = ctx["screen_consents"][sid]; }
+    if con != null and con["approved"] == true {
+        let r = start_locked(ctx, sess, now_ms, caps, "consent");
+        lock.unlock();
+        return r;
+    }
+    // Reuse an unexpired pending request for this control session.
+    let pending = null;
+    for k in ctx["screen_pending"].keys() {
+        let p = ctx["screen_pending"][k];
+        if string(p["sid"]) == sid and int(p["expires_at"]) > now_ms { pending = p; }
+    }
+    if pending == null {
+        let device = device_name_of(ctx, string(sess["device_id"]));
+        let id = "sc_" + string(ids.new_session_id());
+        pending = map(
+            "id", id, "sid", sid, "device_id", sess["device_id"], "device", device,
+            "at", now_ms, "expires_at", now_ms + CONSENT_TIMEOUT_MS
+        );
+        ctx["screen_pending"][id] = pending;
+        emit_consent(ctx, map(
+            "id", id, "device", device, "device_id", string(sess["device_id"]),
+            "at", now_ms, "expires_in_ms", CONSENT_TIMEOUT_MS
+        ));
+    }
+    let out = map(
+        "ok", true, "state", "pending", "id", pending["id"], "device", pending["device"],
+        "expires_in_ms", int(pending["expires_at"]) - now_ms
+    );
+    lock.unlock();
+    return out;
+}
+
+// Desktop consent answer: screen.consent {id, allow}.
+public fn resolve_consent(ctx: map, request_id: string, allow: bool, now_ms: int) -> map {
+    if ctx == null or not ctx.has("screen_lock") or ctx["screen_lock"] == null {
+        return map("ok", false, "error", "internal", "hint", "Screen view is unavailable");
+    }
+    let lock = ctx["screen_lock"];
+    lock.lock();
+    if not ctx["screen_pending"].has(request_id) {
+        lock.unlock();
+        return map("ok", false, "error", "not_found", "hint", "That screen-view request has expired or was already answered");
+    }
+    let p = ctx["screen_pending"][request_id];
+    ctx["screen_pending"].remove(request_id);
+    let sid = string(p["sid"]);
+    let device = string(p["device"]);
+    let device_id = string(p["device_id"]);
+    if not allow {
+        ctx["screen_consents"][sid] = map("approved", false, "at", now_ms, "device_id", device_id);
+        log_audit(ctx, device_id, "screen.consent", device + " denied");
+        notify_phone(ctx, sid, map("state", "denied", "reason", "denied", "hint", "The PC user declined screen view."));
+        emit_state_locked(ctx, now_ms, "denied");
+        lock.unlock();
+        return map("ok", true, "allowed", false, "id", request_id, "device", device);
+    }
+    ctx["screen_consents"][sid] = map("approved", true, "at", now_ms, "device_id", device_id);
+    log_audit(ctx, device_id, "screen.consent", device + " allowed");
+    let s = null;
+    try { s = sessions.sessions_get(ctx, sid); } catch (_e) { s = null; }
+    if s == null {
+        emit_state_locked(ctx, now_ms, "expired");
+        lock.unlock();
+        return map("ok", false, "error", "not_found", "hint", "The phone disconnected before screen view started");
+    }
+    let caps = capabilities(ctx);
+    let r = start_locked(ctx, s, now_ms, caps, "consent");
+    lock.unlock();
+    if not r["ok"] {
+        notify_phone(ctx, sid, map("state", "stopped", "reason", "capture_failed", "hint", string(r["hint"])));
+        let l2 = ctx["screen_lock"];
+        l2.lock();
+        emit_state_locked(ctx, now_ms, "error");
+        l2.unlock();
+        return map("ok", false, "error", string(r["error"]), "hint", string(r["hint"]));
+    }
+    return map(
+        "ok", true, "allowed", true, "id", request_id, "device", device,
+        "session", r["id"], "since", r["since"], "width", r["width"], "height", r["height"], "fps", r["fps"]
+    );
+}
+
+// screen.stop: the phone ends its own screen session (or cancels a pending
+// consent request).
+public fn stop(ctx: map, sess, _params, now_ms: int) -> map {
+    if ctx == null or not ctx.has("screen_sessions") or ctx["screen_sessions"] == null {
+        return map("ok", false, "error", "internal", "hint", "Screen view is unavailable");
+    }
+    let lock = ctx["screen_lock"];
+    lock.lock();
+    let sid = string(sess["id"]);
+    let pids = [];
+    for k in ctx["screen_pending"].keys() {
+        if string(ctx["screen_pending"][k]["sid"]) == sid { pids.push(k); }
+    }
+    for k in pids { ctx["screen_pending"].remove(k); }
+    let rec = null;
+    if ctx["screen_sessions"].has(sid) { rec = ctx["screen_sessions"][sid]; }
+    if rec == null {
+        if len(pids) > 0 { emit_state_locked(ctx, now_ms, "cancelled"); }
+        lock.unlock();
+        return map("ok", true, "active", false, "stopped", false, "cancelled", len(pids));
+    }
+    stop_locked(ctx, rec, "user", now_ms);
+    lock.unlock();
+    return map("ok", true, "active", false, "stopped", true, "id", rec["id"], "reason", "user", "frames", rec["frames"]);
+}
+
+// Desktop Stop: ends every active screen session immediately.
+public fn stop_all(ctx: map, reason: string, now_ms: int) -> map {
+    if ctx == null or not ctx.has("screen_sessions") or ctx["screen_sessions"] == null {
+        return map("ok", false, "error", "internal", "hint", "Screen view is unavailable");
+    }
+    let lock = ctx["screen_lock"];
+    lock.lock();
+    let count = stop_all_locked(ctx, reason, now_ms);
+    lock.unlock();
+    return map("ok", true, "stopped", count, "reason", reason);
+}
+
+// Control socket closed (disconnect, evicted, trusted LAN off, expired).
+public fn on_session_closed(ctx: map, sid: string, reason: string, now_ms: int) -> bool {
+    if ctx == null or not ctx.has("screen_sessions") or ctx["screen_sessions"] == null { return false; }
+    let lock = ctx["screen_lock"];
+    lock.lock();
+    let had = false;
+    let pids = [];
+    for k in ctx["screen_pending"].keys() {
+        if string(ctx["screen_pending"][k]["sid"]) == sid { pids.push(k); }
+    }
+    for k in pids { ctx["screen_pending"].remove(k); had = true; }
+    if ctx["screen_consents"].has(sid) { ctx["screen_consents"].remove(sid); }
+    if ctx["screen_sessions"].has(sid) {
+        stop_locked(ctx, ctx["screen_sessions"][sid], reason, now_ms);
+        had = true;
+    } elif len(pids) > 0 {
+        emit_state_locked(ctx, now_ms, "cancelled");
+    }
+    lock.unlock();
+    return had;
+}
+
+// Device revoked: stop every screen session that device owns.
+public fn stop_for_device(ctx: map, device_id: string, reason: string, now_ms: int) -> int {
+    if ctx == null or not ctx.has("screen_sessions") or ctx["screen_sessions"] == null { return 0; }
+    let lock = ctx["screen_lock"];
+    lock.lock();
+    let sids = [];
+    for k in ctx["screen_sessions"].keys() {
+        if string(ctx["screen_sessions"][k]["device_id"]) == device_id { sids.push(k); }
+    }
+    let count = 0;
+    for sid in sids {
+        if ctx["screen_sessions"].has(sid) {
+            stop_locked(ctx, ctx["screen_sessions"][sid], reason, now_ms);
+            count = count + 1;
+        }
+    }
+    let pids = [];
+    for k in ctx["screen_pending"].keys() {
+        if string(ctx["screen_pending"][k]["device_id"]) == device_id { pids.push(k); }
+    }
+    for k in pids {
+        let p = ctx["screen_pending"][k];
+        ctx["screen_pending"].remove(k);
+        notify_phone(ctx, string(p["sid"]), map("state", "denied", "reason", "revoked", "hint", "Screen view ended — device revoked."));
+    }
+    let cids = [];
+    for k in ctx["screen_consents"].keys() {
+        let c = ctx["screen_consents"][k];
+        if c.has("device_id") and string(c["device_id"]) == device_id { cids.push(k); }
+    }
+    for k in cids { ctx["screen_consents"].remove(k); }
+    if len(pids) > 0 { emit_state_locked(ctx, now_ms, reason); }
+    lock.unlock();
+    return count;
+}
+
+// Periodic tick: expires stale consent requests and sends due frames.
+// Returns the number of frames sent. Safe to call with fake time in tests.
+public fn tick(ctx: map, now_ms: int) -> int {
+    if ctx == null or not ctx.has("screen_sessions") or ctx["screen_sessions"] == null { return 0; }
+    let lock = ctx["screen_lock"];
+    lock.lock();
+    // 1. Unanswered consent requests expire after CONSENT_TIMEOUT_MS.
+    let expired = [];
+    for k in ctx["screen_pending"].keys() {
+        if now_ms > int(ctx["screen_pending"][k]["expires_at"]) { expired.push(k); }
+    }
+    for k in expired {
+        let p = ctx["screen_pending"][k];
+        ctx["screen_pending"].remove(k);
+        let sid = string(p["sid"]);
+        ctx["screen_consents"][sid] = map("approved", false, "at", now_ms, "device_id", p["device_id"]);
+        log_audit(ctx, string(p["device_id"]), "screen.consent", string(p["device"]) + " expired");
+        notify_phone(ctx, sid, map("state", "denied", "reason", "timeout", "hint", "The PC did not answer the screen-view request in time."));
+        emit_state_locked(ctx, now_ms, "expired");
+    }
+    // 2. Capture and send due frames.
+    let sent = 0;
+    if len(ctx["screen_sessions"]) > 0 {
+        // Never capture while the YConnect pairing card / window is open.
+        let paused = false;
+        if ctx.has("window") and ctx["window"] != null { paused = true; }
+        if not paused {
+            let interval = int(1000 / target_fps(ctx));
+            if interval < 50 { interval = 50; }
+            let due = false;
+            let first_sid = "";
+            for k in ctx["screen_sessions"].keys() {
+                let rec = ctx["screen_sessions"][k];
+                if rec["state"] != "active" { continue; }
+                if first_sid == "" { first_sid = k; }
+                if int(rec["last_grab"]) == 0 or now_ms - int(rec["last_grab"]) >= interval {
+                    due = true;
+                    break;
+                }
+            }
+            if due and first_sid != "" {
+                let probe = ctx["screen_sessions"][first_sid];
+                let g = grab_locked(ctx, probe, now_ms);
+                if g["ok"] == true {
+                    let data = g["bytes"];
+                    let n = len(data);
+                    let ms = int(g["capture_ms"]);
+                    let sids = [];
+                    for k in ctx["screen_sessions"].keys() { sids.push(k); }
+                    for sid in sids {
+                        if not ctx["screen_sessions"].has(sid) { continue; }
+                        let rec = ctx["screen_sessions"][sid];
+                        if rec["state"] != "active" { continue; }
+                        rec["last_grab"] = now_ms;
+                        let ok = send_frame_locked(ctx, rec, data);
+                        if ok {
+                            rec["frames"] = int(rec["frames"]) + 1;
+                            rec["bytes"] = int(rec["bytes"]) + n;
+                            rec["last_frame_at"] = now_ms;
+                            rec["last_size"] = n;
+                            rec["capture_ms"] = ms;
+                            rec["errors"] = 0;
+                            sent = sent + 1;
+                        } else {
+                            rec["errors"] = int(rec["errors"]) + 1;
+                            if int(rec["errors"]) >= MAX_ERRORS {
+                                stop_locked(ctx, rec, "disconnect", now_ms);
+                            }
+                        }
+                    }
+                } elif g.has("locked") and g["locked"] == true {
+                    // Lock screen detected: stop capture and say so.
+                    stop_all_locked(ctx, "locked", now_ms);
+                } elif g.has("pending") and g["pending"] == true {
+                    // ffmpeg stream has not produced a new frame yet.
+                    for k in ctx["screen_sessions"].keys() {
+                        let rec = ctx["screen_sessions"][k];
+                        rec["last_grab"] = now_ms;
+                    }
+                } else {
+                    let err = string(g["error"]);
+                    if err == "worker_died" {
+                        log_audit(ctx, "system", "screen.worker_died", string(g["hint"]));
+                        stop_all_locked(ctx, "worker_died", now_ms);
+                    } else {
+                        let sids2 = [];
+                        for k in ctx["screen_sessions"].keys() { sids2.push(k); }
+                        for sid in sids2 {
+                            if not ctx["screen_sessions"].has(sid) { continue; }
+                            let rec = ctx["screen_sessions"][sid];
+                            rec["last_grab"] = now_ms;
+                            rec["errors"] = int(rec["errors"]) + 1;
+                            if int(rec["errors"]) >= MAX_ERRORS {
+                                stop_locked(ctx, rec, "capture_failed", now_ms);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    lock.unlock();
+    return sent;
+}
+
+public fn loop(ctx: map) {
+    while not ctx["stop"] {
+        sleep_ms(50);
+        if ctx["stop"] { break; }
+        try { tick(ctx, unix_ms()); } catch (_e) { }
+    }
+    return null;
+}
+
+// Status snapshot for app.state / the desktop Remote page / screen.status.
+public fn status(ctx: map, now_ms: int) -> map {
+    let caps = capabilities_for("");
+    if ctx != null { caps = capabilities(ctx); }
+    let active = false;
+    let device = "";
+    let since = 0;
+    let viewers = 0;
+    let sessions_out = [];
+    let pending_out = [];
+    if ctx != null and ctx.has("screen_sessions") and ctx["screen_sessions"] != null {
+        let lock = ctx["screen_lock"];
+        lock.lock();
+        for k in ctx["screen_sessions"].keys() {
+            let rec = ctx["screen_sessions"][k];
+            if rec["state"] != "active" { continue; }
+            viewers = viewers + 1;
+            let age = 0;
+            if int(rec["last_frame_at"]) > 0 { age = now_ms - int(rec["last_frame_at"]); }
+            sessions_out.push(map(
+                "id", rec["id"], "device", rec["device"], "device_id", rec["device_id"],
+                "since", rec["since"], "frames", rec["frames"], "bytes", rec["bytes"],
+                "last_frame_at", rec["last_frame_at"], "last_age_ms", age,
+                "capture_ms", rec["capture_ms"], "last_size", rec["last_size"], "errors", rec["errors"]
+            ));
+            if not active {
+                active = true;
+                device = string(rec["device"]);
+                since = rec["since"];
+            }
+        }
+        for k in ctx["screen_pending"].keys() {
+            let p = ctx["screen_pending"][k];
+            pending_out.push(map(
+                "id", p["id"], "device", p["device"], "device_id", p["device_id"],
+                "at", p["at"], "expires_at", p["expires_at"]
+            ));
+        }
+        lock.unlock();
+    }
+    let backend = "";
+    if ctx != null and ctx.has("screen_backend") and ctx["screen_backend"] != null {
+        backend = string(ctx["screen_backend"]);
+    }
+    if backend == "" and caps["available"] == true { backend = string(caps["backend"]); }
+    let worker_ok = true;
+    if caps.has("worker_ok") { worker_ok = caps["worker_ok"] == true; }
+    let reason = string(caps["reason"]);
+    if caps["available"] == true and not worker_ok {
+        reason = "Screen capture worker tools/capture_worker.ps1 is missing — keep it next to the app";
+    }
+    let fps = 0;
+    let bytes = 0;
+    let capture_ms = 0;
+    if len(sessions_out) > 0 {
+        let s0 = sessions_out[0];
+        capture_ms = int(s0["capture_ms"]);
+        bytes = int(s0["last_size"]);
+        let elapsed = now_ms - int(s0["since"]);
+        if elapsed > 0 { fps = (int(s0["frames"]) * 1000) / elapsed; }
+    }
+    return map(
+        "available", caps["available"],
+        "backend", backend,
+        "worker_ok", worker_ok,
+        "active", active,
+        "device", device,
+        "since", since,
+        "viewers", viewers,
+        "sessions", sessions_out,
+        "pending", pending_out,
+        "width", SCREEN_WIDTH,
+        "height", SCREEN_HEIGHT,
+        "fps_cap", target_fps(ctx),
+        "fps", fps,
+        "bytes_per_frame", bytes,
+        "capture_ms", capture_ms,
+        "reason", reason,
+        "consent_ms", CONSENT_TIMEOUT_MS
+    );
+}
+
+// Phone-side status: what this control session may do right now.
+public fn session_status(ctx: map, sess, now_ms: int) -> map {
+    let st = status(ctx, now_ms);
+    let sid = string(sess["id"]);
+    let state = "idle";
+    let since = 0;
+    let frames = 0;
+    if ctx != null and ctx.has("screen_sessions") and ctx["screen_sessions"] != null {
+        let lock = ctx["screen_lock"];
+        lock.lock();
+        if ctx["screen_sessions"].has(sid) and ctx["screen_sessions"][sid]["state"] == "active" {
+            let rec = ctx["screen_sessions"][sid];
+            state = "active";
+            since = rec["since"];
+            frames = rec["frames"];
+        } elif ctx["screen_consents"].has(sid) {
+            let c = ctx["screen_consents"][sid];
+            if c["approved"] == true { state = "approved"; } else { state = "denied"; }
+        } else {
+            for k in ctx["screen_pending"].keys() {
+                if string(ctx["screen_pending"][k]["sid"]) == sid { state = "pending"; }
+            }
+        }
+        lock.unlock();
+    }
+    return map(
+        "ok", true,
+        "state", state,
+        "since", since,
+        "frames", frames,
+        "available", st["available"],
+        "backend", st["backend"],
+        "width", st["width"],
+        "height", st["height"],
+        "fps", st["fps_cap"],
+        "reason", st["reason"]
+    );
+}
+
+// Stops every session and kills the worker process (window close / shutdown).
+public fn shutdown(ctx: map) {
+    if ctx == null or not ctx.has("screen_sessions") or ctx["screen_sessions"] == null { return null; }
+    let lock = ctx["screen_lock"];
+    lock.lock();
+    stop_all_locked(ctx, "shutdown", unix_ms());
+    stop_worker_locked(ctx);
+    lock.unlock();
+    return null;
+}

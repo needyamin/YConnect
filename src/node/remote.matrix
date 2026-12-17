@@ -75,6 +75,13 @@ public fn capabilities(ctx: map) -> map {
     if ctx != null and ctx.has("remote_caps_override") and ctx["remote_caps_override"] != null {
         return ctx["remote_caps_override"];
     }
+    // Preview context (GUI dry-run sandbox, no store): never probe the OS.
+    if ctx != null and ctx.has("db") and ctx["db"] == null {
+        return map(
+            "available", false, "backend", "", "os", "",
+            "reason", "Remote control is unavailable in preview mode."
+        );
+    }
     let caps = capabilities_for(os_name());
     if caps["available"] == true and string(caps["backend"]) == "xdotool" {
         let wt = env("XDG_SESSION_TYPE");
@@ -900,7 +907,7 @@ public fn loop(ctx: map) {
 
 // Status snapshot for app.state / the desktop Remote page.
 public fn status(ctx: map, _now_ms: int) -> map {
-    let caps = capabilities_for(os_name());
+    let caps = capabilities_for("");
     if ctx != null { caps = capabilities(ctx); }
     let active = false;
     let device = "";
