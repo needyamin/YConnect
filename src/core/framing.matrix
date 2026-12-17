@@ -1,0 +1,126 @@
+// Fixed bulk frame codec (Phase 4, step 02).
+// Every bulk message on the TLS bulk port (47801) starts with a 33-byte
+// big-endian header:
+//   length(4) | kind(1) | transfer_id(16) | index(4) | offset(8)
+// For F_CHUNK the payload is a 32-byte SHA-256 digest followed by raw file
+// bytes, so length = 32 + data bytes (at most CHUNK + 32). ACK/VERIFIED carry
+// no payload. Text values (ticket, error code, root digest) travel as raw
+// bytes; Spidr has no bytes->string decoder, so payloads are compared through
+// hex_encode / hex_decode instead of being converted back to text.
+
+public const F_HELLO = 0;
+public const F_CHUNK = 1;
+public const F_ACK = 2;
+public const F_COMPLETE = 3;
+public const F_VERIFIED = 4;
+public const F_ERROR = 5;
+public const CHUNK = 4194304;
+public const HEADER_LEN = 33;
+public const DIGEST_LEN = 32;
+public const MAX_PAYLOAD = CHUNK + DIGEST_LEN;
+public const MAX_CTRL_PAYLOAD = 4096;
+
+const ERROR_CODES = ["chunk_hash_mismatch", "root_hash_mismatch", "ticket_invalid",
+    "ticket_expired", "bad_hello", "bad_frame", "offset_mismatch", "disk_full",
+    "paused", "cancelled", "source_missing", "too_large", "io_error"];
+
+public fn u32be(n: int) -> bytes {
+    return bytes([(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
+}
+
+public fn u64be(n: int) -> bytes {
+    return bytes([(n >> 56) & 255, (n >> 48) & 255, (n >> 40) & 255, (n >> 32) & 255,
+                  (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
+}
+
+fn be32(b: bytes, off: int) -> int {
+    return (b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3];
+}
+
+fn be64(b: bytes, off: int) -> int {
+    return (be32(b, off) << 32) | be32(b, off + 4);
+}
+
+// 16-byte frame identity for a transfer id ("tr_..."). Deterministic so the
+// receiver can map a frame back to its transfer id without sending the string.
+public fn xfer_bytes(transfer_id: string) -> bytes {
+    return hex_decode(sha256(transfer_id).slice(0, 32));
+}
+
+public fn xfer_hex(transfer_id: string) -> string {
+    return sha256(transfer_id).slice(0, 32);
+}
+
+public fn encode_frame(kind: int, xfer: bytes, index: int, offset: int, payload: bytes) -> bytes {
+    let head = bytes_concat([u32be(len(payload)), bytes([kind]), xfer, u32be(index), u64be(offset)]);
+    return bytes_concat([head, payload]);
+}
+
+// Validates and decodes the 33-byte header. Pure function so tests can cover
+// malformed lengths without a socket.
+public fn parse_header(b: bytes) -> result {
+    if len(b) != HEADER_LEN { return err("short_header"); }
+    let length = be32(b, 0);
+    let kind = b[4];
+    let xfer = b.slice(5, 21);
+    let index = be32(b, 21);
+    let offset = be64(b, 25);
+    if kind < F_HELLO or kind > F_ERROR { return err("bad_kind"); }
+    if length < 0 or length > MAX_PAYLOAD { return err("frame_too_large"); }
+    if kind == F_CHUNK {
+        if length < DIGEST_LEN { return err("short_chunk"); }
+    } elif length > MAX_CTRL_PAYLOAD {
+        return err("frame_too_large");
+    }
+    return ok(map(
+        "length", length, "kind", kind, "xfer", xfer, "xfer_hex", hex_encode(xfer),
+        "index", index, "offset", offset
+    ));
+}
+
+// Reads exactly one frame. Any structural problem returns err(...) and leaves
+// the connection unusable (the caller closes it): a length or kind error means
+// the stream is already out of sync, so no payload is read for it.
+public fn read_frame(conn) -> result {
+    let h = tcp_read_exact(conn, HEADER_LEN);
+    if h.is_err() { return err("header: " + string(h.unwrap_err())); }
+    let b = h.unwrap();
+    if len(b) != HEADER_LEN { return err("short_header"); }
+    let hp = parse_header(b);
+    if hp.is_err() { return hp; }
+    let head = hp.unwrap();
+    let length = head["length"];
+    let payload = bytes([]);
+    if length > 0 {
+        let p = tcp_read_exact(conn, length);
+        if p.is_err() { return err("payload: " + string(p.unwrap_err())); }
+        payload = p.unwrap();
+        if len(payload) != length { return err("short_payload"); }
+    }
+    return ok(map(
+        "kind", head["kind"], "xfer", head["xfer"], "xfer_hex", head["xfer_hex"],
+        "index", head["index"], "offset", head["offset"], "payload", payload, "length", length
+    ));
+}
+
+// Splits a CHUNK payload into its 32-byte digest and the data bytes.
+public fn split_chunk(payload: bytes) -> map {
+    return map("digest", payload.slice(0, DIGEST_LEN), "data", payload.slice(DIGEST_LEN, len(payload)));
+}
+
+public fn text_hex(s: string) -> string {
+    return hex_encode(bytes(s));
+}
+
+public fn error_payload(code: string) -> bytes {
+    return bytes(code);
+}
+
+// Maps an F_ERROR payload back to a known error code without bytes->string.
+public fn error_code(payload: bytes) -> string {
+    let h = hex_encode(payload);
+    for code in ERROR_CODES {
+        if h == hex_encode(bytes(code)) { return code; }
+    }
+    return "unknown_error";
+}

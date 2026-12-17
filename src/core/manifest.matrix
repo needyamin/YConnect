@@ -1,0 +1,78 @@
+// Manifest builder (Phase 4, step 01).
+// Walks a folder into a flat, deterministically sorted list of files:
+// {path, size, mtime}. Relative paths use forward slashes. Symlinks are
+// skipped (never followed), empty folders are not sent in v1, and the entry
+// count is capped at MAX_ENTRIES so a mistaken drop of C:\ fails fast.
+
+import "src/core/paths.matrix" as paths;
+
+public const MAX_ENTRIES = 20000;
+
+fn walk(root: string, rel: string, out: list, cap: int) {
+    if len(out) > cap { return null; }
+    let full = root;
+    if rel != "" { full = path_join(root, rel); }
+    let st_r = fs_stat(full);
+    if st_r.is_err() { return null; }
+    let st = st_r.unwrap();
+    if st["is_symlink"] == true { return null; }
+    if st["is_dir"] == true {
+        let ld = list_dir(full);
+        if ld.is_err() { return null; }
+        for name in ld.unwrap() {
+            let child = name;
+            if rel != "" { child = path_join(rel, name); }
+            walk(root, child, out, cap);
+            if len(out) > cap { return null; }
+        }
+    } elif st["is_file"] == true {
+        if rel == "" { return null; }
+        let norm = rel.replace("\\", "/");
+        out.push(map("path", norm, "size", int(st["size"]), "mtime", int(st["mtime"])));
+    }
+    return null;
+}
+
+// Returns {ok: true, root, files: [{path, size, mtime}], count, total, max}
+// or {ok: false, error: not_found|not_a_dir|invalid_root|invalid_path|
+// duplicate_path|too_many, ...}.
+public fn build_manifest(root: string) -> map {
+    return build_manifest_capped(root, MAX_ENTRIES);
+}
+
+public fn build_manifest_capped(root: string, cap: int) -> map {
+    if cap < 1 { return map("ok", false, "error", "bad_request", "path", root); }
+    if root == "" { return map("ok", false, "error", "invalid_root", "path", root); }
+    let sr = fs_stat(root);
+    if sr.is_err() { return map("ok", false, "error", "not_found", "path", root); }
+    let st = sr.unwrap();
+    if st["is_symlink"] == true { return map("ok", false, "error", "invalid_root", "path", root); }
+    if st["is_dir"] != true { return map("ok", false, "error", "not_a_dir", "path", root); }
+    let raw = [];
+    walk(root, "", raw, cap);
+    if len(raw) > cap {
+        return map("ok", false, "error", "too_many", "count", len(raw), "max", cap);
+    }
+    let by_path = map();
+    let keys = [];
+    for e in raw {
+        let p = e["path"];
+        if not paths.safe_rel(p) {
+            return map("ok", false, "error", "invalid_path", "path", p);
+        }
+        if by_path.has(p) {
+            return map("ok", false, "error", "duplicate_path", "path", p);
+        }
+        by_path[p] = e;
+        keys.push(p);
+    }
+    keys.sort();
+    let files = [];
+    let total = 0;
+    for k in keys {
+        let e = by_path[k];
+        files.push(map("path", e["path"], "size", e["size"], "mtime", e["mtime"]));
+        total = total + e["size"];
+    }
+    return map("ok", true, "root", root, "files", files, "count", len(files), "total", total, "max", cap);
+}

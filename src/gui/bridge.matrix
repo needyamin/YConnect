@@ -1,0 +1,370 @@
+// Desktop GUI bridge: registers the IPC handlers and forwards UI pushes.
+// GUI handlers run on the window thread. Anything that touches disk, network
+// or processes is spawned and settled with gui_ipc_reply / gui_ipc_reject;
+// UI pushes use gui_send. All logic lives in src/gui/*.matrix so it can be
+// tested without a window. The invoke/event names below mirror the tables in
+// src/gui/contract.matrix (checked by tests/desktop_test.matrix).
+
+import "src/gui/actions.matrix" as actions;
+
+// Wires every node callback into GUI pushes. Called once at boot before the
+// discovery loop starts so peer events are never missed.
+public fn attach_ui(ctx: map) {
+    ctx["on_pending"] = fn(pending) {
+        gui_send("pair.pending", pending);
+        return null;
+    };
+    ctx["on_progress"] = fn(payload) {
+        gui_send("transfer.progress", payload["params"]);
+        return null;
+    };
+    ctx["on_peer"] = fn(kind, peer) {
+        if kind == "gone" {
+            gui_send("device.gone", peer);
+        } else {
+            gui_send("device.seen", peer);
+        }
+        return null;
+    };
+    ctx["on_audit"] = fn(row) {
+        gui_send("audit.appended", row);
+        return null;
+    };
+    ctx["on_power_tick"] = fn(payload) {
+        gui_send("power.tick", payload);
+        return null;
+    };
+    ctx["on_power_done"] = fn(payload) {
+        gui_send("power.done", payload);
+        gui_send("state.changed", map("reason", "power"));
+        return null;
+    };
+    ctx["on_local_done"] = fn(payload) {
+        let st = string(payload["state"]);
+        if st == "done" {
+            gui_send("transfer.done", payload);
+        } elif st == "failed" or st == "dropped" {
+            gui_send("transfer.error", map("id", payload["id"], "error", payload["error"]));
+        }
+        gui_send("state.changed", map("reason", "transfer"));
+        return null;
+    };
+    return null;
+}
+
+// Forwards OS file drops to the UI so it can open the destination picker.
+// The payload is the WebView's JSON drop event; `paths` holds absolute paths.
+public fn register_drop() {
+    gui_on("file_drop", fn(_event, payload) {
+        let paths = [];
+        try {
+            let p = json_parse(string(payload));
+            if type_of(p) == "map" and p.has("paths") and type_of(p["paths"]) == "list" {
+                paths = p["paths"];
+            } elif type_of(p) == "list" {
+                paths = p;
+            }
+        } catch (_e) { }
+        if len(paths) > 0 {
+            gui_send("files.dropped", map("paths", paths));
+        }
+        return null;
+    });
+    return null;
+}
+
+public fn emit_pending(pending: map) {
+    gui_send("pair.pending", pending);
+    return null;
+}
+
+// Pushes a transient toast notification to the dashboard (info | ok | err).
+public fn push_toast(text: string, kind: string) {
+    gui_send("toast", map("text", text, "type", kind));
+    return null;
+}
+
+public fn ready_handler(ctx: map) {
+    return fn(_event, _payload) {
+        gui_eval("document.body.dataset.bridge = 'ready';");
+        gui_send("app.state", actions.app_state(ctx));
+        return null;
+    };
+}
+
+// Watches the audit table and pushes audit.appended for rows written by any
+// path (desktop handlers, gateway auth, phone RPC, transfers). The UI dedupes
+// by row id, so the immediate desktop notifications are harmless.
+public fn start_audit_watch(ctx: map) {
+    if ctx["db"] == null { return null; }
+    spawn fn() {
+        let last = 0;
+        try {
+            let rows = ctx["db"].query("SELECT MAX(id) AS m FROM audit", []);
+            if len(rows) > 0 and rows[0]["m"] != null { last = int(rows[0]["m"]); }
+        } catch (_e) { last = 0; }
+        while not ctx["stop"] {
+            sleep_ms(600);
+            if ctx["stop"] { break; }
+            try {
+                let rows = ctx["db"].query("SELECT id, ts, actor, action, detail FROM audit WHERE id > ? ORDER BY id ASC LIMIT 20", [last]);
+                for row in rows {
+                    if int(row["id"]) > last { last = int(row["id"]); }
+                    gui_send("audit.appended", row);
+                }
+            } catch (_e) { }
+        }
+        return null;
+    };
+    return null;
+}
+
+fn settle(req_id, r) {
+    if r != null and type_of(r) == "map" and r.has("ok") and r["ok"] == false {
+        gui_ipc_reject(req_id, string(r["error"]) + ": " + string(r["hint"]));
+    } else {
+        gui_ipc_reply(req_id, r);
+    }
+    return null;
+}
+
+fn state_changed(reason: string) {
+    gui_send("state.changed", map("reason", reason));
+    return null;
+}
+
+// Picks one folder through the native dialog; null on cancel.
+fn pick_folder() -> map {
+    let p = null;
+    let paths = [];
+    try {
+        let r = gui_folder_dialog();
+        if r != null and type_of(r) == "string" and string(r) != "" {
+            p = string(r);
+            paths.push(p);
+        }
+    } catch (_e) { p = null; }
+    return map("ok", true, "path", p, "paths", paths);
+}
+
+// Picks file(s) through the native dialog; null on cancel.
+fn pick_files() -> map {
+    let p = null;
+    let paths = [];
+    try {
+        let r = gui_file_dialog();
+        if r != null {
+            let t = type_of(r);
+            if t == "string" and string(r) != "" {
+                p = string(r);
+                paths.push(p);
+            } elif t == "list" {
+                for item in r {
+                    if type_of(item) == "string" and string(item) != "" { paths.push(string(item)); }
+                }
+                if len(paths) > 0 { p = paths[0]; }
+            }
+        }
+    } catch (_e) { p = null; }
+    return map("ok", true, "path", p, "paths", paths);
+}
+
+public fn register_bridge(ctx: map) {
+    // ---- state -------------------------------------------------------------
+    gui_ipc_handle_async("app.state", fn(req_id, _args) {
+        spawn fn() {
+            gui_ipc_reply(req_id, actions.app_state(ctx));
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("activity.list", fn(req_id, args) {
+        spawn fn() {
+            settle(req_id, actions.handle_activity_list(ctx, args));
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("drives.list", fn(req_id, _args) {
+        spawn fn() {
+            gui_ipc_reply(req_id, actions.handle_drives_list(ctx));
+            return null;
+        };
+        return null;
+    });
+
+    // ---- pairing -----------------------------------------------------------
+    gui_ipc_handle_async("pair.open", fn(req_id, args) {
+        spawn fn() {
+            gui_ipc_reply(req_id, actions.handle_pair_open(ctx, args));
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("pair.allow", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_pair_allow(ctx, args);
+            if r["ok"] {
+                gui_ipc_reply(req_id, r);
+                gui_send("pair.closed", r["event_data"]);
+                state_changed("pair.allow");
+            } else {
+                gui_ipc_reject(req_id, string(r["error"]) + ": " + string(r["hint"]));
+            }
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("pair.cancel", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_pair_cancel(ctx, args);
+            gui_ipc_reply(req_id, r);
+            gui_send("pair.closed", r["event_data"]);
+            state_changed("pair.cancel");
+            return null;
+        };
+        return null;
+    });
+
+    // ---- devices -----------------------------------------------------------
+    gui_ipc_handle_async("device.list", fn(req_id, _args) {
+        spawn fn() {
+            settle(req_id, actions.handle_device_list(ctx));
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("device.revoke", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_device_revoke(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("device.revoke"); }
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("device.scopes", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_device_scopes(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("device.scopes"); }
+            return null;
+        };
+        return null;
+    });
+
+    // ---- transfers ---------------------------------------------------------
+    gui_ipc_handle_async("transfer.offer", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_transfer_offer(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("transfer.offer"); }
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("transfer.pause", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_transfer_pause(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("transfer.pause"); }
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("transfer.resume", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_transfer_resume(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("transfer.resume"); }
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("transfer.cancel", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_transfer_cancel(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("transfer.cancel"); }
+            return null;
+        };
+        return null;
+    });
+
+    // ---- native pickers ----------------------------------------------------
+    gui_ipc_handle_async("fs.pick_folder", fn(req_id, _args) {
+        spawn fn() {
+            gui_ipc_reply(req_id, pick_folder());
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("fs.pick_files", fn(req_id, _args) {
+        spawn fn() {
+            gui_ipc_reply(req_id, pick_files());
+            return null;
+        };
+        return null;
+    });
+
+    // ---- power -------------------------------------------------------------
+    gui_ipc_handle_async("power.request", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_power_request(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("power.request"); }
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("power.cancel", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_power_cancel(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("power.cancel"); }
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("power.confirm", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_power_confirm(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("power.confirm"); }
+            return null;
+        };
+        return null;
+    });
+
+    // ---- settings ----------------------------------------------------------
+    gui_ipc_handle_async("settings.get", fn(req_id, args) {
+        spawn fn() {
+            gui_ipc_reply(req_id, actions.handle_settings_get(ctx, args));
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("settings.set", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_settings_set(ctx, args);
+            settle(req_id, r);
+            if r["ok"] { state_changed("settings.set"); }
+            return null;
+        };
+        return null;
+    });
+    return null;
+}

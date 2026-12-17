@@ -1,0 +1,519 @@
+// Pairing state machine, payload, and PC identity tests.
+// Run: spid3r run tests/pairing_test.matrix
+
+import "testkit";
+import "src/core/ids.matrix" as ids;
+import "src/gui/actions.matrix" as actions;
+import "src/core/protocol.matrix" as proto;
+import "src/node/identity.matrix" as identity;
+import "src/node/pairing.matrix" as pairing;
+import "src/node/store.matrix" as store;
+
+fn open_db(ctx) {
+    return store.open_store(path_join(ctx["dir"], "pair.db"));
+}
+
+fn pc_identity(ctx) {
+    return identity.load_or_create_identity(path_join(ctx["dir"], "home"));
+}
+
+fn phone_pub() -> string {
+    return ed25519_keypair(hex_encode(random_bytes(32).unwrap()))["public"];
+}
+
+fn is_hex64_local(s: string) -> bool {
+    if len(s) != 64 { return false; }
+    for ch in s.chars() {
+        if not "0123456789abcdef".contains(ch) { return false; }
+    }
+    return true;
+}
+
+fn main() {
+    let t = test_suite("pairing");
+
+    t.case("window opens with 60s TTL, 256-bit token, 6-digit code", fn(ctx) {
+        let w = pairing.open_window(1000000);
+        assert_eq(w["opened_at"], 1000000);
+        assert_eq(w["expires_at"], 1060000);
+        assert_eq(len(w["token"]), 64);
+        assert(is_hex64_local(w["token"]), "token is 64 hex chars");
+        assert_eq(len(w["code"]), 6);
+        for ch in w["code"].chars() { assert("0123456789".contains(ch), "digit: " + ch); }
+        assert_eq(w["used"], false);
+        assert_eq(w["attempts"], 0);
+        assert(w["pending"] == null);
+        assert(pairing.window_valid(w, 1000000));
+        assert(pairing.window_valid(w, 1059999));
+        assert(not pairing.window_valid(w, 1060000));
+        assert_eq(pairing.remaining_ms(w, 1000000), 60000);
+        assert_eq(pairing.remaining_ms(w, 1060500), 0);
+        assert(not pairing.window_valid(null, 1000000));
+        assert_eq(pairing.remaining_ms(null, 1000000), 0);
+    });
+
+    t.case("tokens and codes come from the CSPRNG", fn(ctx) {
+        let a = pairing.open_window(1000);
+        let b = pairing.open_window(1000);
+        assert(a["token"] != b["token"], "tokens must differ");
+        assert_eq(pairing.WINDOW_TTL_MS, 60000);
+        assert_eq(pairing.MAX_ATTEMPTS, 5);
+    });
+
+    t.case("token expires after 60s", fn(ctx) {
+        let w = pairing.open_window(1000);
+        let pub = phone_pub();
+        let late = pairing.pair_begin(w, 61000, w["token"], w["code"], pub, "Pixel 9", "android");
+        assert(not late["ok"]);
+        assert_eq(late["error"], "token_expired");
+        assert(w["pending"] == null);
+        let last = pairing.pair_begin(w, 60999, w["token"], w["code"], pub, "Pixel 9", "android");
+        assert(last["ok"], "still valid one ms before expiry");
+        assert_eq(last["pending"]["name"], "Pixel 9");
+    });
+
+    t.case("used token is rejected", fn(ctx) {
+        let db = open_db(ctx);
+        let id = pc_identity(ctx);
+        let w = pairing.open_window(5000);
+        let pub = phone_pub();
+        let b = pairing.pair_begin(w, 5100, w["token"], w["code"], pub, "Pixel 9", "android");
+        assert(b["ok"]);
+        let a = pairing.pair_allow(w, db, id, ["files"], 5200);
+        assert(a["ok"]);
+        assert_eq(w["used"], true);
+        assert(not pairing.window_valid(w, 5201));
+
+        let again = pairing.pair_begin(w, 5300, w["token"], w["code"], phone_pub(), "Pixel 9", "android");
+        assert(not again["ok"]);
+        assert_eq(again["error"], "token_expired");
+        let allow2 = pairing.pair_allow(w, db, id, ["files"], 5300);
+        assert(not allow2["ok"]);
+        assert_eq(allow2["error"], "token_expired");
+        assert_eq(len(store.list_devices(db)), 1);
+        db.close();
+    });
+
+    t.case("sixth wrong code is rate_limited", fn(ctx) {
+        let w = pairing.open_window(1000);
+        let pub = phone_pub();
+        for i in 0..5 {
+            let r = pairing.pair_begin(w, 1100, w["token"], "000000", pub, "Pixel 9", "android");
+            assert(not r["ok"], "wrong code rejected");
+            assert_eq(r["error"], "auth_failed");
+            assert_eq(w["attempts"], i + 1);
+            assert(w["pending"] == null);
+        }
+        let sixth = pairing.pair_begin(w, 1200, w["token"], "000000", pub, "Pixel 9", "android");
+        assert(not sixth["ok"]);
+        assert_eq(sixth["error"], "rate_limited");
+        // Even the right code is refused once the attempt budget is spent.
+        let right = pairing.pair_begin(w, 1300, w["token"], w["code"], pub, "Pixel 9", "android");
+        assert_eq(right["error"], "rate_limited");
+        assert(w["pending"] == null);
+    });
+
+    t.case("correct code still works before the fifth wrong attempt", fn(ctx) {
+        let w = pairing.open_window(1000);
+        let pub = phone_pub();
+        for i in 0..4 {
+            let r = pairing.pair_begin(w, 1100, w["token"], "999999", pub, "Pixel 9", "android");
+            assert_eq(r["error"], "auth_failed");
+        }
+        let ok = pairing.pair_begin(w, 1200, w["token"], w["code"], pub, "Pixel 9", "android");
+        assert(ok["ok"]);
+        assert_eq(w["attempts"], 4);
+    });
+
+    t.case("token mismatch does not burn code attempts", fn(ctx) {
+        let w = pairing.open_window(1000);
+        let pub = phone_pub();
+        let bad = pairing.pair_begin(w, 1100, "deadbeef", w["code"], pub, "Pixel 9", "android");
+        assert(not bad["ok"]);
+        assert_eq(bad["error"], "auth_failed");
+        assert_eq(w["attempts"], 0);
+        assert(w["pending"] == null);
+    });
+
+    t.case("phone_pub must be 64 hex chars", fn(ctx) {
+        let w = pairing.open_window(1000);
+        for bad in ["", "abc", "zz", null] {
+            let r = pairing.pair_begin(w, 1100, w["token"], w["code"], bad, "Pixel 9", "android");
+            assert(not r["ok"]);
+            assert_eq(r["error"], "bad_request");
+        }
+        let short = phone_pub().slice(0, 63);
+        assert_eq(pairing.pair_begin(w, 1100, w["token"], w["code"], short, "Pixel 9", "android")["error"], "bad_request");
+        let long = phone_pub() + "a";
+        assert_eq(pairing.pair_begin(w, 1100, w["token"], w["code"], long, "Pixel 9", "android")["error"], "bad_request");
+        let nonhex = "g" + phone_pub().slice(1, 64);
+        assert_eq(pairing.pair_begin(w, 1100, w["token"], w["code"], nonhex, "Pixel 9", "android")["error"], "bad_request");
+        assert(w["pending"] == null);
+        // Uppercase hex is accepted and normalised to lowercase.
+        let up = phone_pub().upper();
+        let ok = pairing.pair_begin(w, 1100, w["token"], w["code"], up, "  Pixel 9  ", " Android ");
+        assert(ok["ok"]);
+        assert_eq(ok["pending"]["pub"], up.lower());
+        assert_eq(ok["pending"]["name"], "Pixel 9");
+        assert_eq(ok["pending"]["platform"], "android");
+        assert(ok["pending"]["id"].starts_with("pend_"));
+    });
+
+    t.case("begin alone does not create a device", fn(ctx) {
+        let db = open_db(ctx);
+        let w = pairing.open_window(5000);
+        let pub = phone_pub();
+        let b = pairing.pair_begin(w, 5100, w["token"], w["code"], pub, "Pixel 9", "android");
+        assert(b["ok"]);
+        assert_eq(len(store.list_devices(db)), 0);
+        assert(store.get_device_by_pub(db, pub) == null);
+        assert_eq(len(store.recent_audit(db, 10)), 0);
+        assert_eq(w["used"], false);
+        assert(pairing.window_valid(w, 5100));
+        db.close();
+    });
+
+    t.case("allow pins once and closes the window", fn(ctx) {
+        let db = open_db(ctx);
+        let id = pc_identity(ctx);
+        let w = pairing.open_window(1700000000000);
+        let pub = phone_pub();
+        let b = pairing.pair_begin(w, 1700000001000, w["token"], w["code"], pub, "Pixel 9", "android");
+        assert(b["ok"]);
+        assert_eq(w["pending"]["id"], b["pending"]["id"]);
+
+        let a = pairing.pair_allow(w, db, id, ["power", "files", "bogus"], 1700000002000);
+        assert(a["ok"], "allow succeeds");
+        assert_eq(a["pc_pub"], id["pub"]);
+        assert_eq(a["device"]["pubkey"], pub);
+        assert_eq(a["device"]["name"], "Pixel 9");
+        assert_eq(a["device"]["platform"], "android");
+        assert_eq(a["device"]["scopes"], "files,power");
+        assert_eq(a["device"]["paired_at"], 1700000002);
+        assert_eq(a["device"]["revoked"], 0);
+        assert_eq(a["scopes"], ["files", "power"]);
+
+        assert_eq(w["used"], true);
+        assert(w["pending"] == null);
+        assert(not pairing.window_valid(w, 1700000002001));
+
+        let devs = store.list_devices(db);
+        assert_eq(len(devs), 1);
+        assert_eq(store.get_device_by_pub(db, pub)["id"], a["device"]["id"]);
+
+        // Transcript signature is verifiable with the PC public key.
+        assert(pairing.verify_transcript(id["pub"], w["token"], pub, w["code"], a["transcript_sig"]));
+        assert(not pairing.verify_transcript(id["pub"], w["token"], pub, "000000", a["transcript_sig"]));
+        assert(not pairing.verify_transcript(phone_pub(), w["token"], pub, w["code"], a["transcript_sig"]));
+
+        // Closed event + audit trail.
+        let ev = proto.decode_msg(a["event"]);
+        assert_eq(ev["method"], "pair.closed");
+        assert_eq(ev["params"]["reason"], "allowed");
+        assert_eq(ev["params"]["device_id"], a["device"]["id"]);
+        let audit = store.recent_audit(db, 10);
+        assert_eq(len(audit), 1);
+        assert_eq(audit[0]["action"], "pair.allow");
+        assert_eq(audit[0]["actor"], a["device"]["id"]);
+
+        // A second allow on the same window is refused; device count stays 1.
+        assert_eq(pairing.pair_allow(w, db, id, ["files"], 1700000003000)["error"], "token_expired");
+        assert_eq(len(store.list_devices(db)), 1);
+        db.close();
+    });
+
+    t.case("allow needs a pending request and at least one scope", fn(ctx) {
+        let db = open_db(ctx);
+        let id = pc_identity(ctx);
+        let w = pairing.open_window(1000);
+        let no_pending = pairing.pair_allow(w, db, id, ["files"], 1100);
+        assert(not no_pending["ok"]);
+        assert_eq(no_pending["error"], "not_found");
+
+        let pub = phone_pub();
+        assert(pairing.pair_begin(w, 1100, w["token"], w["code"], pub, "Pixel 9", "android")["ok"]);
+        let no_scopes = pairing.pair_allow(w, db, id, [], 1200);
+        assert(not no_scopes["ok"]);
+        assert_eq(no_scopes["error"], "bad_request");
+        assert_eq(len(store.list_devices(db)), 0);
+        // The window is still usable after a rejected allow.
+        let ok = pairing.pair_allow(w, db, id, ["files"], 1300);
+        assert(ok["ok"]);
+        assert_eq(len(store.list_devices(db)), 1);
+        db.close();
+    });
+
+    t.case("allow refuses an expired window", fn(ctx) {
+        let db = open_db(ctx);
+        let id = pc_identity(ctx);
+        let w = pairing.open_window(1000);
+        let pub = phone_pub();
+        assert(pairing.pair_begin(w, 5000, w["token"], w["code"], pub, "Pixel 9", "android")["ok"]);
+        let late = pairing.pair_allow(w, db, id, ["files"], 61000);
+        assert(not late["ok"]);
+        assert_eq(late["error"], "token_expired");
+        assert_eq(len(store.list_devices(db)), 0);
+        assert_eq(w["used"], false);
+        db.close();
+    });
+
+    t.case("duplicate phone key is a conflict, not a second pin", fn(ctx) {
+        let db = open_db(ctx);
+        let id = pc_identity(ctx);
+        let pub = phone_pub();
+        let w1 = pairing.open_window(1000);
+        assert(pairing.pair_begin(w1, 1100, w1["token"], w1["code"], pub, "Pixel 9", "android")["ok"]);
+        assert(pairing.pair_allow(w1, db, id, ["files"], 1200)["ok"]);
+
+        let w2 = pairing.open_window(2000);
+        assert(pairing.pair_begin(w2, 2100, w2["token"], w2["code"], pub, "Pixel 9 again", "android")["ok"]);
+        let dup = pairing.pair_allow(w2, db, id, ["files"], 2200);
+        assert(not dup["ok"]);
+        assert_eq(dup["error"], "conflict");
+        assert_eq(len(store.list_devices(db)), 1);
+        db.close();
+    });
+
+    t.case("cancel closes the window without pinning", fn(ctx) {
+        let db = open_db(ctx);
+        let id = pc_identity(ctx);
+        let w = pairing.open_window(1000);
+        let pub = phone_pub();
+        assert(pairing.pair_begin(w, 1100, w["token"], w["code"], pub, "Pixel 9", "android")["ok"]);
+        let c = pairing.pair_cancel(w, 1200, "");
+        assert(c["ok"]);
+        let ev = proto.decode_msg(c["event"]);
+        assert_eq(ev["method"], "pair.closed");
+        assert_eq(ev["params"]["reason"], "cancelled");
+        assert_eq(w["used"], true);
+        assert(w["pending"] == null);
+        assert(not pairing.window_valid(w, 1300));
+        assert_eq(pairing.pair_allow(w, db, id, ["files"], 1300)["error"], "token_expired");
+        assert_eq(len(store.list_devices(db)), 0);
+        // Cancel on a null window is still a clean event.
+        assert(pairing.pair_cancel(null, 1400, "timeout")["ok"]);
+        db.close();
+    });
+
+    t.case("qr payload and phone url carry the pairing data", fn(ctx) {
+        let id = pc_identity(ctx);
+        let w = pairing.open_window(1765900000000);
+        let payload = pairing.qr_payload(w, "192.168.0.14", 47802, 47880, id["pub"]);
+        assert_eq(payload["v"], 1);
+        assert_eq(payload["ip"], "192.168.0.14");
+        assert_eq(payload["ws_port"], 47802);
+        assert_eq(payload["ui_port"], 47880);
+        assert_eq(payload["pub"], id["pub"]);
+        assert_eq(payload["fp"], ids.fingerprint_groups(id["pub"]));
+        assert_eq(payload["token"], w["token"]);
+        assert_eq(payload["code"], w["code"]);
+        assert_eq(payload["expires_at"], 1765900060000);
+
+        let url = pairing.phone_url("192.168.0.14", 47880, 47802, w["token"], w["code"], id["pub"]);
+        assert(url.starts_with("http://192.168.0.14:47880/#pair=" + w["token"]), "url prefix");
+        assert(url.contains("&code=" + w["code"]));
+        assert(url.contains("&host=192.168.0.14"));
+        assert(url.contains("&port=47802"));
+        assert(url.contains("&pub=" + id["pub"]));
+        assert(not url.contains("?"), "token must stay in the fragment, not a query string");
+    });
+
+
+    // ---- desktop bridge actions --------------------------------------------
+
+    let tb = test_suite("desktop bridge");
+
+    tb.case("pair.open returns payload, URL and a 60s window", fn(ctx) {
+        env_set("YCONNECT_LAN_IP", "192.168.77.10");
+        let home = path_join(ctx["dir"], "home");
+        let c = actions.make_ctx(home);
+        env_set("YCONNECT_LAN_IP", "");
+        assert_eq(c["ip"], "192.168.77.10");
+        assert_eq(c["ws_port"], 47802);
+        assert_eq(c["ui_port"], 47880);
+        assert(file_exists(path_join(home, "identity/device.json")), "identity created");
+        assert(file_exists(path_join(home, "yconnect.db")), "store created");
+
+        let o = actions.handle_pair_open(c, map());
+        assert_eq(o["ttl_ms"], 60000);
+        assert_eq(o["expires_at"] - o["opened_at"], 60000);
+        assert_eq(len(o["code"]), 6);
+        assert_eq(o["code"], c["window"]["code"]);
+        assert_eq(o["token"], c["window"]["token"]);
+        assert_eq(o["pc_pub"], c["identity"]["pub"]);
+        assert_eq(o["fp"], ids.fingerprint_groups(c["identity"]["pub"]));
+        assert_eq(o["payload"]["token"], o["token"]);
+        assert_eq(o["payload"]["expires_at"], o["expires_at"]);
+        assert_eq(o["payload"]["pub"], o["pc_pub"]);
+        assert(o["url"].starts_with("http://192.168.77.10:47880/#pair=" + o["token"]), "phone url");
+        assert(o["url"].contains("&code=" + o["code"]));
+        assert(o["url"].contains("&port=47802"));
+        let db = c["db"];
+        db.close();
+    });
+
+    tb.case("pair.allow pins once and closes the ctx window", fn(ctx) {
+        let home = path_join(ctx["dir"], "home");
+        let c = actions.make_ctx(home);
+        let o = actions.handle_pair_open(c, map());
+        let pub = phone_pub();
+        let b = pairing.pair_begin(c["window"], unix_ms(), o["token"], o["code"], pub, "Pixel 9", "android");
+        assert(b["ok"]);
+
+        let stale = actions.handle_pair_allow(c, map("id", "pend_wrong", "scopes", ["files"]));
+        assert(not stale["ok"]);
+        assert_eq(stale["error"], "conflict");
+        assert(c["window"] != null, "stale id must not close the window");
+
+        let r = actions.handle_pair_allow(c, map("id", b["pending"]["id"], "scopes", ["files", "power"]));
+        assert(r["ok"], "allow succeeds");
+        assert_eq(r["event_data"]["reason"], "allowed");
+        assert_eq(r["event_data"]["device_id"], r["device"]["id"]);
+        assert(c["window"] == null, "window cleared after allow");
+        assert(pairing.verify_transcript(o["pc_pub"], o["token"], pub, o["code"], r["transcript_sig"]));
+
+        let devs = store.list_devices(c["db"]);
+        assert_eq(len(devs), 1);
+        assert_eq(devs[0]["scopes"], "files,power");
+        assert_eq(devs[0]["pubkey"], pub);
+
+        let second = actions.handle_pair_allow(c, map("id", b["pending"]["id"], "scopes", ["files"]));
+        assert(not second["ok"]);
+        assert_eq(second["error"], "token_expired");
+        assert_eq(len(store.list_devices(c["db"])), 1);
+        let db = c["db"];
+        db.close();
+    });
+
+    tb.case("pair.cancel clears the window and reports reason", fn(ctx) {
+        let home = path_join(ctx["dir"], "home");
+        let c = actions.make_ctx(home);
+        let o = actions.handle_pair_open(c, map());
+        let pub = phone_pub();
+        assert(pairing.pair_begin(c["window"], unix_ms(), o["token"], o["code"], pub, "Pixel 9", "android")["ok"]);
+        let r = actions.handle_pair_cancel(c, map());
+        assert(r["ok"]);
+        assert_eq(r["event_data"]["reason"], "cancelled");
+        assert(c["window"] == null);
+        let late = actions.handle_pair_allow(c, map("scopes", ["files"]));
+        assert_eq(late["error"], "token_expired");
+        assert_eq(len(store.list_devices(c["db"])), 0);
+        let db = c["db"];
+        db.close();
+    });
+
+    tb.case("app.state reflects pairing_open and never leaks the secret", fn(ctx) {
+        let home = path_join(ctx["dir"], "home");
+        let c = actions.make_ctx(home);
+        let s0 = actions.app_state(c);
+        assert_eq(s0["pairing_open"], false);
+        assert(s0["pairing_expires_at"] == null);
+        assert_eq(s0["trusted_lan"], "off");
+        assert_eq(s0["pc_pub"], c["identity"]["pub"]);
+        assert_eq(s0["fp"], ids.fingerprint_groups(c["identity"]["pub"]));
+        assert_eq(s0["ws_port"], 47802);
+        assert_eq(s0["ui_port"], 47880);
+        assert(not json_write(s0).contains(c["identity"]["secret"]), "secret never serialized");
+
+        let o = actions.handle_pair_open(c, map());
+        let s1 = actions.app_state(c);
+        assert_eq(s1["pairing_open"], true);
+        assert_eq(s1["pairing_expires_at"], o["expires_at"]);
+        assert(not json_write(s1).contains(c["identity"]["secret"]), "secret never serialized");
+
+        actions.handle_pair_cancel(c, map());
+        assert_eq(actions.app_state(c)["pairing_open"], false);
+        let db = c["db"];
+        db.close();
+    });
+
+    tb.case("preview ctx needs no disk and refuses allow", fn(ctx) {
+        let p = actions.preview_ctx();
+        let o = actions.handle_pair_open(p, map());
+        assert_eq(len(o["code"]), 6);
+        assert_eq(len(o["token"]), 64);
+        assert_eq(o["ip"], "127.0.0.1");
+        let s = actions.app_state(p);
+        assert_eq(s["pairing_open"], true);
+        assert_eq(s["trusted_lan"], "off");
+        let b = pairing.pair_begin(p["window"], unix_ms(), o["token"], o["code"], phone_pub(), "Pixel 9", "android");
+        assert(b["ok"]);
+        let r = actions.handle_pair_allow(p, map("id", b["pending"]["id"], "scopes", ["files"]));
+        assert(not r["ok"]);
+        assert_eq(r["error"], "internal");
+        assert(actions.handle_pair_cancel(p, map())["ok"]);
+    });
+
+    tb.case("ctx boots the same identity on restart", fn(ctx) {
+        let home = path_join(ctx["dir"], "boot");
+        let c1 = actions.make_ctx(home);
+        let db1 = c1["db"];
+        db1.close();
+        let c2 = actions.make_ctx(home);
+        assert_eq(c2["identity"]["pub"], c1["identity"]["pub"]);
+        assert(c2["db"] != null);
+        let db2 = c2["db"];
+        db2.close();
+    });
+
+    // ---- identity ----------------------------------------------------------
+
+    let ti = test_suite("identity");
+
+    ti.case("identity is created once and reloads on restart", fn(ctx) {
+        let home = path_join(ctx["dir"], "home");
+        let a = identity.load_or_create_identity(home);
+        assert(a.has("pub"), "has pub");
+        assert(a.has("secret"), "has secret");
+        assert_eq(len(a["pub"]), 64);
+        assert_eq(len(a["secret"]), 128);
+        assert(is_hex64_local(a["pub"]), "pub is 64 hex");
+        assert(file_exists(identity.identity_path(home)), "device.json written");
+
+        let b = identity.load_or_create_identity(home);
+        assert_eq(b["pub"], a["pub"]);
+        assert_eq(b["secret"], a["secret"]);
+        assert_eq(b["created_at"], a["created_at"]);
+
+        let view = identity.public_view(a);
+        assert_eq(view["pub"], a["pub"]);
+        assert_eq(view["fp"], ids.fingerprint_groups(a["pub"]));
+        assert(not view.has("secret"), "public view never exposes the secret");
+
+        // The keypair actually signs and verifies.
+        let sig = ed25519_sign(a["secret"], "yconnect");
+        assert(ed25519_verify(a["pub"], "yconnect", sig));
+    });
+
+    ti.case("corrupt identity is reported, never overwritten", fn(ctx) {
+        let home = path_join(ctx["dir"], "badhome");
+        dir_create(path_join(home, "identity"));
+        let p = identity.identity_path(home);
+        assert(write_file_atomic(p, "{not json").is_ok());
+        let r = identity.load_or_create_identity(home);
+        assert(r.has("error"));
+        assert_eq(r["error"], "corrupt_identity");
+        assert_eq(read_file(p).unwrap(), "{not json");
+        assert(identity.load_identity(home).has("error"));
+        assert(identity.load_identity(path_join(ctx["dir"], "missing")) == null);
+    });
+
+    ti.case("restricted identity stays readable and removable by its owner", fn(ctx) {
+        let home = path_join(ctx["dir"], "aclhome");
+        let a = identity.load_or_create_identity(home);
+        assert(a.has("pub"));
+        // Reload works after the ACL lockdown, and a node reset/uninstall can
+        // still remove the home directory (DELETE must not be stripped).
+        let b = identity.load_identity(home);
+        assert(b != null and b["pub"] == a["pub"], "reload after restrict");
+        let r = dir_remove(home);
+        assert(r.is_ok(), "home with restricted identity is removable: " + string(r));
+        assert(not is_dir(home), "home removed");
+    });
+
+    let ok1 = t.done();
+    let ok2 = tb.done();
+    let ok3 = ti.done();
+    if ok1 != 0 or ok2 != 0 or ok3 != 0 { return 1; }
+    return 0;
+}

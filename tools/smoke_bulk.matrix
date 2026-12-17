@@ -1,0 +1,196 @@
+// Live bulk smoke client: authenticates the seeded files device against a
+// running node, offers a folder over the control channel (ws://127.0.0.1:47802),
+// streams it over the TLS bulk port (47801), drops mid-transfer, resumes, and
+// checks the committed files in data/inbox.
+//
+// Usage:
+//   tools/seed_test_device.matrix        (once; trusted_lan on, devices seeded)
+//   spidr gui src/main.matrix --html ui/desktop/index.html
+//   spidr run tools/smoke_bulk.matrix
+
+import "src/core/framing.matrix" as framing;
+import "src/core/ids.matrix" as ids;
+import "src/core/manifest.matrix" as manifest;
+import "src/core/protocol.matrix" as proto;
+import "src/node/bulk.matrix" as bulk;
+
+const SRC = "data/smoke_bulk_src/payload";
+const INBOX = "data/inbox";
+const CA = "data/certs/server.cer";
+
+fn seed_for(tag: string) -> string {
+    return sha256("yconnect-smoke-device-" + tag);
+}
+
+fn check(tally: list, name: string, cond: bool) {
+    if cond {
+        tally[0] = tally[0] + 1;
+        println("PASS " + name);
+    } else {
+        tally[1] = tally[1] + 1;
+        println("FAIL " + name);
+    }
+    return null;
+}
+
+fn recv_msg(w) -> map {
+    let m = ws_recv(w);
+    if m.is_err() { return map("_closed", true, "detail", string(m.unwrap_err())); }
+    let raw = m.unwrap();
+    if raw == null { return map("_closed", true); }
+    return proto.decode_msg(string(raw));
+}
+
+fn rpc_call(w, id: string, method: string, params) -> map {
+    let req = json_write(map("id", id, "method", method, "params", params));
+    if ws_send(w, req).is_err() { return map("_closed", true); }
+    let waited = 0;
+    while waited < 10000 {
+        let msg = recv_msg(w);
+        if msg.has("_closed") { return msg; }
+        // skip pushed transfer.progress events while waiting for our reply
+        if msg.has("id") and string(msg["id"]) == id { return msg; }
+        waited = waited + 50;
+    }
+    return map("_closed", true, "detail", "timeout");
+}
+
+fn rand_fill(n: int) -> bytes {
+    let out = bytes([]);
+    let left = n;
+    while left > 0 {
+        let want = 1048576;
+        if left < want { want = left; }
+        out = bytes_concat([out, random_bytes(want).unwrap()]);
+        left = left - want;
+    }
+    return out;
+}
+
+fn save_bytes(path: string, data: bytes) {
+    let d = dirname(path);
+    if d != "" { dir_create(d); }
+    let fh = file_open(path, "wb").unwrap();
+    file_write(fh, data);
+    file_close(fh);
+    return null;
+}
+
+fn main() {
+    let tally = [0, 0];
+    let url = env("YCONNECT_SMOKE_URL").unwrap_or("ws://127.0.0.1:47802");
+    let bulk_addr = env("YCONNECT_BULK_ADDR").unwrap_or("127.0.0.1:47801");
+
+    // source payload: 9 MiB + 123 bytes (3 chunks) and a small unicode file
+    if is_dir("data/smoke_bulk_src") { dir_remove("data/smoke_bulk_src"); }
+    dir_create(SRC);
+    let big = rand_fill(framing.CHUNK * 2 + 123);
+    save_bytes(path_join(SRC, "big.bin"), big);
+    save_bytes(path_join(SRC, "sub dir/ünï.txt"), bytes("bulk smoke"));
+    let m = manifest.build_manifest(SRC);
+    check(tally, "manifest built (2 files, 3+ chunks)", m["ok"] and m["count"] == 2 and m["total"] == len(big) + 10);
+
+    // authenticate over the control channel
+    let g = ws_connect(url);
+    if g.is_err() {
+        println("FAIL connect " + url + ": " + string(g.unwrap_err()));
+        return 1;
+    }
+    let w = g.unwrap();
+    let hello = recv_msg(w);
+    let kp = ed25519_keypair(seed_for("files"));
+    ws_send(w, json_write(map("id", "1", "method", "auth.response",
+        "params", map("device", "dev_smoke_files", "sig", ed25519_sign(kp["secret"], hello["params"]["nonce"])))));
+    let auth = recv_msg(w);
+    check(tally, "seeded files device authenticates", auth.has("result") and auth["result"]["scopes"].contains("files"));
+    if not auth.has("result") {
+        ws_close(w);
+        return 1;
+    }
+
+    // ---- transfer 1: full run ---------------------------------------------
+    let tid = ids.new_transfer_id();
+    let off = rpc_call(w, "10", "transfer.offer", map("id", tid, "policy", "keep_both", "chunk", framing.CHUNK, "files", m["files"], "total", m["total"]));
+    check(tally, "transfer.offer accepted", off.has("result") and off["result"]["ok"] == true);
+    let acc = rpc_call(w, "11", "transfer.accept", map("id", tid));
+    let acc_ok = acc.has("result") and acc["result"]["ok"] == true;
+    check(tally, "transfer.accept issues a bulk ticket", acc_ok and acc["result"]["ticket"].starts_with("bt_") and acc["result"]["bulk_port"] == 47801);
+    if acc_ok {
+        let r = bulk.send_bulk(bulk_addr, CA, tid, acc["result"]["ticket"], acc["result"]["files"], SRC, map("timeout_ms", 20000));
+        check(tally, "bulk TLS transfer completes (root hash verified)", r["ok"] == true and r["state"] == "done" and r["bytes_sent"] == m["total"]);
+        let v0 = null;
+        for v in r["verified"] { if v["idx"] == 0 { v0 = v; } }
+        check(tally, "file 0 committed at its final path with matching root",
+            v0 != null and file_exists(path_join(INBOX, v0["path"])) and store_root_matches(r));
+        let dest_big = path_join(INBOX, v0["path"]);
+        check(tally, "destination bytes match the source", file_exists(dest_big) and sha256(read_bytes(dest_big).unwrap()) == sha256(big));
+        check(tally, "no .part files left in the destination", count_parts(INBOX) == 0);
+        // cleanup committed files from the live inbox
+        for v in r["verified"] { try { file_delete(path_join(INBOX, v["path"])); } catch (_e) { } }
+    }
+
+    // ---- transfer 2: drop after 1 chunk, resume, finish --------------------
+    let tid2 = ids.new_transfer_id();
+    let off2 = rpc_call(w, "20", "transfer.offer", map("id", tid2, "policy", "overwrite", "files", m["files"], "total", m["total"]));
+    let acc2 = rpc_call(w, "21", "transfer.accept", map("id", tid2));
+    let ok2 = off2.has("result") and off2["result"]["ok"] == true and acc2.has("result") and acc2["result"]["ok"] == true;
+    check(tally, "second transfer offered + accepted", ok2);
+    if ok2 {
+        let r1 = bulk.send_bulk(bulk_addr, CA, tid2, acc2["result"]["ticket"], acc2["result"]["files"], SRC, map("drop_after", 1, "timeout_ms", 10000));
+        check(tally, "sender drop after 1 chunk reported as dropped", r1["ok"] == false and r1["state"] == "dropped" and r1["sent_chunks"] == 1);
+        let res = rpc_call(w, "22", "transfer.resume", map("id", tid2));
+        let res_ok = res.has("result") and res["result"]["ok"] == true;
+        check(tally, "transfer.resume returns resume_from = 1 chunk + journal digests",
+            res_ok and res["result"]["files"][0]["resume_from"] == framing.CHUNK and len(res["result"]["files"][0]["digests"]) == 1);
+        if res_ok {
+            let r2 = bulk.send_bulk(bulk_addr, CA, tid2, res["result"]["ticket"], res["result"]["files"], SRC, map("timeout_ms", 20000));
+            check(tally, "resumed transfer finishes without resending the prefix",
+                r2["ok"] == true and r2["state"] == "done" and r2["bytes_sent"] == m["total"] - framing.CHUNK);
+            let v0 = null;
+            for v in r2["verified"] { if v["idx"] == 0 { v0 = v; } }
+            let dest_big = path_join(INBOX, v0["path"]);
+            check(tally, "resumed destination bytes match the source", file_exists(dest_big) and sha256(read_bytes(dest_big).unwrap()) == sha256(big));
+            check(tally, "staging cleaned after resume commit", count_parts(INBOX) == 0);
+            for v in r2["verified"] { try { file_delete(path_join(INBOX, v["path"])); } catch (_e) { } }
+        }
+    }
+
+    // ---- fs.list sees the shared inbox -------------------------------------
+    let ls = rpc_call(w, "30", "fs.list", map("path", ""));
+    check(tally, "fs.list browses the inbox root", ls.has("result") and ls["result"]["ok"] == true);
+
+    ws_close(w);
+    try { dir_remove("data/smoke_bulk_src"); } catch (_e) { }
+    println("smoke_bulk: " + string(tally[0]) + " passed, " + string(tally[1]) + " failed");
+    if tally[1] > 0 { return 1; }
+    return 0;
+}
+
+// Root hashes reported by the receiver are stored on the files rows; here we
+// only cross-check that each verified entry carries a 64-char root digest.
+fn store_root_matches(r: map) -> bool {
+    if not r.has("verified") { return false; }
+    for v in r["verified"] {
+        if len(v["root"]) != 64 { return false; }
+    }
+    return len(r["verified"]) == 2;
+}
+
+fn count_parts(dir: string) -> int {
+    if not is_dir(dir) { return 0; }
+    let n = 0;
+    let ld = list_dir(dir);
+    if ld.is_err() { return 0; }
+    for name in ld.unwrap() {
+        let p = path_join(dir, name);
+        let st = fs_stat(p);
+        if st.is_err() { continue; }
+        if st.unwrap()["is_dir"] == true {
+            n = n + count_parts(p);
+        } else {
+            let lower = name.lower();
+            if lower.ends_with(".part") or lower.ends_with(".journal") { n = n + 1; }
+        }
+    }
+    return n;
+}

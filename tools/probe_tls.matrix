@@ -1,0 +1,29 @@
+// Transport probe: load the PKCS#12 identity, accept one TLS client, exchange "ping".
+// Run: spid3r run tools/probe_tls.matrix
+
+fn main() {
+    let pass = read_file("data/certs/pass.txt").unwrap();
+    let srv = spawn fn() {
+        let l = tls_listen("data/certs/server.p12", pass, "127.0.0.1:47899").unwrap();
+        let c = tls_accept(l, 5000).unwrap();
+        let line = tcp_read(c, 64).unwrap();
+        println("server got: " + line);
+        tcp_write(c, "pong");
+        tcp_close(c);
+        return line;
+    };
+    sleep_ms(200);
+    let cc = tls_connect("127.0.0.1:47899", "localhost",
+        map("ca_cert", "data/certs/server.cer")).unwrap();
+    tcp_write(cc, "ping");
+    let reply = tcp_read(cc, 64).unwrap();
+    println("client got: " + reply);
+    tcp_close(cc);
+    let got = srv.join();
+    if got != "ping" or reply != "pong" {
+        println("TLS PROBE FAILED");
+        return 1;
+    }
+    println("TLS probe ok");
+    return 0;
+}

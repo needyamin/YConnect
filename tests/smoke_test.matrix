@@ -1,0 +1,22 @@
+import "src/core/config.matrix" as config;
+
+fn main() {
+    assert_eq(2 + 2, 4);
+
+    let base = env("TEMP").unwrap_or(".");
+    let root = path_join(base, "yconnect-smoke-" + hex_encode(random_bytes(6).unwrap()));
+    env_set("YCONNECT_HOME", root);
+    assert_eq(config.home_dir(), root);
+    assert(config.ensure_dirs());
+
+    for sub in ["certs", "logs", "staging", "identity"] {
+        assert(is_dir(path_join(root, sub)), "missing " + sub);
+    }
+    for sub in ["certs", "logs", "staging", "identity"] {
+        dir_remove(path_join(root, sub));
+    }
+    dir_remove(root);
+
+    println("smoke: 3 checks passed");
+    return 0;
+}

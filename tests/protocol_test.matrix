@@ -1,0 +1,337 @@
+// Protocol envelope, ids, and store round-trips.
+// Run: spid3r run tests/protocol_test.matrix
+
+import "testkit";
+import "src/core/protocol.matrix" as proto;
+import "src/core/ids.matrix" as ids;
+import "src/node/store.matrix" as store;
+
+fn db_path(ctx) -> string {
+    return path_join(ctx["dir"], "yconnect-test.db");
+}
+
+fn main() {
+    let t = test_suite("protocol");
+
+    t.case("ok envelope round-trips", fn(ctx) {
+        let m = proto.decode_msg(proto.ok_res("1", map("x", 7)));
+        assert_eq(m["id"], "1");
+        assert_eq(m["result"]["x"], 7);
+        assert(not m.has("error"));
+        assert_eq(proto.classify(m), "result");
+    });
+
+    t.case("error envelope carries code and hint", fn(ctx) {
+        let m = proto.decode_msg(proto.err_res("7", "scope_denied", "Power is not allowed"));
+        assert_eq(m["id"], "7");
+        assert_eq(m["error"]["code"], "scope_denied");
+        assert_eq(m["error"]["hint"], "Power is not allowed");
+        assert(not m.has("result"));
+        assert_eq(proto.classify(m), "error");
+    });
+
+    t.case("event carries method and params without id", fn(ctx) {
+        let m = proto.decode_msg(proto.event_msg("power.tick", map("seconds", 3)));
+        assert_eq(m["method"], "power.tick");
+        assert_eq(m["params"]["seconds"], 3);
+        assert(not m.has("id"));
+        assert_eq(proto.classify(m), "event");
+    });
+
+    t.case("requests classify as request", fn(ctx) {
+        let m = proto.decode_msg("{\"id\":\"9\",\"method\":\"fs.list\",\"params\":{}}");
+        assert_eq(proto.classify(m), "request");
+        assert_eq(proto.classify(proto.decode_msg("{}")), "unknown");
+    });
+
+    t.case("bad json becomes _invalid", fn(ctx) {
+        assert_eq(proto.decode_msg("{oops")["_invalid"], true);
+        assert_eq(proto.classify(proto.decode_msg("{oops")), "invalid");
+    });
+
+    t.case("non-object json becomes _invalid", fn(ctx) {
+        for bad in ["[]", "[1,2]", "\"text\"", "42", "null", "true"] {
+            let m = proto.decode_msg(bad);
+            assert_eq(m["_invalid"], true, "should be invalid: " + bad);
+        }
+    });
+
+    t.case("error codes are the stable v1 set", fn(ctx) {
+        let codes = proto.error_codes();
+        assert_eq(len(codes), 10);
+        for c in ["bad_request", "auth_failed", "scope_denied", "not_found", "conflict",
+            "token_expired", "rate_limited", "disk_full", "relay_offline", "internal"] {
+            assert(proto.is_error_code(c), "missing code: " + c);
+        }
+        assert(not proto.is_error_code("nope"));
+    });
+
+    // ---- ids ---------------------------------------------------------------
+
+    let ti = test_suite("ids");
+
+    ti.case("transfer and session ids are prefixed uuid v4", fn(ctx) {
+        let tr = ids.new_transfer_id();
+        assert(tr.starts_with("tr_"), "tr_ prefix");
+        let u = tr.slice(3, len(tr));
+        assert_eq(len(u), 36);
+        assert_eq(u[14], "4");
+        assert(["8", "9", "a", "b"].contains(u[19]), "variant nibble");
+
+        let s = ids.new_session_id();
+        assert(s.starts_with("s_"), "s_ prefix");
+        assert_eq(len(s), 38);
+        assert_eq(s.slice(2, len(s))[14], "4");
+
+        let d = ids.new_device_id();
+        assert(d.starts_with("dev_"), "dev_ prefix");
+        assert_eq(len(d), 40);
+    });
+
+    ti.case("ids are unique", fn(ctx) {
+        assert(ids.new_transfer_id() != ids.new_transfer_id());
+        assert(ids.new_session_id() != ids.new_session_id());
+    });
+
+    ti.case("tickets are 32 random bytes as hex", fn(ctx) {
+        let a = ids.new_ticket();
+        let b = ids.new_ticket();
+        assert(a.starts_with("bt_"));
+        assert_eq(len(a), 67);
+        let hex = a.slice(3, len(a));
+        for ch in hex.chars() {
+            assert("0123456789abcdef".contains(ch), "hex char: " + ch);
+        }
+        assert(a != b, "tickets must not repeat");
+    });
+
+    ti.case("fingerprint is sha256 and groups into 8 bytes", fn(ctx) {
+        let fp = ids.fingerprint("deadbeef");
+        assert_eq(fp, sha256("deadbeef"));
+        assert_eq(len(fp), 64);
+        let g = ids.fingerprint_groups("deadbeef");
+        let up = fp.upper();
+        assert_eq(len(g), 23);
+        assert(g.starts_with(up.slice(0, 2) + ":"));
+        assert(g.ends_with(":" + up.slice(14, 16)));
+        let parts = g.split(":");
+        assert_eq(len(parts), 8);
+        for p in parts { assert_eq(len(p), 2); }
+    });
+
+    // ---- store -------------------------------------------------------------
+
+    let ts = test_suite("store");
+
+    ts.case("migrate creates the schema and is idempotent", fn(ctx) {
+        let db = store.open_store(db_path(ctx));
+        assert(store.migrate(db));
+        let tbls = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name", []);
+        assert_eq(len(tbls), 5);
+        assert_eq(tbls[0]["name"], "audit");
+        assert_eq(tbls[1]["name"], "devices");
+        assert_eq(tbls[2]["name"], "files");
+        assert_eq(tbls[3]["name"], "settings");
+        assert_eq(tbls[4]["name"], "transfers");
+        let idx = db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", ["idx_audit_ts"]);
+        assert_eq(len(idx), 1);
+        db.close();
+    });
+
+    ts.case("device CRUD and conflict handling", fn(ctx) {
+        let db = store.open_store(db_path(ctx));
+        let d = store.add_device(db, "dev_1", "Pixel 9", "android", "aa11", ["power", "files", "files", "bogus"], "AA:BB", 1000);
+        assert_eq(d["id"], "dev_1");
+        assert_eq(d["name"], "Pixel 9");
+        assert_eq(d["platform"], "android");
+        assert_eq(d["scopes"], "files,power");
+        assert_eq(d["mac"], "AA:BB");
+        assert_eq(d["paired_at"], 1000);
+        assert(d["last_seen"] == null);
+        assert_eq(d["revoked"], 0);
+
+        assert_eq(store.add_device(db, "dev_1", "Dup", "android", "cc33", [], null, 1001)["error"], "conflict");
+        assert_eq(store.add_device(db, "dev_2", "Dup pub", "ios", "aa11", [], null, 1001)["error"], "conflict");
+
+        let d3 = store.add_device(db, "dev_3", "iPhone", "ios", "bb22", [], "", 1001);
+        assert_eq(d3["id"], "dev_3");
+        assert_eq(d3["scopes"], "");
+        assert(d3["mac"] == null);
+
+        assert(store.get_device(db, "missing") == null);
+        assert_eq(store.get_device_by_pub(db, "aa11")["id"], "dev_1");
+        assert(store.get_device_by_pub(db, "zz99") == null);
+
+        let sc = store.set_scopes(db, "dev_1", ["remote"]);
+        assert_eq(sc["scopes"], "remote");
+        assert(store.set_scopes(db, "missing", ["files"]) == null);
+
+        assert(store.touch_device(db, "dev_1", 2000));
+        assert_eq(store.get_device(db, "dev_1")["last_seen"], 2000);
+        assert(not store.touch_device(db, "missing", 2000));
+
+        let list = store.list_devices(db);
+        assert_eq(len(list), 2);
+        assert_eq(list[0]["id"], "dev_1");
+        assert_eq(list[1]["id"], "dev_3");
+        db.close();
+    });
+
+    ts.case("scopes are canonical and checked by exact membership", fn(ctx) {
+        assert_eq(store.scopes_to_list(["POWER", "files", "files", "nope", " screen_view "]), "files,screen_view,power");
+        assert_eq(store.scopes_to_list([]), "");
+        let l = store.scopes_from_list("files, power ,files,");
+        assert_eq(len(l), 2);
+        assert_eq(l[0], "files");
+        assert_eq(l[1], "power");
+        assert(store.has_scope("files,power", "power"));
+        assert(store.has_scope("files,power", "FILES"));
+        assert(not store.has_scope("files,power", "pow"));
+        assert(not store.has_scope("files_only", "files"));
+        assert(not store.has_scope("", "files"));
+        assert_eq(len(store.valid_scopes()), 5);
+        assert(store.valid_scopes().contains("screen_view"));
+    });
+
+    ts.case("revoked devices are kept and flagged", fn(ctx) {
+        let db = store.open_store(db_path(ctx));
+        store.add_device(db, "dev_1", "Pixel 9", "android", "aa11", ["files"], null, 1000);
+        assert(store.revoke_device(db, "dev_1"));
+        let d = store.get_device(db, "dev_1");
+        assert_eq(d["revoked"], 1);
+        let p = store.get_device_by_pub(db, "aa11");
+        assert_eq(p["id"], "dev_1");
+        assert_eq(p["revoked"], 1);
+        assert(not store.touch_device(db, "dev_1", 3000));
+        assert_eq(store.get_device(db, "dev_1")["last_seen"], null);
+        assert(not store.revoke_device(db, "missing"));
+        assert_eq(len(store.list_devices(db)), 1);
+        db.close();
+    });
+
+    ts.case("transfer and file progress round-trip", fn(ctx) {
+        let db = store.open_store(db_path(ctx));
+        let tr = store.create_transfer(db, "tr_1", "dev_1", "recv", "C:/dest", "manifest-json", 1000, 5000);
+        assert_eq(tr["id"], "tr_1");
+        assert_eq(tr["peer_id"], "dev_1");
+        assert_eq(tr["direction"], "recv");
+        assert_eq(tr["state"], "pending");
+        assert_eq(tr["total"], 1000);
+        assert_eq(tr["done"], 0);
+        assert_eq(tr["created_at"], 5000);
+        assert_eq(tr["updated_at"], 5000);
+
+        assert_eq(store.create_transfer(db, "tr_1", "dev_1", "recv", null, null, 1, 5000)["error"], "conflict");
+        assert_eq(store.create_transfer(db, "tr_x", "dev_1", "sideways", null, null, 1, 5000)["error"], "bad_request");
+        assert(store.get_transfer(db, "missing") == null);
+
+        let st = store.set_transfer_state(db, "tr_1", "active", 256, 5100);
+        assert_eq(st["state"], "active");
+        assert_eq(st["done"], 256);
+        assert_eq(st["updated_at"], 5100);
+        assert_eq(st["created_at"], 5000);
+        assert_eq(store.set_transfer_state(db, "tr_1", "bogus", 0, 5100)["error"], "bad_request");
+        assert(store.set_transfer_state(db, "missing", "active", 0, 5100) == null);
+
+        let f0 = store.upsert_file(db, "tr_1", 0, "day-01/a001.mp4", 1000);
+        assert_eq(f0["state"], "pending");
+        assert_eq(f0["received"], 0);
+        assert_eq(f0["size"], 1000);
+        assert(f0["root_hash"] == null);
+        assert_eq(store.upsert_file(db, "tr_1", 1, "../evil.txt", 10)["error"], "invalid_path");
+        assert_eq(store.upsert_file(db, "tr_1", 2, "notes.md", -1)["error"], "bad_request");
+
+        let fp = store.set_file_progress(db, "tr_1", 0, 512, "abcd", "active");
+        assert_eq(fp["received"], 512);
+        assert_eq(fp["root_hash"], "abcd");
+        assert_eq(fp["state"], "active");
+
+        store.upsert_file(db, "tr_1", 1, "notes.md", 20);
+        let files = store.get_files(db, "tr_1");
+        assert_eq(len(files), 2);
+        assert_eq(files[0]["rel_path"], "day-01/a001.mp4");
+        assert_eq(files[1]["idx"], 1);
+
+        // Re-offering the same index resets progress so a changed manifest cannot inherit stale bytes.
+        let again = store.upsert_file(db, "tr_1", 0, "day-01/a001.mp4", 2048);
+        assert_eq(again["size"], 2048);
+        assert_eq(again["received"], 0);
+        assert(again["root_hash"] == null);
+        assert_eq(again["state"], "pending");
+
+        assert(store.set_file_progress(db, "tr_1", 9, 1, null, "active") == null);
+        assert_eq(store.set_file_progress(db, "tr_1", 0, 1, null, "weird")["error"], "bad_request");
+        assert_eq(store.set_file_progress(db, "tr_1", 0, -5, null, "active")["error"], "bad_request");
+        db.close();
+    });
+
+    ts.case("audit and settings round-trip", fn(ctx) {
+        let db = store.open_store(db_path(ctx));
+        let a1 = store.log_audit(db, "dev_1", "transfer.start", "tr_1", 100);
+        store.log_audit(db, null, "pair.open", null, 100);
+        let a3 = store.log_audit(db, "dev_1", "power.request", "shutdown", 200);
+        assert_eq(a1["id"], 1);
+        assert_eq(a1["action"], "transfer.start");
+        assert_eq(a1["detail"], "tr_1");
+        assert_eq(a3["id"], 3);
+        let recent = store.recent_audit(db, 2);
+        assert_eq(len(recent), 2);
+        assert_eq(recent[0]["id"], 3);
+        assert_eq(recent[1]["id"], 2);
+        assert(recent[1]["actor"] == null);
+        assert_eq(len(store.recent_audit(db, 0)), 1);
+
+        assert_eq(store.get_setting(db, "trusted_lan", "off"), "off");
+        assert(store.set_setting(db, "trusted_lan", "on"));
+        assert_eq(store.get_setting(db, "trusted_lan", "off"), "on");
+        assert(store.set_setting(db, "trusted_lan", "off"));
+        assert_eq(store.get_setting(db, "trusted_lan", "x"), "off");
+        db.close();
+    });
+
+    ts.case("state survives close and reopen", fn(ctx) {
+        let p = db_path(ctx);
+        let db = store.open_store(p);
+        store.add_device(db, "dev_1", "Pixel 9", "android", "aa11", ["files", "power"], null, 1000);
+        store.create_transfer(db, "tr_1", "dev_1", "recv", "C:/dest", null, 1024, 5000);
+        store.upsert_file(db, "tr_1", 0, "a.bin", 1024);
+        store.set_file_progress(db, "tr_1", 0, 512, "deadbeef", "active");
+        store.set_transfer_state(db, "tr_1", "active", 512, 5200);
+        store.log_audit(db, "dev_1", "transfer.start", "tr_1", 5000);
+        store.set_setting(db, "node_name", "studio-pc");
+        db.close();
+
+        let db2 = store.open_store(p);
+        assert_eq(store.get_device(db2, "dev_1")["scopes"], "files,power");
+        assert_eq(store.get_transfer(db2, "tr_1")["state"], "active");
+        assert_eq(store.get_transfer(db2, "tr_1")["done"], 512);
+        assert_eq(store.get_files(db2, "tr_1")[0]["received"], 512);
+        assert_eq(store.get_files(db2, "tr_1")[0]["root_hash"], "deadbeef");
+        assert_eq(len(store.recent_audit(db2, 10)), 1);
+        assert_eq(store.get_setting(db2, "node_name", "?"), "studio-pc");
+        db2.close();
+    });
+
+    ts.case("SQL metacharacters stay data", fn(ctx) {
+        let db = store.open_store(db_path(ctx));
+        let evil = "x'); DROP TABLE devices;--";
+        let d = store.add_device(db, "dev_evil", evil, "ios", "pk'); --", ["files"], null, 1);
+        assert_eq(d["name"], evil);
+        assert_eq(d["pubkey"], "pk'); --");
+        let a = store.log_audit(db, evil, "test", "'; DELETE FROM audit;--", 1);
+        assert_eq(a["actor"], evil);
+        assert_eq(a["detail"], "'; DELETE FROM audit;--");
+        assert(store.set_setting(db, "k", evil));
+        assert_eq(store.get_setting(db, "k", ""), evil);
+        let cnt = db.query("SELECT COUNT(*) AS c FROM devices", []);
+        assert_eq(cnt[0]["c"], 1);
+        assert_eq(len(store.recent_audit(db, 10)), 1);
+        db.close();
+    });
+
+    let ok = t.done();
+    let ok2 = ti.done();
+    let ok3 = ts.done();
+    if ok != 0 or ok2 != 0 or ok3 != 0 { return 1; }
+    return 0;
+}

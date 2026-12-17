@@ -1,0 +1,125 @@
+// Manifest builder tests (Phase 4, step 01).
+// Run: spid3r run tests/manifest_test.matrix
+
+import "testkit";
+import "src/core/manifest.matrix" as manifest;
+
+fn write_text(path: string, text: string) {
+    let fh = file_open(path, "wb").unwrap();
+    file_write(fh, bytes(text));
+    file_close(fh);
+    return null;
+}
+
+fn main() {
+    let t = test_suite("manifest");
+
+    t.case("walks folders into a sorted manifest with forward-slash paths", fn(ctx) {
+        let root = path_join(ctx["dir"], "tree");
+        dir_create(path_join(root, "day-01"));
+        dir_create(path_join(root, "sub dir"));
+        dir_create(path_join(root, "empty"));
+        write_text(path_join(root, "day-01/a001.mp4"), "abcdef");
+        write_text(path_join(root, "notes.txt"), "hi");
+        write_text(path_join(root, "sub dir/ünïcode ✓.txt"), "unicode");
+        write_text(path_join(root, "sub dir/b.bin"), "0123456789");
+
+        let m = manifest.build_manifest(root);
+        assert(m["ok"], "manifest ok");
+        assert_eq(m["count"], 4);
+        assert_eq(m["total"], 6 + 2 + 7 + 10);
+        let paths = [];
+        for f in m["files"] { paths.push(f["path"]); }
+        // deterministic lexicographic order, forward slashes only
+        assert_eq(json_write(paths), json_write(["day-01/a001.mp4", "notes.txt", "sub dir/b.bin", "sub dir/ünïcode ✓.txt"]));
+        for f in m["files"] {
+            assert(not f["path"].contains("\\"), "no backslash in " + f["path"]);
+            assert(type_of(f["size"]) == "int", "size is int");
+            assert(type_of(f["mtime"]) == "int", "mtime is int seconds");
+        }
+        assert_eq(m["files"][0]["size"], 6);
+        assert(m["files"][0]["mtime"] > 1500000000, "mtime looks like epoch seconds");
+        // empty folders are not sent in v1
+        let all = json_write(m["files"]);
+        assert(not all.contains("empty"), "empty folder omitted");
+    });
+
+    t.case("missing root, file root, and empty folder", fn(ctx) {
+        let missing = manifest.build_manifest(path_join(ctx["dir"], "nope"));
+        assert(not missing["ok"]);
+        assert_eq(missing["error"], "not_found");
+        let f = path_join(ctx["dir"], "one.txt");
+        write_text(f, "x");
+        let file_root = manifest.build_manifest(f);
+        assert(not file_root["ok"]);
+        assert_eq(file_root["error"], "not_a_dir");
+        let empty = path_join(ctx["dir"], "empty-root");
+        dir_create(empty);
+        let em = manifest.build_manifest(empty);
+        assert(em["ok"]);
+        assert_eq(em["count"], 0);
+        assert_eq(em["total"], 0);
+        assert_eq(len(em["files"]), 0);
+        assert(not manifest.build_manifest("")["ok"]);
+    });
+
+    t.case("symlinks are skipped, never followed", fn(ctx) {
+        let root = path_join(ctx["dir"], "links");
+        dir_create(root);
+        write_text(path_join(root, "real.txt"), "real");
+        // Creating a symlink on Windows needs Developer Mode or admin. Try a
+        // file symlink, then a directory junction; if neither can be created
+        // the case still verifies the walker on the real file and says so.
+        let made = false;
+        try {
+            let r = exec_capture("powershell", ["-NoProfile", "-Command",
+                "New-Item -ItemType SymbolicLink -Path '" + path_join(root, "link.txt") + "' -Target '" + path_join(root, "real.txt") + "' | Out-Null"], null);
+            if r.is_ok() { made = r.unwrap()["code"] == 0; }
+        } catch (_e) { made = false; }
+        if not made {
+            try {
+                let jr = exec_capture("powershell", ["-NoProfile", "-Command",
+                    "New-Item -ItemType Junction -Path '" + path_join(root, "junc") + "' -Target '" + root + "' | Out-Null"], null);
+                if jr.is_ok() { made = jr.unwrap()["code"] == 0; }
+            } catch (_e) { made = false; }
+        }
+        let m = manifest.build_manifest(root);
+        assert(m["ok"], "manifest ok with links present");
+        let names = [];
+        for f in m["files"] { names.push(f["path"]); }
+        assert(names.contains("real.txt"), "real file listed");
+        assert(not names.contains("link.txt"), "file symlink skipped");
+        assert(not names.contains("junc/real.txt"), "junction not followed");
+        if made {
+            println("manifest: symlink/junction present and skipped");
+        } else {
+            println("manifest: symlink creation unavailable on this machine — skip noted");
+        }
+    });
+
+    t.case("entry cap fails fast", fn(ctx) {
+        let root = path_join(ctx["dir"], "many");
+        dir_create(root);
+        for i in 0..7 {
+            write_text(path_join(root, "f" + string(i) + ".txt"), "");
+        }
+        let under = manifest.build_manifest_capped(root, 7);
+        assert(under["ok"], "exactly at cap is allowed");
+        assert_eq(under["count"], 7);
+        assert_eq(under["max"], 7);
+        let over = manifest.build_manifest_capped(root, 5);
+        assert(not over["ok"], "cap enforced");
+        assert_eq(over["error"], "too_many");
+        assert_eq(over["max"], 5);
+        assert(over["count"] > 5, "walk stops right after exceeding the cap");
+        assert(over["count"] <= 6, "walk does not keep scanning after the cap");
+        assert_eq(manifest.MAX_ENTRIES, 20000);
+        let bad = manifest.build_manifest_capped(root, 0);
+        assert(not bad["ok"]);
+        assert_eq(bad["error"], "bad_request");
+    });
+
+    let bad = t.done();
+    if bad != 0 { return 1; }
+    return 0;
+}

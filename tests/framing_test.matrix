@@ -1,0 +1,227 @@
+// Bulk frame codec unit tests (Phase 4, steps 01-02).
+// Run: spid3r run tests/framing_test.matrix
+
+import "testkit";
+import "src/core/framing.matrix" as framing;
+
+fn certs_present() -> bool {
+    return file_exists("data/certs/server.p12") and file_exists("data/certs/server.cer") and file_exists("data/certs/pass.txt");
+}
+
+fn tls_server(port: int, handler) {
+    let pass = read_file("data/certs/pass.txt").unwrap();
+    let l = tls_listen("data/certs/server.p12", pass, "127.0.0.1:" + string(port)).unwrap();
+    let t = spawn fn() {
+        let r = tls_accept(l, 5000);
+        if r != null and r.is_ok() {
+            handler(r.unwrap());
+        }
+        tcp_close(l);
+        return null;
+    };
+    return t;
+}
+
+fn main() {
+    let t = test_suite("framing");
+
+    t.case("u32be and u64be are big-endian", fn(_ctx) {
+        assert_eq(hex_encode(framing.u32be(0)), "00000000");
+        assert_eq(hex_encode(framing.u32be(0x01020304)), "01020304");
+        assert_eq(hex_encode(framing.u32be(4194304)), "00400000");
+        assert_eq(hex_encode(framing.u32be(255)), "000000ff");
+        assert_eq(hex_encode(framing.u64be(0)), "0000000000000000");
+        assert_eq(hex_encode(framing.u64be(0x0102030405060708)), "0102030405060708");
+        // 10 GiB - 4 MiB boundary values must survive 64-bit encoding.
+        assert_eq(hex_encode(framing.u64be(10737418240)), "0000000280000000");
+        assert_eq(hex_encode(framing.u64be(10737418240 - 4194304)), "000000027fc00000");
+        assert_eq(framing.CHUNK, 4194304);
+        assert_eq(framing.HEADER_LEN, 33);
+        assert_eq(framing.MAX_PAYLOAD, 4194304 + 32);
+    });
+
+    t.case("encode_frame lays out the 33-byte header", fn(_ctx) {
+        let xfer = framing.xfer_bytes("tr_test-1");
+        assert_eq(len(xfer), 16);
+        assert_eq(framing.xfer_hex("tr_test-1"), hex_encode(xfer));
+        let digest = hex_decode(sha256("hi"));
+        let payload = bytes_concat([digest, bytes("hi")]);
+        let f = framing.encode_frame(framing.F_CHUNK, xfer, 7, 734003200, payload);
+        assert_eq(len(f), 33 + 34);
+        assert_eq(hex_encode(f.slice(0, 4)), "00000022");
+        assert_eq(f[4], framing.F_CHUNK);
+        assert_eq(hex_encode(f.slice(5, 21)), hex_encode(xfer));
+        assert_eq(hex_encode(f.slice(21, 25)), "00000007");
+        assert_eq(hex_encode(f.slice(25, 33)), hex_encode(framing.u64be(734003200)));
+        assert_eq(hex_encode(f.slice(33, 65)), hex_encode(digest));
+        assert_eq(hex_encode(f.slice(65, 67)), hex_encode(bytes("hi")));
+        let p = framing.parse_header(f.slice(0, 33));
+        assert(p.is_ok(), "header parses");
+        let h = p.unwrap();
+        assert_eq(h["length"], 34);
+        assert_eq(h["kind"], framing.F_CHUNK);
+        assert_eq(h["xfer_hex"], hex_encode(xfer));
+        assert_eq(h["index"], 7);
+        assert_eq(h["offset"], 734003200);
+        // kind constants are stable on the wire
+        assert_eq(framing.F_HELLO, 0);
+        assert_eq(framing.F_CHUNK, 1);
+        assert_eq(framing.F_ACK, 2);
+        assert_eq(framing.F_COMPLETE, 3);
+        assert_eq(framing.F_VERIFIED, 4);
+        assert_eq(framing.F_ERROR, 5);
+    });
+
+    t.case("parse_header rejects malformed headers", fn(_ctx) {
+        let xfer = framing.xfer_bytes("tr_x");
+        let good = framing.encode_frame(framing.F_ACK, xfer, 0, 5, bytes([]));
+        let hdr = good.slice(0, 33);
+        assert(framing.parse_header(hdr).is_ok(), "baseline header ok");
+
+        // short header
+        let short = framing.parse_header(hdr.slice(0, 10));
+        assert(short.is_err());
+        assert_eq(short.unwrap_err(), "short_header");
+
+        // unknown kind
+        let bad_kind = bytes_concat([framing.u32be(0), bytes([9]), xfer, framing.u32be(0), framing.u64be(0)]);
+        assert_eq(framing.parse_header(bad_kind).unwrap_err(), "bad_kind");
+
+        // chunk larger than CHUNK + 32
+        let too_big = bytes_concat([framing.u32be(framing.CHUNK + 33), bytes([framing.F_CHUNK]), xfer, framing.u32be(0), framing.u64be(0)]);
+        assert_eq(framing.parse_header(too_big).unwrap_err(), "frame_too_large");
+
+        // chunk with a length smaller than the 32-byte digest
+        let tiny = bytes_concat([framing.u32be(31), bytes([framing.F_CHUNK]), xfer, framing.u32be(0), framing.u64be(0)]);
+        assert_eq(framing.parse_header(tiny).unwrap_err(), "short_chunk");
+
+        // control frames are capped too (a HELLO cannot smuggle a 4 MiB ticket)
+        let big_ctrl = bytes_concat([framing.u32be(5000), bytes([framing.F_HELLO]), xfer, framing.u32be(0), framing.u64be(0)]);
+        assert_eq(framing.parse_header(big_ctrl).unwrap_err(), "frame_too_large");
+
+        // exactly CHUNK + 32 is allowed
+        let max_ok = bytes_concat([framing.u32be(framing.CHUNK + 32), bytes([framing.F_CHUNK]), xfer, framing.u32be(0), framing.u64be(0)]);
+        assert(framing.parse_header(max_ok).is_ok(), "max payload accepted");
+    });
+
+    t.case("chunk payload splits digest and data; error codes decode", fn(_ctx) {
+        let data = bytes("hello world");
+        let digest = hex_decode(sha256(data));
+        let payload = bytes_concat([digest, data]);
+        let parts = framing.split_chunk(payload);
+        assert_eq(hex_encode(parts["digest"]), sha256(data));
+        assert_eq(hex_encode(parts["data"]), hex_encode(data));
+        assert_eq(len(framing.split_chunk(digest)["data"]), 0);
+        for code in ["chunk_hash_mismatch", "root_hash_mismatch", "ticket_invalid", "paused", "cancelled", "disk_full"] {
+            assert_eq(framing.error_code(framing.error_payload(code)), code);
+        }
+        assert_eq(framing.error_code(bytes("who knows")), "unknown_error");
+        assert_eq(framing.text_hex("paused"), hex_encode(bytes("paused")));
+    });
+
+    t.case("read_frame round-trips every kind over a live TLS stream", fn(_ctx) {
+        if not certs_present() { return null; }
+        let xfer = framing.xfer_bytes("tr_roundtrip");
+        let big = random_bytes(200000).unwrap();
+        let digest = hex_decode(sha256(big));
+        let frames = [
+            framing.encode_frame(framing.F_HELLO, xfer, 0, 0, bytes("bt_ticket_hex_value")),
+            framing.encode_frame(framing.F_CHUNK, xfer, 3, 734003200, bytes_concat([digest, big])),
+            framing.encode_frame(framing.F_ACK, xfer, 3, 734003200 + len(big), bytes([])),
+            framing.encode_frame(framing.F_COMPLETE, xfer, 3, 754974720, hex_decode(sha256("root"))),
+            framing.encode_frame(framing.F_VERIFIED, xfer, 3, 754974720, bytes([])),
+            framing.encode_frame(framing.F_ERROR, xfer, 3, 0, bytes("chunk_hash_mismatch"))
+        ];
+        let srv = tls_server(47970, fn(s) {
+            for f in frames { tcp_write_bytes(s, f); }
+            sleep_ms(300);
+            tcp_close(s);
+            return null;
+        });
+        sleep_ms(200);
+        let c = tls_connect("127.0.0.1:47970", "localhost", map("ca_cert", "data/certs/server.cer")).unwrap();
+        let r1 = framing.read_frame(c);
+        assert(r1.is_ok(), "hello frame");
+        let f1 = r1.unwrap();
+        assert_eq(f1["kind"], framing.F_HELLO);
+        assert_eq(f1["xfer_hex"], hex_encode(xfer));
+        assert_eq(hex_encode(f1["payload"]), framing.text_hex("bt_ticket_hex_value"));
+
+        let r2 = framing.read_frame(c);
+        assert(r2.is_ok(), "chunk frame");
+        let f2 = r2.unwrap();
+        assert_eq(f2["kind"], framing.F_CHUNK);
+        assert_eq(f2["index"], 3);
+        assert_eq(f2["offset"], 734003200);
+        assert_eq(f2["length"], 32 + len(big));
+        let parts = framing.split_chunk(f2["payload"]);
+        assert_eq(hex_encode(parts["digest"]), sha256(big));
+        assert_eq(len(parts["data"]), len(big));
+        assert_eq(sha256(parts["data"]), sha256(big));
+
+        let f3 = framing.read_frame(c).unwrap();
+        assert_eq(f3["kind"], framing.F_ACK);
+        assert_eq(f3["offset"], 734003200 + len(big));
+        assert_eq(len(f3["payload"]), 0);
+
+        let f4 = framing.read_frame(c).unwrap();
+        assert_eq(f4["kind"], framing.F_COMPLETE);
+        assert_eq(f4["offset"], 754974720);
+        assert_eq(hex_encode(f4["payload"]), sha256("root"));
+
+        let f5 = framing.read_frame(c).unwrap();
+        assert_eq(f5["kind"], framing.F_VERIFIED);
+        assert_eq(len(f5["payload"]), 0);
+
+        let f6 = framing.read_frame(c).unwrap();
+        assert_eq(f6["kind"], framing.F_ERROR);
+        assert_eq(framing.error_code(f6["payload"]), "chunk_hash_mismatch");
+
+        // stream closed cleanly -> error, not a crash
+        let eof = framing.read_frame(c);
+        assert(eof.is_err(), "eof is an error result");
+        tcp_close(c);
+        srv.join();
+    });
+
+    t.case("oversized and truncated frames fail without partial reads", fn(_ctx) {
+        if not certs_present() { return null; }
+        // 1. header claims CHUNK + 33 bytes: rejected from the header alone,
+        //    before the payload is read (the server sends nothing after it).
+        let srv1 = tls_server(47971, fn(s) {
+            let hdr = bytes_concat([framing.u32be(framing.CHUNK + 33), bytes([framing.F_CHUNK]), framing.xfer_bytes("tr_bad"), framing.u32be(0), framing.u64be(0)]);
+            tcp_write_bytes(s, hdr);
+            sleep_ms(600);
+            tcp_close(s);
+            return null;
+        });
+        sleep_ms(200);
+        let c1 = tls_connect("127.0.0.1:47971", "localhost", map("ca_cert", "data/certs/server.cer")).unwrap();
+        let t0 = now_ms();
+        let r1 = framing.read_frame(c1);
+        assert(r1.is_err(), "oversized rejected");
+        assert_eq(r1.unwrap_err(), "frame_too_large");
+        assert(now_ms() - t0 < 500, "rejected before waiting for payload");
+        tcp_close(c1);
+        srv1.join();
+
+        // 2. header promises 100 payload bytes, peer closes after 10
+        let srv2 = tls_server(47972, fn(s) {
+            let hdr = bytes_concat([framing.u32be(100), bytes([framing.F_ERROR]), framing.xfer_bytes("tr_bad"), framing.u32be(0), framing.u64be(0)]);
+            tcp_write_bytes(s, bytes_concat([hdr, bytes("0123456789")]));
+            sleep_ms(200);
+            tcp_close(s);
+            return null;
+        });
+        sleep_ms(200);
+        let c2 = tls_connect("127.0.0.1:47972", "localhost", map("ca_cert", "data/certs/server.cer")).unwrap();
+        let r2 = framing.read_frame(c2);
+        assert(r2.is_err(), "truncated payload rejected");
+        tcp_close(c2);
+        srv2.join();
+    });
+
+    let bad = t.done();
+    if bad != 0 { return 1; }
+    return 0;
+}

@@ -1,0 +1,210 @@
+// Desktop settings (Phase 5, step 08).
+// Stored in the existing settings table so the phone RPC path and the desktop
+// see the same values. Keys:
+//   device_name      default os_hostname(); shown on phones and in beacons
+//   shared_roots     JSON array of absolute folder paths phones may browse
+//   trusted_lan      "off" (default) | "on" — plain WS 47802 gate
+//   start_minimized  "off" (default) | "on" — stored now, autostart in Phase 10
+
+import "src/node/store.matrix" as store;
+
+public const MAX_NAME_LEN = 64;
+
+public fn default_device_name() -> string {
+    return os_hostname();
+}
+
+public fn is_absolute(p: string) -> bool {
+    if p == null or type_of(p) != "string" { return false; }
+    let s = p.trim();
+    if s == "" { return false; }
+    if s.starts_with("/") { return true; }
+    if len(s) >= 3 and s.slice(1, 2) == ":" {
+        let c = s.slice(0, 1).upper();
+        if "ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(c) {
+            return s.slice(2, 3) == "\\" or s.slice(2, 3) == "/";
+        }
+    }
+    return false;
+}
+
+public fn parse_roots(raw: string) -> list {
+    let out = [];
+    if raw == null or type_of(raw) != "string" or raw.trim() == "" { return out; }
+    try {
+        let p = json_parse(raw);
+        if type_of(p) == "list" {
+            for item in p {
+                if type_of(item) == "string" and item.trim() != "" and not out.contains(item) {
+                    out.push(item);
+                }
+            }
+        }
+    } catch (_e) { }
+    return out;
+}
+
+public fn get_device_name(ctx: map) -> string {
+    let db = ctx["db"];
+    if db == null { return default_device_name(); }
+    let v = store.get_setting(db, "device_name", "");
+    if v == null or v.trim() == "" { return default_device_name(); }
+    return v;
+}
+
+public fn get_shared_roots(ctx: map) -> list {
+    let db = ctx["db"];
+    if db == null { return []; }
+    return parse_roots(store.get_setting(db, "shared_roots", "[]"));
+}
+
+public fn get_trusted_lan(ctx: map) -> string {
+    let db = ctx["db"];
+    if db == null { return "off"; }
+    let v = store.get_setting(db, "trusted_lan", "off");
+    if v == "on" { return "on"; }
+    return "off";
+}
+
+public fn get_start_minimized(ctx: map) -> string {
+    let db = ctx["db"];
+    if db == null { return "off"; }
+    let v = store.get_setting(db, "start_minimized", "off");
+    if v == "on" { return "on"; }
+    return "off";
+}
+
+public fn get_all(ctx: map) -> map {
+    return map(
+        "device_name", get_device_name(ctx),
+        "shared_roots", get_shared_roots(ctx),
+        "trusted_lan", get_trusted_lan(ctx),
+        "start_minimized", get_start_minimized(ctx)
+    );
+}
+
+// Validates a candidate shared-roots list: every entry must be a string,
+// absolute, and an existing real folder (no symlinks). Returns
+// {ok, roots, rejected:[{path, reason}]}.
+public fn validate_roots(roots) -> map {
+    let kept = [];
+    let rejected = [];
+    if roots == null or type_of(roots) != "list" {
+        return map("ok", false, "roots", [], "rejected", [map("path", "", "reason", "not_a_list")]);
+    }
+    for raw in roots {
+        if type_of(raw) != "string" {
+            rejected.push(map("path", string(raw), "reason", "not_a_string"));
+            continue;
+        }
+        let p = raw.trim();
+        if p == "" { continue; }
+        if not is_absolute(p) {
+            rejected.push(map("path", p, "reason", "not_absolute"));
+            continue;
+        }
+        if kept.contains(p) { continue; }
+        let st = fs_stat(p);
+        if st.is_err() {
+            rejected.push(map("path", p, "reason", "missing"));
+            continue;
+        }
+        let info = st.unwrap();
+        if info["is_symlink"] == true {
+            rejected.push(map("path", p, "reason", "symlink"));
+            continue;
+        }
+        if info["is_dir"] != true {
+            rejected.push(map("path", p, "reason", "not_a_dir"));
+            continue;
+        }
+        kept.push(p);
+    }
+    return map("ok", len(rejected) == 0, "roots", kept, "rejected", rejected);
+}
+
+fn clean_name(name) -> map {
+    if name == null or type_of(name) != "string" {
+        return map("ok", false, "error", "bad_request", "hint", "Device name must be text");
+    }
+    let n = name.trim();
+    if n == "" { return map("ok", false, "error", "bad_request", "hint", "Device name cannot be empty"); }
+    if len(n) > MAX_NAME_LEN {
+        return map("ok", false, "error", "bad_request", "hint", "Device name is too long (max 64 characters)");
+    }
+    let bad = "\n\r\t";
+    for ch in n.chars() {
+        // Reject control characters (newlines, tabs) that would break UI text.
+        if bad.contains(ch) { return map("ok", false, "error", "bad_request", "hint", "Device name contains control characters"); }
+    }
+    return map("ok", true, "name", n);
+}
+
+// Applies a partial update map. Returns
+// {ok, settings, changed:[...], previous_trusted_lan, error, hint}.
+// Side effects of the trusted_lan toggle (opening/closing 47802) are applied by
+// the caller (actions.matrix) so this module stays free of networking.
+public fn update(ctx: map, args) -> map {
+    if ctx["db"] == null {
+        return map("ok", false, "error", "internal", "hint", "Settings are unavailable in preview mode");
+    }
+    if args == null or type_of(args) != "map" {
+        return map("ok", false, "error", "bad_request", "hint", "settings.set needs an object");
+    }
+    let db = ctx["db"];
+    let prev_trusted = get_trusted_lan(ctx);
+    let changed = [];
+
+    if args.has("device_name") {
+        let c = clean_name(args["device_name"]);
+        if not c["ok"] { return map("ok", false, "error", c["error"], "hint", c["hint"]); }
+        let cur = store.get_setting(db, "device_name", "");
+        if cur != c["name"] {
+            store.set_setting(db, "device_name", c["name"]);
+            changed.push("device_name");
+        }
+    }
+    if args.has("shared_roots") {
+        let v = validate_roots(args["shared_roots"]);
+        if not v["ok"] {
+            let bad = v["rejected"][0];
+            let hint = "Shared roots must be absolute existing folders (" + string(bad["path"]) + ": " + string(bad["reason"]) + ")";
+            return map("ok", false, "error", "bad_request", "hint", hint, "rejected", v["rejected"]);
+        }
+        let encoded = json_write(v["roots"]);
+        let cur = store.get_setting(db, "shared_roots", "[]");
+        if cur != encoded {
+            store.set_setting(db, "shared_roots", encoded);
+            changed.push("shared_roots");
+        }
+    }
+    if args.has("trusted_lan") {
+        let v = args["trusted_lan"];
+        if type_of(v) != "string" or (v != "on" and v != "off") {
+            return map("ok", false, "error", "bad_request", "hint", "trusted_lan must be \"on\" or \"off\"");
+        }
+        if v != prev_trusted {
+            store.set_setting(db, "trusted_lan", v);
+            changed.push("trusted_lan");
+        }
+    }
+    if args.has("start_minimized") {
+        let v = args["start_minimized"];
+        if type_of(v) == "bool" {
+            if v { v = "on"; } else { v = "off"; }
+        }
+        if type_of(v) != "string" or (v != "on" and v != "off") {
+            return map("ok", false, "error", "bad_request", "hint", "start_minimized must be \"on\" or \"off\"");
+        }
+        if v != get_start_minimized(ctx) {
+            store.set_setting(db, "start_minimized", v);
+            changed.push("start_minimized");
+        }
+    }
+    return map(
+        "ok", true,
+        "settings", get_all(ctx),
+        "changed", changed,
+        "previous_trusted_lan", prev_trusted
+    );
+}

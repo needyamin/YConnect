@@ -1,0 +1,49 @@
+// DEBUG / TEST ONLY: seeds deterministic smoke-test devices and flips the
+// trusted_lan setting so tools/smoke_ws.matrix can reach ws://127.0.0.1:47802.
+// Gate or remove this path before Phase 10.
+//
+// Usage:
+//   YCONNECT_HOME=<home> spid3r run tools/seed_test_device.matrix        (trusted_lan on)
+//   YCONNECT_HOME=<home> spid3r run tools/seed_test_device.matrix off    (trusted_lan off)
+
+import "src/core/ids.matrix" as ids;
+import "src/node/store.matrix" as store;
+
+fn seed_for(tag: string) -> string {
+    return sha256("yconnect-smoke-device-" + tag);
+}
+
+fn ensure_device(db, id: string, name: string, tag: string, scopes: list) {
+    if store.get_device(db, id) != null {
+        println("seed: " + id + " already present");
+        return null;
+    }
+    let kp = ed25519_keypair(seed_for(tag));
+    let r = store.add_device(db, id, name, "test", kp["public"], scopes, null, unix_time());
+    if r.has("error") {
+        println("seed: failed " + id + " (" + string(r["error"]) + ")");
+    } else {
+        println("seed: added " + id + " scopes=" + r["scopes"] + " fp=" + ids.fingerprint_groups(r["pubkey"]));
+    }
+    return null;
+}
+
+fn main() {
+    let home = env("YCONNECT_HOME").unwrap_or("data");
+    dir_create(path_join(home, "identity"));
+    let db = store.open_store(path_join(home, "yconnect.db"));
+    let argv = args();
+    let mode = "on";
+    if len(argv) > 0 and argv[0] == "off" { mode = "off"; }
+    ensure_device(db, "dev_smoke_files", "Smoke Files", "files", ["files"]);
+    ensure_device(db, "dev_smoke_power", "Smoke Power", "power", ["files", "power", "remote"]);
+    ensure_device(db, "dev_smoke_admin", "Smoke Admin", "admin", ["files", "power", "admin"]);
+    store.set_setting(db, "trusted_lan", mode);
+    if mode == "on" {
+        println("seed: trusted_lan=on (unencrypted WS fallback on 47802) — DEBUG ONLY");
+    } else {
+        println("seed: trusted_lan=off");
+    }
+    db.close();
+    return 0;
+}

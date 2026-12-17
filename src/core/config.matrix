@@ -1,0 +1,19 @@
+public fn home_dir() -> string {
+    let v = env("YCONNECT_HOME");
+    if v.is_some() {
+        return v.unwrap();
+    }
+    return "data";
+}
+
+public fn ensure_dirs() -> bool {
+    let root = home_dir();
+    for sub in ["certs", "logs", "staging", "identity"] {
+        let r = dir_create(path_join(root, sub));
+        if r.is_err() {
+            println("mkdir failed: " + r.unwrap_err());
+            return false;
+        }
+    }
+    return true;
+}

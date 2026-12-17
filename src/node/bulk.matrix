@@ -1,0 +1,623 @@
+// Bulk TLS engine (Phase 4, steps 04-07).
+// The bulk port (47801) is TLS-only and carries framed binary messages:
+//   HELLO (ticket) -> ACK -> [CHUNK -> ACK]* -> COMPLETE(root) -> VERIFIED
+// Sender and receiver are sequential stop-and-wait with 4 MiB chunks; resume
+// is a single acknowledged offset per file. receive_chunk and finish_file are
+// public so the PWA upload path in Phase 6 can reuse the exact same logic.
+
+import "src/core/framing.matrix" as framing;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+public const BULK_PORT = 47801;
+public const BULK_TIMEOUT_MS = 30000;
+
+// ---- framing helpers -------------------------------------------------------
+
+fn send_frame(conn, kind: int, xfer: bytes, idx: int, off: int, payload: bytes) -> result {
+    return tcp_write_bytes(conn, framing.encode_frame(kind, xfer, idx, off, payload));
+}
+
+fn send_error(conn, xfer: bytes, idx: int, off: int, code: string) {
+    try {
+        tcp_write_bytes(conn, framing.encode_frame(framing.F_ERROR, xfer, idx, off, framing.error_payload(code)));
+    } catch (_e) { }
+    return null;
+}
+
+// Appends one hex digest line to the per-file journal ("ab" append mode).
+fn append_journal(path: string, digest_hex: string) -> result {
+    let fr = file_open(path, "ab");
+    if fr.is_err() { return err("journal open: " + string(fr.unwrap_err())); }
+    let fh = fr.unwrap();
+    let w = file_write(fh, bytes(digest_hex + "\n"));
+    if w.is_err() { file_close(fh); return err("journal write: " + string(w.unwrap_err())); }
+    file_flush(fh);
+    file_fsync(fh);
+    file_close(fh);
+    return ok(true);
+}
+
+// ---- receiver: chunk + commit (reusable by the PWA upload path) ------------
+
+fn receive_chunk_locked(ctx: map, plan: map, idx: int, offset: int, digest: bytes, data: bytes) -> map {
+    let files = plan["files"];
+    if idx < 0 or idx >= len(files) { return map("ok", false, "error", "offset_mismatch"); }
+    let f = files[idx];
+    if f["skipped"] or f["done"] { return map("ok", false, "error", "offset_mismatch"); }
+    if offset != f["received"] {
+        return map("ok", false, "error", "offset_mismatch", "expected", f["received"], "got", offset);
+    }
+    if len(data) == 0 { return map("ok", false, "error", "offset_mismatch"); }
+    if len(data) > framing.CHUNK { return map("ok", false, "error", "too_large"); }
+    if offset + len(data) > f["size"] { return map("ok", false, "error", "too_large"); }
+    let got_hex = hex_encode(digest);
+    if len(digest) != framing.DIGEST_LEN {
+        return map("ok", false, "error", "chunk_hash_mismatch", "detail", "bad digest length");
+    }
+    let actual = sha256(data);
+    if not secure_compare(actual, got_hex) {
+        return map("ok", false, "error", "chunk_hash_mismatch", "expected", got_hex, "actual", actual);
+    }
+    let dest = plan["dest_root"];
+    let tid = plan["id"];
+    let sdir = transfer.staging_dir(dest, tid);
+    if not is_dir(sdir) {
+        let dr = dir_create(sdir);
+        if dr.is_err() { return map("ok", false, "error", "io_error", "detail", string(dr.unwrap_err())); }
+    }
+    let part = transfer.part_path(dest, tid, idx);
+    let mode = "r+";
+    if offset == 0 { mode = "wb"; }
+    let fh_r = file_open(part, mode);
+    if fh_r.is_err() {
+        if offset == 0 {
+            return map("ok", false, "error", "disk_full", "detail", string(fh_r.unwrap_err()));
+        }
+        // part file vanished between chunks: recreate, the seek below fills the gap
+        fh_r = file_open(part, "wb");
+        if fh_r.is_err() { return map("ok", false, "error", "disk_full", "detail", string(fh_r.unwrap_err())); }
+    }
+    let fh = fh_r.unwrap();
+    if offset > 0 {
+        let sk = file_seek(fh, offset);
+        if sk.is_err() {
+            file_close(fh);
+            return map("ok", false, "error", "io_error", "detail", string(sk.unwrap_err()));
+        }
+    }
+    let wr = file_write(fh, data);
+    if wr.is_err() {
+        file_close(fh);
+        return map("ok", false, "error", "disk_full", "detail", string(wr.unwrap_err()));
+    }
+    let fl = file_flush(fh);
+    let fs = file_fsync(fh);
+    file_close(fh);
+    if fl.is_err() or fs.is_err() {
+        return map("ok", false, "error", "io_error", "detail", "flush/fsync failed");
+    }
+    let jr = append_journal(transfer.journal_path(dest, tid, idx), got_hex);
+    if jr.is_err() { return map("ok", false, "error", "io_error", "detail", string(jr.unwrap_err())); }
+    let new_off = offset + len(data);
+    f["received"] = new_off;
+    plan["done_bytes"] = plan["done_bytes"] + len(data);
+    plan["chunks_received"] = plan["chunks_received"] + 1;
+    plan["current_file"] = idx;
+    plan["state"] = "transferring";
+    let db = ctx["db"];
+    if db != null {
+        // Step 07: the acknowledged offset is persisted after every chunk.
+        store.set_file_progress(db, tid, idx, new_off, null, "active");
+        // Step 09: transfer row state/done at most once per second.
+        let nowm = now_ms();
+        if nowm - plan["last_persist_ms"] >= transfer.DB_PERSIST_MS or new_off == f["size"] {
+            plan["last_persist_ms"] = nowm;
+            store.set_transfer_state(db, tid, "active", plan["done_bytes"], unix_time());
+        }
+    }
+    return map("ok", true, "offset", new_off, "size", f["size"]);
+}
+
+public fn receive_chunk(ctx: map, plan: map, idx: int, offset: int, digest: bytes, data: bytes) -> map {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let r = receive_chunk_locked(ctx, plan, idx, offset, digest, data);
+    lock.unlock();
+    return r;
+}
+
+fn finish_file_locked(ctx: map, plan: map, idx: int, expected_hex: string) -> map {
+    let files = plan["files"];
+    if idx < 0 or idx >= len(files) { return map("ok", false, "error", "offset_mismatch"); }
+    let f = files[idx];
+    if f["skipped"] or f["done"] { return map("ok", false, "error", "offset_mismatch"); }
+    let dest = plan["dest_root"];
+    let tid = plan["id"];
+    let size = f["size"];
+    let jpath = transfer.journal_path(dest, tid, idx);
+    let journal = transfer.read_journal(jpath);
+    let expected_chunks = 0;
+    if size > 0 { expected_chunks = (size + framing.CHUNK - 1) / framing.CHUNK; }
+    if len(journal) != expected_chunks {
+        return map("ok", false, "error", "offset_mismatch", "detail", "journal has " + string(len(journal)) + " of " + string(expected_chunks) + " chunks");
+    }
+    if f["received"] != size {
+        return map("ok", false, "error", "offset_mismatch", "detail", "incomplete file");
+    }
+    let mine = sha256(journal.join(""));
+    if not secure_compare(mine, expected_hex) {
+        return map("ok", false, "error", "root_hash_mismatch", "expected", expected_hex, "actual", mine);
+    }
+    plan["state"] = "verifying";
+    let part = transfer.part_path(dest, tid, idx);
+    if not file_exists(part) {
+        if size == 0 {
+            let cr = file_open(part, "wb");
+            if cr.is_err() { return map("ok", false, "error", "io_error", "detail", string(cr.unwrap_err())); }
+            file_close(cr.unwrap());
+        } else {
+            return map("ok", false, "error", "io_error", "detail", "staged part is missing");
+        }
+    }
+    let st = fs_stat(part);
+    if st.is_err() or int(st.unwrap()["size"]) != size {
+        return map("ok", false, "error", "io_error", "detail", "staged part size mismatch");
+    }
+    let final_rel = f["final_rel"];
+    let final_abs = f["final_abs"];
+    if plan["policy"] == "keep_both" and file_exists(final_abs) {
+        // A file appeared at the planned name while we were receiving.
+        let cp = transfer.conflict_path(dest, f["source"], "keep_both");
+        final_rel = cp["rel"];
+        final_abs = cp["abs"];
+        f["final_rel"] = final_rel;
+        f["final_abs"] = final_abs;
+    }
+    let d = dirname(final_abs);
+    if d != "" {
+        let dc = dir_create(d);
+        if dc.is_err() { return map("ok", false, "error", "io_error", "detail", string(dc.unwrap_err())); }
+    }
+    let mv = rename(part, final_abs);
+    if mv.is_err() { return map("ok", false, "error", "io_error", "detail", string(mv.unwrap_err())); }
+    try { file_delete(jpath); } catch (_e) { }
+    f["done"] = true;
+    f["received"] = size;
+    f["root"] = mine;
+    plan["current_file"] = idx;
+    let all_done = true;
+    for g in files {
+        if not g["skipped"] and not g["done"] { all_done = false; }
+    }
+    let done = 0;
+    for g in files {
+        if g["skipped"] { continue; }
+        if g["done"] { done = done + g["size"]; } else { done = done + int(g["received"]); }
+    }
+    plan["done_bytes"] = done;
+    if all_done { plan["state"] = "done"; }
+    let db = ctx["db"];
+    if db != null {
+        store.set_file_progress(db, tid, idx, size, mine, "done");
+        let dstate = "active";
+        if all_done { dstate = "done"; }
+        store.set_transfer_state(db, tid, dstate, done, unix_time());
+    }
+    return map(
+        "ok", true, "size", size, "root", mine, "path", final_rel, "abs", final_abs,
+        "all_done", all_done, "done_bytes", done
+    );
+}
+
+public fn finish_file(ctx: map, plan: map, idx: int, expected_hex: string) -> map {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let r = finish_file_locked(ctx, plan, idx, expected_hex);
+    lock.unlock();
+    return r;
+}
+
+fn finalize_transfer(ctx: map, plan: map) {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    plan["state"] = "done";
+    plan["paused"] = false;
+    plan["updated_at"] = unix_time();
+    let done = plan["done_bytes"];
+    let tid = plan["id"];
+    let nfiles = 0;
+    for f in plan["files"] { if not f["skipped"] { nfiles = nfiles + 1; } }
+    if ctx["db"] != null {
+        store.set_transfer_state(ctx["db"], tid, "done", done, unix_time());
+        store.log_audit(ctx["db"], plan["device_id"], "transfer.done", tid + " files=" + string(nfiles), unix_time());
+    }
+    // Staging lives inside the destination root; remove it once everything
+    // has been renamed into place.
+    let sd = transfer.staging_dir(plan["dest_root"], tid);
+    if is_dir(sd) { try { dir_remove(sd); } catch (_e) { } }
+    lock.unlock();
+    transfer.emit_progress(ctx, plan, "done", plan["current_file"], true);
+    return null;
+}
+
+// ---- receiver: connection loop ---------------------------------------------
+
+fn read_drop_after(ctx: map) -> int {
+    let n = 0;
+    if ctx.has("bulk_drop_after") and ctx["bulk_drop_after"] != null {
+        try { n = int(ctx["bulk_drop_after"]); } catch (_e) { n = 0; }
+        return n;
+    }
+    try {
+        let e = env("YCONNECT_DROP_AFTER");
+        if e.is_some() and e.unwrap() != "" { n = int(e.unwrap()); }
+    } catch (_e) { n = 0; }
+    return n;
+}
+
+fn receive_loop(ctx: map, conn, plan: map, drop_after: int) {
+    let xfer = plan["xfer"];
+    let xfer_hex = plan["xfer_hex"];
+    let chunks_received = 0;
+    while not ctx["stop"] {
+        let fr = framing.read_frame(conn);
+        if fr.is_err() { break; }
+        let f = fr.unwrap();
+        if f["xfer_hex"] != xfer_hex {
+            send_error(conn, xfer, f["index"], f["offset"], "bad_frame");
+            break;
+        }
+        let kind = f["kind"];
+        let idx = f["index"];
+        if kind == framing.F_CHUNK {
+            let lock = ctx["plans_lock"];
+            lock.lock();
+            let paused = plan["paused"];
+            let cancelled = plan["cancelled"];
+            lock.unlock();
+            if cancelled { send_error(conn, xfer, idx, f["offset"], "cancelled"); break; }
+            if paused { send_error(conn, xfer, idx, f["offset"], "paused"); break; }
+            let parts = framing.split_chunk(f["payload"]);
+            let r = receive_chunk(ctx, plan, idx, f["offset"], parts["digest"], parts["data"]);
+            if not r["ok"] {
+                send_error(conn, xfer, idx, f["offset"], r["error"]);
+                break;
+            }
+            let ack = send_frame(conn, framing.F_ACK, xfer, idx, r["offset"], bytes([]));
+            if ack.is_err() { break; }
+            chunks_received = chunks_received + 1;
+            transfer.emit_progress(ctx, plan, "transferring", idx, false);
+            // Debug drop: close right after ACKing N chunks (resume test).
+            if drop_after > 0 and chunks_received >= drop_after { break; }
+            // Receiver-side pause/cancel requested while the chunk was written.
+            lock.lock();
+            let p2 = plan["paused"];
+            let c2 = plan["cancelled"];
+            lock.unlock();
+            if c2 { send_error(conn, xfer, idx, r["offset"], "cancelled"); break; }
+            if p2 { send_error(conn, xfer, idx, r["offset"], "paused"); break; }
+        } elif kind == framing.F_COMPLETE {
+            let expected = hex_encode(f["payload"]);
+            let r = finish_file(ctx, plan, idx, expected);
+            if not r["ok"] {
+                send_error(conn, xfer, idx, f["offset"], r["error"]);
+                break;
+            }
+            let v = send_frame(conn, framing.F_VERIFIED, xfer, idx, r["size"], bytes([]));
+            if v.is_err() { break; }
+            if r["all_done"] {
+                finalize_transfer(ctx, plan);
+                break;
+            }
+            transfer.emit_progress(ctx, plan, "transferring", idx, false);
+        } else {
+            // A second HELLO or any unexpected control frame is an error.
+            send_error(conn, xfer, idx, f["offset"], "bad_frame");
+            break;
+        }
+    }
+    return null;
+}
+
+public fn handle_bulk(ctx: map, conn) {
+    try { tcp_set_timeout(conn, BULK_TIMEOUT_MS); } catch (_e) { }
+    let fr = framing.read_frame(conn);
+    if fr.is_err() {
+        try { tcp_close(conn); } catch (_e) { }
+        return null;
+    }
+    let hello = fr.unwrap();
+    let xfer = hello["xfer"];
+    if hello["kind"] != framing.F_HELLO or hello["index"] != 0 or hello["offset"] != 0 {
+        send_error(conn, xfer, hello["index"], hello["offset"], "bad_hello");
+        try { tcp_close(conn); } catch (_e) { }
+        return null;
+    }
+    let payload_hex = hex_encode(hello["payload"]);
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let t = transfer.consume_ticket_locked(ctx, payload_hex, hello["xfer_hex"], unix_ms());
+    if t["ok"] {
+        let p = t["plan"];
+        p["conn"] = conn;
+    }
+    lock.unlock();
+    if not t["ok"] {
+        send_error(conn, xfer, 0, 0, t["error"]);
+        try { tcp_close(conn); } catch (_e) { }
+        return null;
+    }
+    let plan = t["plan"];
+    // HELLO accepted: ACK index 0 offset 0 tells the sender to stream.
+    let a = send_frame(conn, framing.F_ACK, plan["xfer"], 0, 0, bytes([]));
+    if a.is_err() {
+        lock.lock();
+        if plan["conn"] == conn { plan["conn"] = null; }
+        lock.unlock();
+        try { tcp_close(conn); } catch (_e) { }
+        return null;
+    }
+    let drop_after = read_drop_after(ctx);
+    receive_loop(ctx, conn, plan, drop_after);
+    lock.lock();
+    if plan["conn"] == conn { plan["conn"] = null; }
+    lock.unlock();
+    try { tcp_close(conn); } catch (_e) { }
+    return null;
+}
+
+// ---- listener --------------------------------------------------------------
+
+public fn bulk_accept_loop(ctx: map, listener) {
+    while not ctx["stop"] {
+        let r = tls_accept(listener, 400);
+        if r == null { continue; }
+        if r.is_ok() {
+            let conn = r.unwrap();
+            spawn fn() {
+                handle_bulk(ctx, conn);
+                return null;
+            };
+        } else {
+            sleep_ms(50);
+        }
+    }
+    try { tcp_close(listener); } catch (_e) { }
+    return null;
+}
+
+public fn start_bulk_listener(ctx: map) -> bool {
+    let dir = ctx["certs_dir"];
+    let p12 = path_join(dir, "server.p12");
+    let pass_path = path_join(dir, "pass.txt");
+    if not file_exists(p12) or not file_exists(pass_path) { return false; }
+    let pr = read_file(pass_path);
+    if pr.is_err() { return false; }
+    let port = BULK_PORT;
+    if ctx.has("bulk_port") { port = int(ctx["bulk_port"]); }
+    let l = tls_listen(p12, pr.unwrap(), "0.0.0.0:" + string(port));
+    if l.is_err() { return false; }
+    let listener = l.unwrap();
+    ctx["bulk_listener"] = listener;
+    spawn fn() {
+        bulk_accept_loop(ctx, listener);
+        return null;
+    };
+    return true;
+}
+
+// ---- sender loop (sequential, stop-and-wait) -------------------------------
+
+fn sender_progress(opt: map, tid: string, state: string, idx: int, nfiles: int, done: int, total: int, force: bool) -> bool {
+    if not opt.has("on_progress") or opt["on_progress"] == null { return false; }
+    let now = now_ms();
+    let last = 0;
+    if opt.has("_last_emit") { last = int(opt["_last_emit"]); }
+    if not force and last > 0 and now - last < transfer.PROGRESS_MIN_MS { return false; }
+    let dt = now - last;
+    let prev = 0;
+    if opt.has("_last_done") { prev = int(opt["_last_done"]); }
+    let speed = 0.0;
+    if dt > 0 and last > 0 {
+        speed = float(done - prev) * 1000.0 / float(dt);
+        if speed < 0.0 { speed = 0.0; }
+    }
+    opt["_last_emit"] = now;
+    opt["_last_done"] = done;
+    let remaining = total - done;
+    if remaining < 0 { remaining = 0; }
+    let eta = 0;
+    if speed >= 1.0 {
+        eta = int(float(remaining) / speed);
+        if eta > 86400 { eta = 86400; }
+    }
+    let payload = map("method", "transfer.progress", "params", map(
+        "id", tid, "state", state, "file", idx, "files", nfiles,
+        "done", done, "total", total, "speed", int(speed), "eta_s", eta
+    ));
+    let cb = opt["on_progress"];
+    try { cb(payload); } catch (_e) { }
+    return true;
+}
+
+// Sends one accepted plan over the bulk port. `files` is the list returned by
+// transfer.accept / transfer.resume: [{idx, path, source, size, resume_from,
+// done, digests}]. opts (all optional): timeout_ms, drop_after, pause_after,
+// cancel_after, after_ack(idx, off, n), corrupt_at, bad_root, on_progress.
+// Returns {ok, state: done|paused|cancelled|dropped|failed, error, ...}.
+public fn send_bulk(addr: string, ca_cert: string, tid: string, ticket: string, files: list, src_root: string, opts) -> map {
+    let opt = map();
+    if opts != null and type_of(opts) == "map" { opt = opts; }
+    let xfer = framing.xfer_bytes(tid);
+    let nfiles = len(files);
+    let total = 0;
+    let done_bytes = 0;
+    for f in files {
+        total = total + int(f["size"]);
+        if f["done"] { done_bytes = done_bytes + int(f["size"]); }
+        elif f["resume_from"] > 0 { done_bytes = done_bytes + int(f["resume_from"]); }
+    }
+    let conn_r = tls_connect(addr, "localhost", map("ca_cert", ca_cert));
+    if conn_r.is_err() {
+        return map("ok", false, "state", "failed", "error", "connect_failed", "detail", string(conn_r.unwrap_err()), "transfer_id", tid);
+    }
+    let conn = conn_r.unwrap();
+    let tmo = BULK_TIMEOUT_MS;
+    if opt.has("timeout_ms") { tmo = int(opt["timeout_ms"]); }
+    try { tcp_set_timeout(conn, tmo); } catch (_e) { }
+
+    let hw = tcp_write_bytes(conn, framing.encode_frame(framing.F_HELLO, xfer, 0, 0, bytes(ticket)));
+    if hw.is_err() {
+        try { tcp_close(conn); } catch (_e) { }
+        return map("ok", false, "state", "failed", "error", "io_error", "detail", "hello write: " + string(hw.unwrap_err()), "transfer_id", tid);
+    }
+    let hr = framing.read_frame(conn);
+    if hr.is_err() {
+        try { tcp_close(conn); } catch (_e) { }
+        return map("ok", false, "state", "failed", "error", "io_error", "detail", "hello reply: " + string(hr.unwrap_err()), "transfer_id", tid);
+    }
+    let hf = hr.unwrap();
+    if hf["kind"] == framing.F_ERROR {
+        let code = framing.error_code(hf["payload"]);
+        try { tcp_close(conn); } catch (_e) { }
+        return map("ok", false, "state", "failed", "error", code, "sent_chunks", 0, "done_bytes", done_bytes, "total", total, "transfer_id", tid);
+    }
+    if hf["kind"] != framing.F_ACK {
+        try { tcp_close(conn); } catch (_e) { }
+        return map("ok", false, "state", "failed", "error", "bad_frame", "transfer_id", tid);
+    }
+
+    let sent_chunks = 0;
+    let bytes_sent = 0;
+    let verified = [];
+    sender_progress(opt, tid, "transferring", 0, nfiles, done_bytes, total, true);
+
+    for f in files {
+        if f["done"] { continue; }
+        let idx = f["idx"];
+        let size = int(f["size"]);
+        let start = int(f["resume_from"]);
+        let src_rel = f["source"];
+        let src = path_join(src_root, src_rel);
+        // Desktop self-copy can drop files from different folders: the caller
+        // may pin an absolute source path per file.
+        if f.has("source_abs") and f["source_abs"] != null { src = string(f["source_abs"]); }
+        let fr = file_open(src, "rb");
+        if fr.is_err() {
+            send_error(conn, xfer, idx, 0, "source_missing");
+            try { tcp_close(conn); } catch (_e) { }
+            return map("ok", false, "state", "failed", "error", "source_missing", "path", src, "sent_chunks", sent_chunks, "done_bytes", done_bytes, "total", total, "transfer_id", tid);
+        }
+        let fh = fr.unwrap();
+        if start > 0 {
+            let sk = file_seek(fh, start);
+            if sk.is_err() {
+                file_close(fh);
+                try { tcp_close(conn); } catch (_e) { }
+                return map("ok", false, "state", "failed", "error", "io_error", "detail", "seek failed", "transfer_id", tid);
+            }
+        }
+        let digests = [];
+        if f.has("digests") and type_of(f["digests"]) == "list" { digests = f["digests"]; }
+        let off = start;
+        let stop = null;
+        while off < size {
+            if opt.has("pause_after") and sent_chunks >= int(opt["pause_after"]) { stop = "paused"; break; }
+            if opt.has("cancel_after") and sent_chunks >= int(opt["cancel_after"]) { stop = "cancelled"; break; }
+            if opt.has("drop_after") and sent_chunks >= int(opt["drop_after"]) { stop = "dropped"; break; }
+            let rd = file_read(fh, framing.CHUNK);
+            if rd.is_err() { stop = "io_error"; break; }
+            let chunk = rd.unwrap();
+            if len(chunk) == 0 { stop = "io_error"; break; }
+            let dhex = sha256(chunk);
+            let data = chunk;
+            if opt.has("corrupt_at") and int(opt["corrupt_at"]) == sent_chunks + 1 {
+                // Test hook: keep the digest of the original bytes but flip
+                // the first data byte so the receiver must reject the chunk.
+                let b0 = chunk[0];
+                let nb = (b0 + 1) % 256;
+                data = bytes_concat([bytes([nb]), chunk.slice(1, len(chunk))]);
+            }
+            let payload = bytes_concat([hex_decode(dhex), data]);
+            let wr = tcp_write_bytes(conn, framing.encode_frame(framing.F_CHUNK, xfer, idx, off, payload));
+            if wr.is_err() { stop = "dropped"; break; }
+            let ar = framing.read_frame(conn);
+            if ar.is_err() { stop = "dropped"; break; }
+            let ack = ar.unwrap();
+            if ack["kind"] == framing.F_ERROR {
+                stop = framing.error_code(ack["payload"]);
+                break;
+            }
+            if ack["kind"] != framing.F_ACK or ack["index"] != idx {
+                stop = "bad_frame";
+                break;
+            }
+            let new_off = off + len(chunk);
+            if ack["offset"] != new_off {
+                stop = "offset_mismatch";
+                break;
+            }
+            digests.push(dhex);
+            off = new_off;
+            sent_chunks = sent_chunks + 1;
+            bytes_sent = bytes_sent + len(chunk);
+            done_bytes = done_bytes + len(chunk);
+            sender_progress(opt, tid, "transferring", idx, nfiles, done_bytes, total, false);
+            if opt.has("after_ack") and opt["after_ack"] != null {
+                let hook = opt["after_ack"];
+                let cmd = null;
+                try { cmd = hook(idx, off, sent_chunks); } catch (_e) { cmd = null; }
+                if cmd != null {
+                    let cs = string(cmd);
+                    if cs == "pause" { stop = "paused"; break; }
+                    if cs == "cancel" { stop = "cancelled"; break; }
+                    if cs == "drop" { stop = "dropped"; break; }
+                }
+            }
+        }
+        if stop != null {
+            file_close(fh);
+            try { tcp_close(conn); } catch (_e) { }
+            let st = "failed";
+            if stop == "paused" or stop == "cancelled" or stop == "dropped" { st = stop; }
+            return map("ok", false, "state", st, "error", stop, "sent_chunks", sent_chunks, "bytes_sent", bytes_sent, "done_bytes", done_bytes, "total", total, "transfer_id", tid);
+        }
+        let root_hex = sha256(digests.join(""));
+        if opt.has("bad_root") and opt["bad_root"] == true {
+            // Test hook: wrong root digest must be rejected at COMPLETE.
+            root_hex = sha256("wrong-root-" + tid);
+        }
+        let cw = tcp_write_bytes(conn, framing.encode_frame(framing.F_COMPLETE, xfer, idx, size, hex_decode(root_hex)));
+        if cw.is_err() {
+            file_close(fh);
+            try { tcp_close(conn); } catch (_e) { }
+            return map("ok", false, "state", "dropped", "error", "dropped", "sent_chunks", sent_chunks, "bytes_sent", bytes_sent, "done_bytes", done_bytes, "total", total, "transfer_id", tid);
+        }
+        let vr = framing.read_frame(conn);
+        file_close(fh);
+        if vr.is_err() {
+            try { tcp_close(conn); } catch (_e) { }
+            return map("ok", false, "state", "dropped", "error", "dropped", "sent_chunks", sent_chunks, "bytes_sent", bytes_sent, "done_bytes", done_bytes, "total", total, "transfer_id", tid);
+        }
+        let vf = vr.unwrap();
+        if vf["kind"] == framing.F_ERROR {
+            let code = framing.error_code(vf["payload"]);
+            try { tcp_close(conn); } catch (_e) { }
+            return map("ok", false, "state", "failed", "error", code, "sent_chunks", sent_chunks, "bytes_sent", bytes_sent, "done_bytes", done_bytes, "total", total, "transfer_id", tid);
+        }
+        if vf["kind"] != framing.F_VERIFIED {
+            try { tcp_close(conn); } catch (_e) { }
+            return map("ok", false, "state", "failed", "error", "bad_frame", "transfer_id", tid);
+        }
+        verified.push(map("idx", idx, "path", f["path"], "root", root_hex, "size", size));
+        sender_progress(opt, tid, "verifying", idx, nfiles, done_bytes, total, true);
+    }
+    try { tcp_close(conn); } catch (_e) { }
+    sender_progress(opt, tid, "done", nfiles, nfiles, total, total, true);
+    return map(
+        "ok", true, "state", "done", "transfer_id", tid,
+        "sent_chunks", sent_chunks, "bytes_sent", bytes_sent,
+        "done_bytes", total, "total", total, "verified", verified
+    );
+}

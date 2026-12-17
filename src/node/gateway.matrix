@@ -1,0 +1,368 @@
+// Peer gateway: TLS+WSS control listener (47800) and gated plain-WS fallback
+// (47802, Trusted LAN mode). Both accept loops call the same handle_peer.
+// No gui_* calls live here: pair.pending is emitted through ctx["on_pending"],
+// which the GUI layer attaches, so the whole gateway runs headless in tests.
+
+import "src/core/protocol.matrix" as proto;
+import "src/gui/settings.matrix" as settings;
+import "src/node/pairing.matrix" as pairing;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+
+public const CONTROL_PORT = 47800;
+public const PLAIN_WS_PORT = 47802;
+
+// ---- helpers ---------------------------------------------------------------
+
+public fn make_env(ctx: map) -> map {
+    let env = map(
+        "db", ctx["db"],
+        "identity", ctx["identity"],
+        "ctx", ctx,
+        "name", settings.get_device_name(ctx),
+        "version", "0.1.0"
+    );
+    env["revoke_sessions"] = fn(device_id) {
+        return close_device_sessions(ctx, device_id);
+    };
+    return env;
+}
+
+fn close_sessions(list: list) {
+    for s in list {
+        try { ws_close(s["conn"]); } catch (_e) { }
+    }
+    return null;
+}
+
+public fn close_device_sessions(ctx: map, device_id: string) -> int {
+    let removed = sessions.sessions_revoke_device(ctx, device_id);
+    close_sessions(removed);
+    return len(removed);
+}
+
+public fn cleanup_once(ctx: map, now_ms: int) -> int {
+    let expired = sessions.sessions_expire(ctx, now_ms);
+    close_sessions(expired);
+    return len(expired);
+}
+
+public fn cleanup_loop(ctx: map) {
+    while not ctx["stop"] {
+        for _i in 0..60 {
+            if ctx["stop"] { return null; }
+            sleep_ms(500);
+        }
+        cleanup_once(ctx, unix_ms());
+    }
+    return null;
+}
+
+public fn trusted_lan_on(ctx: map) -> bool {
+    return store.get_setting(ctx["db"], "trusted_lan", "off") == "on";
+}
+
+// ---- handshake -------------------------------------------------------------
+
+fn send_err(ws, id, code: string, hint: string) {
+    try { ws_send(ws, proto.err_res(id, code, hint)); } catch (_e) { }
+    return null;
+}
+
+fn auth_response(ctx: map, ws, kind: string, id, params, nonce: string) {
+    let device_id = "";
+    let sig = "";
+    if params != null and type_of(params) == "map" {
+        if params.has("device") { device_id = string(params["device"]); }
+        if params.has("sig") { sig = string(params["sig"]); }
+    }
+    if device_id == "" or sig == "" {
+        send_err(ws, id, "bad_request", "device and sig are required");
+        return null;
+    }
+    let d = store.get_device(ctx["db"], device_id);
+    if d == null {
+        send_err(ws, id, "auth_failed", "Unknown device");
+        return null;
+    }
+    if d["revoked"] == 1 {
+        send_err(ws, id, "auth_failed", "Device revoked");
+        return null;
+    }
+    let ok = false;
+    try { ok = ed25519_verify(d["pubkey"], nonce, sig); } catch (_e) { ok = false; }
+    if not ok {
+        send_err(ws, id, "auth_failed", "Bad signature");
+        return null;
+    }
+    let now = unix_ms();
+    let sess = sessions.new_session(d["id"], d["scopes"], ws, kind, now);
+    let evicted = sessions.sessions_add(ctx, sess);
+    close_sessions(evicted);
+    store.touch_device(ctx["db"], d["id"], now / 1000);
+    store.log_audit(ctx["db"], d["id"], "auth.ok", kind, now / 1000);
+    let res = proto.ok_res(id, map(
+        "session", sess["id"],
+        "scopes", store.scopes_from_list(d["scopes"]),
+        "expires_in", sessions.SESSION_IDLE_MS / 1000
+    ));
+    if ws_send(ws, res).is_err() {
+        sessions.sessions_remove(ctx, sess["id"]);
+        return null;
+    }
+    return sess;
+}
+
+// Phone pairing over the wire: pair.begin long-polls until the PC user allows
+// (ctx["approvals"] is filled by the GUI allow handler) or the window closes.
+public fn pair_begin_flow(ctx: map, ws, id, params, nonce: string) {
+    if params == null or type_of(params) != "map" {
+        send_err(ws, id, "bad_request", "pair.begin needs params");
+        return null;
+    }
+    let token = "";
+    let code = "";
+    let phone_pub = "";
+    let name = "Phone";
+    let platform = "phone";
+    let sig = "";
+    if params.has("token") { token = string(params["token"]); }
+    if params.has("code") { code = string(params["code"]); }
+    if params.has("phone_pub") { phone_pub = string(params["phone_pub"]); }
+    if params.has("name") { name = string(params["name"]); }
+    if params.has("platform") { platform = string(params["platform"]); }
+    if params.has("sig") { sig = string(params["sig"]); }
+    if not pairing.is_hex64(phone_pub) {
+        send_err(ws, id, "bad_request", "phone_pub must be 64 hex chars");
+        return null;
+    }
+    let sig_ok = false;
+    try { sig_ok = ed25519_verify(phone_pub.lower(), nonce, sig); } catch (_e) { sig_ok = false; }
+    if not sig_ok {
+        send_err(ws, id, "auth_failed", "Pairing signature mismatch");
+        return null;
+    }
+    let w = ctx["window"];
+    let b = pairing.pair_begin(w, unix_ms(), token, code, phone_pub, name, platform);
+    if not b["ok"] {
+        send_err(ws, id, b["error"], b["hint"]);
+        return null;
+    }
+    let pending = b["pending"];
+    if ctx["on_pending"] != null {
+        let cb = ctx["on_pending"];
+        try { cb(pending); } catch (_e) { }
+    }
+    let outcome = null;
+    let deadline = w["expires_at"];
+    while unix_ms() < deadline {
+        if ctx["approvals"].has(pending["id"]) {
+            outcome = ctx["approvals"].remove(pending["id"]);
+            break;
+        }
+        if ctx["window"] == null { break; }
+        let cur = ctx["window"];
+        if cur["pending"] == null or cur["pending"]["id"] != pending["id"] { break; }
+        sleep_ms(100);
+    }
+    if outcome == null {
+        send_err(ws, id, "token_expired", "Pairing was not approved in time");
+        return null;
+    }
+    let res = proto.ok_res(id, map(
+        "pc_pub", outcome["pc_pub"],
+        "scopes", outcome["scopes"],
+        "transcript_sig", outcome["transcript_sig"],
+        "device_id", outcome["device"]["id"]
+    ));
+    try { ws_send(ws, res); } catch (_e) { }
+    return null;
+}
+
+public fn handshake(ctx: map, ws, kind: string) {
+    let nonce = hex_encode(random_bytes(32).unwrap());
+    let pairing_open = pairing.window_valid(ctx["window"], unix_ms());
+    let hello = proto.event_msg("hello.challenge", map("nonce", nonce, "pairing_open", pairing_open, "proto", 1));
+    if ws_send(ws, hello).is_err() { return null; }
+    let m = ws_recv(ws);
+    if m.is_err() { return null; }
+    let raw = m.unwrap();
+    if raw == null { return null; }
+    let text = string(raw);
+    if text == "" { return null; }
+    let msg = proto.decode_msg(text);
+    if msg.has("_invalid") {
+        send_err(ws, "", "bad_request", "Malformed JSON");
+        return null;
+    }
+    let id = "";
+    if msg.has("id") { id = msg["id"]; }
+    let method = "";
+    if msg.has("method") and type_of(msg["method"]) == "string" { method = msg["method"]; }
+    let params = null;
+    if msg.has("params") { params = msg["params"]; }
+    if method == "auth.response" {
+        return auth_response(ctx, ws, kind, id, params, nonce);
+    }
+    if method == "pair.begin" {
+        pair_begin_flow(ctx, ws, id, params, nonce);
+        return null;
+    }
+    send_err(ws, id, "not_found", "Expected auth.response or pair.begin");
+    return null;
+}
+
+// ---- authenticated request loop --------------------------------------------
+
+public fn serve_peer(ctx: map, ws, sess: map) {
+    let env = make_env(ctx);
+    while not ctx["stop"] {
+        let m = ws_recv(ws);
+        if m.is_err() { break; }
+        let raw = m.unwrap();
+        if raw == null { break; }
+        let text = string(raw);
+        if text == "" { break; }
+        let msg = proto.decode_msg(text);
+        if msg.has("_invalid") {
+            if ws_send(ws, proto.err_res("", "bad_request", "Malformed JSON")).is_err() { break; }
+            continue;
+        }
+        if not msg.has("method") { continue; }
+        let id = "";
+        if msg.has("id") { id = msg["id"]; }
+        let now = unix_ms();
+        let cur = sessions.sessions_get(ctx, sess["id"]);
+        if cur == null {
+            ws_send(ws, proto.err_res(id, "auth_failed", "Session closed"));
+            break;
+        }
+        if not sessions.session_live(cur, now) {
+            sessions.sessions_remove(ctx, sess["id"]);
+            ws_send(ws, proto.err_res(id, "token_expired", "Session expired — reconnect"));
+            break;
+        }
+        // Revocation is checked on every request, so it takes effect immediately.
+        let d = store.get_device(ctx["db"], cur["device_id"]);
+        if d == null or d["revoked"] == 1 {
+            sessions.sessions_remove(ctx, sess["id"]);
+            ws_send(ws, proto.err_res(id, "auth_failed", "Device revoked"));
+            break;
+        }
+        sessions.sessions_touch(ctx, sess["id"], now);
+        cur["last_seen"] = now;
+        let reply = rpc.dispatch(cur, msg, env, now);
+        if ws_send(ws, reply).is_err() { break; }
+    }
+    sessions.sessions_remove(ctx, sess["id"]);
+    try { ws_close(ws); } catch (_e) { }
+    return null;
+}
+
+public fn handle_peer(ctx: map, conn, kind: string) {
+    let wa = ws_accept(conn);
+    if wa.is_err() {
+        try { tcp_close(conn); } catch (_e) { }
+        return null;
+    }
+    let ws = wa.unwrap();
+    let sess = handshake(ctx, ws, kind);
+    if sess != null {
+        serve_peer(ctx, ws, sess);
+        return null;
+    }
+    try { ws_close(ws); } catch (_e) { }
+    return null;
+}
+
+// ---- accept loops ----------------------------------------------------------
+
+public fn tls_accept_loop(ctx: map, listener) {
+    while not ctx["stop"] {
+        let r = tls_accept(listener, 400);
+        if r == null { continue; }
+        if r.is_ok() {
+            let stream = r.unwrap();
+            spawn fn() {
+                handle_peer(ctx, stream, "wss");
+                return null;
+            };
+        } else {
+            sleep_ms(50);
+        }
+    }
+    try { tcp_close(listener); } catch (_e) { }
+    return null;
+}
+
+public fn plain_accept_loop(ctx: map, listener) {
+    while not ctx["stop"] and not ctx["plain_stop"] {
+        let r = tcp_accept_timeout(listener, 400);
+        if r == null { continue; }
+        if r.is_ok() {
+            let conn = r.unwrap();
+            spawn fn() {
+                handle_peer(ctx, conn, "ws");
+                return null;
+            };
+        } else {
+            sleep_ms(50);
+        }
+    }
+    ctx["plain_listener"] = null;
+    try { tcp_close(listener); } catch (_e) { }
+    return null;
+}
+
+// Starts the TLS+WSS control listener (47800). Returns false if the PKCS#12
+// identity or passphrase is missing, so main can show the "Generate
+// certificate" step instead of crashing.
+public fn start_tls_gateway(ctx: map) -> bool {
+    let dir = ctx["certs_dir"];
+    let p12 = path_join(dir, "server.p12");
+    let pass_path = path_join(dir, "pass.txt");
+    if not file_exists(p12) or not file_exists(pass_path) { return false; }
+    let pr = read_file(pass_path);
+    if pr.is_err() { return false; }
+    let l = tls_listen(p12, pr.unwrap(), "0.0.0.0:" + string(ctx["port"]));
+    if l.is_err() { return false; }
+    let listener = l.unwrap();
+    ctx["tls_listener"] = listener;
+    spawn fn() {
+        tls_accept_loop(ctx, listener);
+        return null;
+    };
+    return true;
+}
+
+// Starts the plain-WS fallback (47802). Caller must gate on trusted_lan == on.
+public fn start_plain_gateway(ctx: map) -> bool {
+    if ctx.has("plain_listener") and ctx["plain_listener"] != null { return true; }
+    let l = tcp_listen("0.0.0.0:" + string(ctx["ws_port"]));
+    if l.is_err() { return false; }
+    let listener = l.unwrap();
+    ctx["plain_listener"] = listener;
+    ctx["plain_stop"] = false;
+    spawn fn() {
+        plain_accept_loop(ctx, listener);
+        return null;
+    };
+    return true;
+}
+
+// Closes the plain-WS listener (47802) and terminates every plain-WS session.
+// Called when Trusted LAN is switched off; returns the number of sessions cut.
+public fn stop_plain_gateway(ctx: map) -> int {
+    ctx["plain_stop"] = true;
+    let waited = 0;
+    while waited < 1500 {
+        if not ctx.has("plain_listener") or ctx["plain_listener"] == null { break; }
+        sleep_ms(50);
+        waited = waited + 50;
+    }
+    let removed = sessions.sessions_remove_kind(ctx, "ws");
+    close_sessions(removed);
+    ctx["gateway"]["ws"] = false;
+    return len(removed);
+}

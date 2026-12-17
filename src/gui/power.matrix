@@ -1,0 +1,292 @@
+// Desktop power guard (Phase 5, step 06).
+// The desktop never sleeps, restarts, or shuts down without the same cancelable
+// countdown the phone uses: power.request starts a 10-second window and emits
+// power.tick; the action runs at 0 unless power.cancel (or power.confirm)
+// settles it first. If a transfer is still running the request is refused with
+// conflict + need_confirm until the caller passes confirm_active: true.
+// OS execution is opt-in (ctx["power_exec"] == true) so tests and the dry-run
+// preview can never touch the machine; ctx["power_executor"] can inject a
+// closure for tests.
+
+import "src/node/store.matrix" as store;
+
+public const ACTIONS = ["lock", "sleep", "restart", "shutdown"];
+public const COUNTDOWN_MS = 10000;
+public const TICK_MS = 1000;
+
+public fn is_action(a: string) -> bool {
+    return ACTIONS.contains(a);
+}
+
+fn ttl_ms(ctx: map) -> int {
+    if ctx.has("power_ttl_ms") and ctx["power_ttl_ms"] != null {
+        try { return int(ctx["power_ttl_ms"]); } catch (_e) { return COUNTDOWN_MS; }
+    }
+    return COUNTDOWN_MS;
+}
+
+// Number of transfers that are still offered/accepted/transferring/verifying
+// or paused (paused transfers still hold staged bytes).
+public fn active_transfers(ctx: map) -> int {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let n = 0;
+    for k in ctx["plans"].keys() {
+        let st = ctx["plans"][k]["state"];
+        if st == "offered" or st == "accepted" or st == "transferring" or st == "verifying" or st == "paused" {
+            n = n + 1;
+        }
+    }
+    lock.unlock();
+    return n;
+}
+
+public fn view(ctx: map) -> map {
+    let lock = ctx["power_lock"];
+    lock.lock();
+    let pend = null;
+    if ctx.has("power") and ctx["power"] != null {
+        let p = ctx["power"];
+        let left = int(p["deadline_ms"]) - unix_ms();
+        if left < 0 { left = 0; }
+        pend = map(
+            "id", p["id"], "action", p["action"],
+            "deadline_ms", p["deadline_ms"], "remaining_ms", left,
+            "remaining_s", int((left + 999) / 1000), "active_transfers", p["active_transfers"]
+        );
+    }
+    lock.unlock();
+    return pend;
+}
+
+fn emit_tick(ctx: map, payload: map) {
+    if ctx.has("on_power_tick") and ctx["on_power_tick"] != null {
+        let cb = ctx["on_power_tick"];
+        try { cb(payload); } catch (_e) { }
+    }
+    return null;
+}
+
+fn emit_done(ctx: map, payload: map) {
+    if ctx.has("on_power_done") and ctx["on_power_done"] != null {
+        let cb = ctx["on_power_done"];
+        try { cb(payload); } catch (_e) { }
+    }
+    return null;
+}
+
+// Fixed argv per action. Never builds a shell string.
+fn os_command(action: string) -> map {
+    let os = os_name();
+    if os == "windows" {
+        if action == "lock" { return map("prog", "rundll32.exe", "args", ["user32.dll,LockWorkStation"]); }
+        if action == "sleep" { return map("prog", "powershell.exe", "args", ["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend',$false,$false)"]); }
+        if action == "restart" { return map("prog", "shutdown.exe", "args", ["/r", "/t", "0"]); }
+        if action == "shutdown" { return map("prog", "shutdown.exe", "args", ["/s", "/t", "0"]); }
+    } elif os == "macos" or os == "darwin" {
+        if action == "lock" { return map("prog", "pmset", "args", ["displaysleepnow"]); }
+        if action == "sleep" { return map("prog", "pmset", "args", ["sleepnow"]); }
+        if action == "restart" { return map("prog", "osascript", "args", ["-e", "tell application \"System Events\" to restart"]); }
+        if action == "shutdown" { return map("prog", "osascript", "args", ["-e", "tell application \"System Events\" to shut down"]); }
+    } else {
+        if action == "lock" { return map("prog", "loginctl", "args", ["lock-session"]); }
+        if action == "sleep" { return map("prog", "systemctl", "args", ["suspend"]); }
+        if action == "restart" { return map("prog", "shutdown", "args", ["-r", "now"]); }
+        if action == "shutdown" { return map("prog", "shutdown", "args", ["-h", "now"]); }
+    }
+    return map("prog", "", "args", []);
+}
+
+public fn execute(ctx: map, action: string) -> map {
+    if ctx.has("power_executor") and ctx["power_executor"] != null {
+        let f = ctx["power_executor"];
+        let detail = "";
+        try { detail = string(f(action)); } catch (e) { detail = "executor failed: " + string(e); }
+        return map("executed", true, "simulated", false, "detail", detail);
+    }
+    if not ctx.has("power_exec") or ctx["power_exec"] != true {
+        return map("executed", false, "simulated", true, "detail", "simulated (power execution is disabled in this context)");
+    }
+    let cmd = os_command(action);
+    let prog = cmd["prog"];
+    if prog == "" { return map("executed", false, "simulated", false, "detail", "unsupported action on " + os_name()); }
+    let r = exec_capture(prog, cmd["args"], null);
+    if r.is_err() { return map("executed", false, "simulated", false, "detail", string(r.unwrap_err())); }
+    let code = 0;
+    try { code = int(r.unwrap()["code"]); } catch (_e) { code = -1; }
+    return map("executed", code == 0, "simulated", false, "detail", prog + " exit " + string(code));
+}
+
+fn audit(ctx: map, action: string, detail: string) {
+    if ctx["db"] != null {
+        try {
+            let row = store.log_audit(ctx["db"], "desktop", "power." + action, detail, unix_time());
+            if ctx.has("on_audit") and ctx["on_audit"] != null {
+                let cb = ctx["on_audit"];
+                try { cb(row); } catch (_e) { }
+            }
+        } catch (_e) { }
+    }
+    return null;
+}
+
+fn finish(ctx: map, pend: map, cancelled: bool, confirmed: bool) {
+    let r = map("executed", false, "simulated", false, "detail", "");
+    if not cancelled {
+        r = execute(ctx, pend["action"]);
+        let d = string(r["detail"]);
+        if confirmed { d = "confirmed; " + d; }
+        audit(ctx, pend["action"], d);
+    }
+    emit_done(ctx, map(
+        "id", pend["id"], "action", pend["action"],
+        "cancelled", cancelled, "confirmed", confirmed,
+        "executed", r["executed"], "simulated", r["simulated"], "detail", r["detail"]
+    ));
+    return null;
+}
+
+fn countdown_loop(ctx: map, pend: map) {
+    let ttl = int(pend["ttl_ms"]);
+    let step = TICK_MS;
+    if ttl < 4000 { step = 200; }
+    if ttl < 800 { step = 50; }
+    while not ctx["stop"] {
+        let left = int(pend["deadline_ms"]) - unix_ms();
+        if pend["cancelled"] or pend["done"] { return null; }
+        if left <= 0 { break; }
+        emit_tick(ctx, map(
+            "id", pend["id"], "action", pend["action"],
+            "remaining_ms", left, "remaining_s", int((left + 999) / 1000),
+            "deadline_ms", pend["deadline_ms"]
+        ));
+        sleep_ms(step);
+    }
+    let lock = ctx["power_lock"];
+    lock.lock();
+    let claim = false;
+    if not pend["cancelled"] and not pend["done"] {
+        pend["done"] = true;
+        claim = true;
+        if ctx["power"] != null and ctx["power"]["id"] == pend["id"] { ctx["power"] = null; }
+    }
+    lock.unlock();
+    if not claim { return null; }
+    finish(ctx, pend, false, false);
+    return null;
+}
+
+// power.request {action, confirm_active?}
+public fn request(ctx: map, args, now_ms: int) -> map {
+    if args == null or type_of(args) != "map" {
+        return map("ok", false, "error", "bad_request", "hint", "power.request needs an object");
+    }
+    let action = "";
+    if args.has("action") and args["action"] != null { action = string(args["action"]); }
+    if not is_action(action) {
+        return map("ok", false, "error", "bad_request", "hint", "Unknown power action: " + action);
+    }
+    let confirm_active = false;
+    if args.has("confirm_active") and args["confirm_active"] == true { confirm_active = true; }
+    let active = active_transfers(ctx);
+    if (action == "sleep" or action == "restart" or action == "shutdown") and active > 0 and not confirm_active {
+        let noun = "transfers are";
+        if active == 1 { noun = "transfer is"; }
+        return map(
+            "ok", false, "error", "conflict",
+            "hint", string(active) + " " + noun + " still running",
+            "need_confirm", true, "active_transfers", active
+        );
+    }
+    // Replacing a pending countdown cancels the old one without executing.
+    let lock = ctx["power_lock"];
+    lock.lock();
+    let old = null;
+    if ctx.has("power") and ctx["power"] != null { old = ctx["power"]; }
+    if old != null {
+        old["cancelled"] = true;
+        old["done"] = true;
+    }
+    let ttl = ttl_ms(ctx);
+    let id = "pw_" + hex_encode(random_bytes(6).unwrap());
+    let pend = map(
+        "id", id, "action", action,
+        "started_at", now_ms, "deadline_ms", now_ms + ttl, "ttl_ms", ttl,
+        "cancelled", false, "done", false,
+        "confirm_active", confirm_active, "active_transfers", active
+    );
+    ctx["power"] = pend;
+    lock.unlock();
+    if old != null {
+        emit_done(ctx, map("id", old["id"], "action", old["action"], "cancelled", true, "confirmed", false, "executed", false, "simulated", false, "detail", "replaced"));
+    }
+    audit(ctx, action, "requested");
+    spawn fn() {
+        countdown_loop(ctx, pend);
+        return null;
+    };
+    let warning = "";
+    if action == "lock" { warning = "The screen will lock."; }
+    if action == "sleep" { warning = "This PC will sleep."; }
+    if action == "restart" { warning = "This PC will restart."; }
+    if action == "shutdown" { warning = "This PC will shut down."; }
+    if active > 0 { warning = warning + " " + string(active) + " transfer(s) still running."; }
+    return map(
+        "ok", true, "pending", true, "id", id, "action", action,
+        "ttl_ms", ttl, "seconds", int((ttl + 999) / 1000),
+        "deadline_ms", pend["deadline_ms"], "active_transfers", active, "warning", warning
+    );
+}
+
+// power.cancel — stops a pending countdown before it fires.
+public fn cancel(ctx: map, _args) -> map {
+    let lock = ctx["power_lock"];
+    lock.lock();
+    let pend = null;
+    if ctx.has("power") and ctx["power"] != null { pend = ctx["power"]; }
+    let stopped = false;
+    if pend != null {
+        if not pend["done"] and not pend["cancelled"] {
+            pend["cancelled"] = true;
+            stopped = true;
+        }
+        pend["done"] = true;
+        ctx["power"] = null;
+    }
+    lock.unlock();
+    if pend == null { return map("ok", true, "cancelled", false); }
+    if stopped {
+        audit(ctx, pend["action"], "cancelled");
+        emit_done(ctx, map("id", pend["id"], "action", pend["action"], "cancelled", true, "confirmed", false, "executed", false, "simulated", false, "detail", "cancelled"));
+    }
+    return map("ok", true, "cancelled", stopped, "id", pend["id"], "action", pend["action"]);
+}
+
+// power.confirm — the dialog's Confirm button: run now instead of waiting.
+public fn confirm(ctx: map, _args) -> map {
+    let lock = ctx["power_lock"];
+    lock.lock();
+    let pend = null;
+    if ctx.has("power") and ctx["power"] != null { pend = ctx["power"]; }
+    let claim = false;
+    if pend != null {
+        if not pend["done"] and not pend["cancelled"] {
+            pend["cancelled"] = true;
+            pend["done"] = true;
+            claim = true;
+        }
+        ctx["power"] = null;
+    }
+    lock.unlock();
+    if pend == null { return map("ok", false, "error", "not_found", "hint", "No power action is pending"); }
+    if not claim { return map("ok", true, "executed", false, "already_settled", true, "id", pend["id"], "action", pend["action"]); }
+    let r = execute(ctx, pend["action"]);
+    let d = string(r["detail"]);
+    audit(ctx, pend["action"], "confirmed; " + d);
+    emit_done(ctx, map(
+        "id", pend["id"], "action", pend["action"],
+        "cancelled", false, "confirmed", true,
+        "executed", r["executed"], "simulated", r["simulated"], "detail", r["detail"]
+    ));
+    return map("ok", true, "executed", r["executed"], "simulated", r["simulated"], "id", pend["id"], "action", pend["action"], "detail", r["detail"]);
+}

@@ -1,0 +1,292 @@
+// Desktop-initiated sends (Phase 5, step 05).
+// A local send (self-copy on this PC) runs the exact Phase 4 engine over a
+// loopback TLS bulk connection:
+//   collect_sources -> transfer.handle_offer (local session, chosen dest root)
+//   -> transfer.handle_accept (ticket) -> bulk.send_bulk to 127.0.0.1:47801.
+// Pause / resume / cancel come from the UI: the sender's after_ack hook reads
+// the plan flags, so pause closes the bulk connection cleanly, resume re-issues
+// a ticket and continues from the journaled offset, and cancel removes staging.
+// Device targets are refused with a clear hint: paired phones pull from this
+// PC (their PWA lands in Phase 6); there is no inbound bulk listener on a phone.
+
+import "src/core/framing.matrix" as framing;
+import "src/core/ids.matrix" as ids;
+import "src/core/manifest.matrix" as manifest;
+import "src/gui/settings.matrix" as settings;
+import "src/node/bulk.matrix" as bulk;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+public const LOCAL_DEVICE = "local";
+
+public fn fail(code: string, hint: string) -> map {
+    return map("ok", false, "error", code, "hint", hint);
+}
+
+// Synthetic session owned by the desktop UI. `local: true` is what lets
+// offer_locked honour a chosen destination root; remote RPC sessions never
+// carry that flag.
+public fn local_sess() -> map {
+    return map(
+        "id", "sess_desktop", "device_id", LOCAL_DEVICE, "local", true,
+        "scopes", "files,remote,power,admin", "active", true,
+        "kind", "desktop", "created_at", 0, "last_seen", 0
+    );
+}
+
+fn prefix_taken(seen: map, prefix: string) -> bool {
+    if seen.has(prefix) { return true; }
+    for k in seen.keys() {
+        if k.starts_with(prefix + "/") { return true; }
+    }
+    return false;
+}
+
+// Turns dropped/picked paths (files and/or folders) into a manifest-shaped
+// file list: destination-relative `path` plus the absolute `abs` source.
+public fn collect_sources(paths) -> map {
+    if paths == null or type_of(paths) != "list" or len(paths) == 0 {
+        return fail("bad_request", "Drop or pick at least one file or folder");
+    }
+    let files = [];
+    let seen = map();
+    let total = 0;
+    for raw in paths {
+        if type_of(raw) != "string" or raw.trim() == "" { continue; }
+        let p = raw.trim();
+        let st = fs_stat(p);
+        if st.is_err() { return fail("not_found", "No such file or folder: " + p); }
+        let info = st.unwrap();
+        if info["is_symlink"] == true { return fail("symlink", "Symlinks cannot be sent: " + p); }
+        let base = basename(p);
+        if base == "" { return fail("bad_request", "Cannot send a drive root: " + p); }
+        if info["is_dir"] == true {
+            let m = manifest.build_manifest(p);
+            if not m["ok"] { return fail(string(m["error"]), "Cannot read folder: " + p); }
+            let prefix = base;
+            let n = 1;
+            while prefix_taken(seen, prefix) {
+                prefix = transfer.conflict_name(base, n);
+                n = n + 1;
+            }
+            for f in m["files"] {
+                if len(files) >= manifest.MAX_ENTRIES {
+                    return fail("too_many", "Too many files to send (limit " + string(manifest.MAX_ENTRIES) + ")");
+                }
+                let rel = prefix + "/" + f["path"];
+                if seen.has(rel) { continue; }
+                seen[rel] = true;
+                let abs = path_join(p, f["path"]);
+                files.push(map("path", rel, "size", f["size"], "mtime", f["mtime"], "abs", abs));
+                total = total + f["size"];
+            }
+        } elif info["is_file"] == true {
+            if len(files) >= manifest.MAX_ENTRIES {
+                return fail("too_many", "Too many files to send (limit " + string(manifest.MAX_ENTRIES) + ")");
+            }
+            let rel = base;
+            let n = 1;
+            while seen.has(rel) {
+                rel = transfer.conflict_name(base, n);
+                n = n + 1;
+            }
+            seen[rel] = true;
+            let size = int(info["size"]);
+            let mtime = int(info["mtime"]);
+            files.push(map("path", rel, "size", size, "mtime", mtime, "abs", p));
+            total = total + size;
+        } else {
+            return fail("bad_request", "Not a file or folder: " + p);
+        }
+    }
+    if len(files) == 0 {
+        return fail("bad_request", "Nothing to send — the selected folders are empty");
+    }
+    return map("ok", true, "files", files, "total", total, "count", len(files), "root", "");
+}
+
+// after_ack hook: reads the plan flags so the sender stops right after the
+// chunk that was acknowledged when the user paused or cancelled.
+fn send_hook(ctx: map, tid: string) {
+    return fn(_idx, _off, _chunks) {
+        let cmd = null;
+        let lock = ctx["plans_lock"];
+        lock.lock();
+        if ctx["plans"].has(tid) {
+            let p = ctx["plans"][tid];
+            if p["cancelled"] { cmd = "cancel"; }
+            elif p["paused"] { cmd = "pause"; }
+        }
+        lock.unlock();
+        return cmd;
+    };
+}
+
+fn launch_send(ctx: map, tid: string, acc: map) -> map {
+    let port = 47801;
+    if ctx.has("bulk_port") and ctx["bulk_port"] != null { port = int(ctx["bulk_port"]); }
+    let ca = path_join(ctx["certs_dir"], "server.cer");
+    if not file_exists(ca) {
+        return fail("cert_missing", "TLS certificate missing — run tools/make-cert.ps1, then restart YConnect");
+    }
+    let llock = ctx["local_lock"];
+    llock.lock();
+    let rec = null;
+    if ctx["local_sends"].has(tid) { rec = ctx["local_sends"][tid]; }
+    let abs_map = map();
+    if rec != null {
+        abs_map = rec["abs"];
+        rec["run"] = int(rec["run"]) + 1;
+        rec["state"] = "transferring";
+        rec["error"] = null;
+        rec["updated_at"] = unix_time();
+    }
+    llock.unlock();
+    if rec == null { return fail("not_found", "No such local send"); }
+    let out = [];
+    for f in acc["files"] {
+        let g = f;
+        if abs_map.has(g["source"]) { g["source_abs"] = abs_map[g["source"]]; }
+        out.push(g);
+    }
+    let ticket = acc["ticket"];
+    let addr = "127.0.0.1:" + string(port);
+    spawn fn() {
+        run_send(ctx, tid, addr, ca, ticket, out);
+        return null;
+    };
+    return map("ok", true);
+}
+
+fn run_send(ctx: map, tid: string, addr: string, ca: string, ticket: string, files: list) {
+    let hook = send_hook(ctx, tid);
+    let opts = map("timeout_ms", 30000, "after_ack", hook);
+    let r = bulk.send_bulk(addr, ca, tid, ticket, files, "", opts);
+    let state = string(r["state"]);
+    let llock = ctx["local_lock"];
+    llock.lock();
+    if ctx["local_sends"].has(tid) {
+        let cur = ctx["local_sends"][tid];
+        cur["state"] = state;
+        if r.has("error") { cur["error"] = r["error"]; }
+        if r.has("bytes_sent") { cur["bytes_sent"] = r["bytes_sent"]; }
+        cur["updated_at"] = unix_time();
+    }
+    llock.unlock();
+    if state == "failed" or state == "dropped" {
+        let lock = ctx["plans_lock"];
+        lock.lock();
+        let plan = null;
+        if ctx["plans"].has(tid) { plan = ctx["plans"][tid]; }
+        let mark = false;
+        if plan != null {
+            if plan["state"] != "done" and plan["state"] != "cancelled" and plan["state"] != "failed" {
+                plan["state"] = "failed";
+                plan["error"] = r["error"];
+                mark = true;
+            }
+        }
+        lock.unlock();
+        if mark { transfer.emit_progress(ctx, plan, "failed", 0, true); }
+    }
+    if ctx.has("on_local_done") and ctx["on_local_done"] != null {
+        let cb = ctx["on_local_done"];
+        try { cb(map("id", tid, "state", state, "error", r["error"])); } catch (_e) { }
+    }
+    return null;
+}
+
+// transfer.offer {target?: "local", paths:[abs...], dest_root?: abs, policy?}
+public fn start_send(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Store is unavailable in preview mode"); }
+    if args == null or type_of(args) != "map" { return fail("bad_request", "transfer.offer needs an object"); }
+    let target = LOCAL_DEVICE;
+    if args.has("target") and args["target"] != null and type_of(args["target"]) == "string" {
+        let t = args["target"].trim();
+        if t != "" and t != "this_pc" and t != "this-pc" { target = t; }
+    }
+    if target != LOCAL_DEVICE {
+        let d = store.get_device(ctx["db"], target);
+        if d == null { return fail("not_found", "No such device"); }
+        if d["revoked"] == 1 { return fail("conflict", "That device is revoked"); }
+        let name = d["name"];
+        return map(
+            "ok", false, "error", "not_supported",
+            "hint", name + " is a paired device: open YConnect on it to pull from this PC. Sending from the PC to a device arrives with the phone app.",
+            "device", name
+        );
+    }
+    let paths = [];
+    if args.has("paths") and args["paths"] != null { paths = args["paths"]; }
+    let collected = collect_sources(paths);
+    if not collected["ok"] { return collected; }
+    let policy = "keep_both";
+    if args.has("policy") and args["policy"] != null {
+        if type_of(args["policy"]) != "string" { return fail("bad_request", "policy must be a string"); }
+        policy = args["policy"];
+    }
+    if not transfer.POLICIES.contains(policy) { return fail("bad_request", "Unknown conflict policy: " + policy); }
+    let dest_root = ctx["dest_root"];
+    if args.has("dest_root") and args["dest_root"] != null and type_of(args["dest_root"]) == "string" and args["dest_root"].trim() != "" {
+        let cand = args["dest_root"].trim();
+        if not settings.is_absolute(cand) { return fail("bad_request", "Destination must be an absolute folder path"); }
+        let st = fs_stat(cand);
+        if st.is_err() { return fail("not_found", "Destination folder does not exist: " + cand); }
+        let info = st.unwrap();
+        if info["is_symlink"] == true { return fail("bad_request", "Destination cannot be a symlink"); }
+        if info["is_dir"] != true { return fail("bad_request", "Destination is not a folder: " + cand); }
+        dest_root = cand;
+    }
+    if dest_root == "" { return fail("internal", "No destination root is configured"); }
+    if not is_dir(dest_root) {
+        let dr = dir_create(dest_root);
+        if dr.is_err() { return fail("io_error", "Cannot create destination: " + string(dr.unwrap_err())); }
+    }
+    let tid = ids.new_transfer_id();
+    let sess = local_sess();
+    let offer_files = [];
+    for f in collected["files"] {
+        offer_files.push(map("path", f["path"], "size", f["size"], "mtime", f["mtime"]));
+    }
+    let offer_params = map(
+        "id", tid, "policy", policy, "chunk", framing.CHUNK,
+        "files", offer_files, "total", collected["total"], "_dest_root", dest_root
+    );
+    let offer = transfer.handle_offer(ctx, sess, offer_params, unix_ms());
+    if not offer["ok"] { return offer; }
+    let acc = transfer.handle_accept(ctx, sess, map("id", tid), unix_ms());
+    if not acc["ok"] { return acc; }
+    let abs_map = map();
+    for f in collected["files"] { abs_map[f["path"]] = f["abs"]; }
+    let llock = ctx["local_lock"];
+    llock.lock();
+    ctx["local_sends"][tid] = map(
+        "id", tid, "abs", abs_map, "sources", paths, "dest_root", dest_root, "policy", policy,
+        "target", LOCAL_DEVICE, "state", "accepted", "error", null,
+        "started_at", unix_time(), "updated_at", unix_time(), "run", 0
+    );
+    llock.unlock();
+    let launch = launch_send(ctx, tid, acc);
+    if not launch["ok"] { return launch; }
+    return map(
+        "ok", true, "id", tid, "state", "accepted",
+        "total", acc["total"], "done_bytes", acc["done_bytes"],
+        "policy", policy, "dest_root", dest_root, "files", len(acc["files"])
+    );
+}
+
+// Resumes a paused local send: re-accepts (fresh ticket + journaled offsets)
+// and starts a new sender task.
+public fn resume_send(ctx: map, tid: string) -> map {
+    let llock = ctx["local_lock"];
+    llock.lock();
+    let exists = ctx["local_sends"].has(tid);
+    llock.unlock();
+    if not exists { return fail("not_found", "No such local send"); }
+    let sess = local_sess();
+    let res = transfer.handle_resume(ctx, sess, map("id", tid), unix_ms());
+    if not res["ok"] { return res; }
+    let launch = launch_send(ctx, tid, res);
+    if not launch["ok"] { return launch; }
+    return map("ok", true, "id", tid, "state", "accepted", "total", res["total"], "done_bytes", res["done_bytes"]);
+}

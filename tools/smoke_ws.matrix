@@ -1,0 +1,89 @@
+// Smoke client: authenticates a seeded test device against the live node and
+// exercises the scoped RPC surface. Becomes the harness for Phases 4-7.
+//
+// Usage:
+//   spid3r run tools/smoke_ws.matrix          (default ws://127.0.0.1:47802)
+//   YCONNECT_SMOKE_URL=ws://127.0.0.1:47802 spid3r run tools/smoke_ws.matrix
+
+import "src/core/protocol.matrix" as proto;
+
+fn seed_for(tag: string) -> string {
+    return sha256("yconnect-smoke-device-" + tag);
+}
+
+fn check(tally: list, name: string, cond: bool) {
+    if cond {
+        tally[0] = tally[0] + 1;
+        println("PASS " + name);
+    } else {
+        tally[1] = tally[1] + 1;
+        println("FAIL " + name);
+    }
+    return null;
+}
+
+fn recv_msg(w) -> map {
+    let m = ws_recv(w);
+    if m.is_err() { return map("_closed", true, "detail", string(m.unwrap_err())); }
+    let raw = m.unwrap();
+    if raw == null { return map("_closed", true); }
+    return proto.decode_msg(string(raw));
+}
+
+fn main() {
+    let url = env("YCONNECT_SMOKE_URL").unwrap_or("ws://127.0.0.1:47802");
+    let tally = [0, 0];
+
+    // 1. unpaired device is refused
+    let g = ws_connect(url);
+    if g.is_err() {
+        println("FAIL connect " + url + ": " + string(g.unwrap_err()));
+        return 1;
+    }
+    let gw = g.unwrap();
+    let hello = recv_msg(gw);
+    check(tally, "hello.challenge carries a 32-byte nonce",
+        hello["method"] == "hello.challenge" and len(hello["params"]["nonce"]) == 64 and hello["params"]["proto"] == 1);
+    let kp = ed25519_keypair(seed_for("files"));
+    ws_send(gw, json_write(map("id", "1", "method", "auth.response",
+        "params", map("device", "dev_ghost", "sig", ed25519_sign(kp["secret"], hello["params"]["nonce"])))));
+    let ghost = recv_msg(gw);
+    check(tally, "unpaired device gets auth_failed",
+        ghost.has("error") and ghost["error"]["code"] == "auth_failed");
+    ws_close(gw);
+
+    // 2. seeded files device authenticates
+    let w = ws_connect(url).unwrap();
+    let h = recv_msg(w);
+    let nonce = h["params"]["nonce"];
+    ws_send(w, json_write(map("id", "1", "method", "auth.response",
+        "params", map("device", "dev_smoke_files", "sig", ed25519_sign(kp["secret"], nonce)))));
+    let auth = recv_msg(w);
+    check(tally, "paired device gets a session with its scopes",
+        auth.has("result") and auth["result"]["session"].starts_with("s_") and len(auth["result"]["scopes"]) == 1 and auth["result"]["scopes"][0] == "files" and auth["result"]["expires_in"] == 900);
+
+    ws_send(w, json_write(map("id", "2", "method", "system.info", "params", map())));
+    let info = recv_msg(w);
+    check(tally, "system.info identifies this node and device",
+        info.has("result") and info["result"]["device_id"] == "dev_smoke_files" and info["result"]["os"] == os_name());
+
+    ws_send(w, json_write(map("id", "3", "method", "device.list", "params", map())));
+    let list = recv_msg(w);
+    check(tally, "device.list returns the seeded devices",
+        list.has("result") and len(list["result"]["devices"]) >= 3);
+
+    ws_send(w, json_write(map("id", "4", "method", "power.request", "params", map("action", "shutdown"))));
+    let pw = recv_msg(w);
+    check(tally, "power.request without power scope is scope_denied",
+        pw.has("error") and pw["error"]["code"] == "scope_denied");
+
+    ws_send(w, json_write(map("id", "5", "method", "nope.nope", "params", map())));
+    let nf = recv_msg(w);
+    check(tally, "unknown method is not_found",
+        nf.has("error") and nf["error"]["code"] == "not_found");
+
+    ws_close(w);
+    println("smoke_ws: " + string(tally[0]) + " passed, " + string(tally[1]) + " failed");
+    if tally[1] > 0 { return 1; }
+    return 0;
+}

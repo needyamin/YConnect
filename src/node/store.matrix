@@ -1,0 +1,217 @@
+// SQLite store: one source of truth for devices, transfers, files, audit, settings.
+// Every query uses ? placeholders and parameter arrays; values are never
+// concatenated into SQL. Functions return plain maps/lists ready for json_write,
+// or null when a row does not exist, or {"error": "<protocol code>"} on a
+// rejected write.
+
+import "src/core/paths.matrix" as paths;
+
+const KNOWN_SCOPES = ["files", "remote", "screen_view", "power", "admin"];
+const TRANSFER_STATES = ["pending", "active", "paused", "done", "failed", "cancelled"];
+const FILE_STATES = ["pending", "active", "done", "failed"];
+const DIRECTIONS = ["send", "recv"];
+
+
+// ---- scopes ----------------------------------------------------------------
+
+public fn valid_scopes() -> list {
+    return KNOWN_SCOPES;
+}
+
+// Canonical CSV form: known scopes only, deduplicated, fixed order.
+// Unknown names are dropped (deny by default).
+public fn scopes_to_list(scopes: list) -> string {
+    let picked = [];
+    for name in KNOWN_SCOPES {
+        for raw in scopes {
+            if string(raw).trim().lower() == name and not picked.contains(name) {
+                picked.push(name);
+            }
+        }
+    }
+    return picked.join(",");
+}
+
+public fn scopes_from_list(csv: string) -> list {
+    let out = [];
+    if csv == "" { return out; }
+    for raw in csv.split(",") {
+        let s = raw.trim().lower();
+        if s != "" and not out.contains(s) { out.push(s); }
+    }
+    return out;
+}
+
+// Exact list membership, never a prefix check.
+public fn has_scope(csv: string, scope: string) -> bool {
+    return scopes_from_list(csv).contains(scope.trim().lower());
+}
+
+// ---- open + migrate --------------------------------------------------------
+
+public fn open_store(path: string) {
+    let db = db_open(path);
+    migrate(db);
+    return db;
+}
+
+public fn migrate(db) -> bool {
+    db.exec("CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, pubkey TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT 'files', mac TEXT, paired_at INTEGER NOT NULL, last_seen INTEGER, revoked INTEGER NOT NULL DEFAULT 0)");
+    db.exec("CREATE TABLE IF NOT EXISTS transfers (id TEXT PRIMARY KEY, peer_id TEXT NOT NULL, direction TEXT NOT NULL, state TEXT NOT NULL, dest_root TEXT, manifest TEXT, total INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+    db.exec("CREATE TABLE IF NOT EXISTS files (transfer_id TEXT NOT NULL, idx INTEGER NOT NULL, rel_path TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, root_hash TEXT, state TEXT NOT NULL DEFAULT 'pending', PRIMARY KEY (transfer_id, idx))");
+    db.exec("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor TEXT, action TEXT NOT NULL, detail TEXT)");
+    db.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts DESC)");
+    return true;
+}
+
+// ---- devices ---------------------------------------------------------------
+
+public fn add_device(db, id, name, platform, pubkey, scopes, mac, now) -> map {
+    let csv = scopes_to_list(scopes);
+    let mac_val = null;
+    if mac != null and mac != "" { mac_val = mac; }
+    try {
+        db.run("INSERT INTO devices (id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0)",
+            [id, name, platform, pubkey, csv, mac_val, now]);
+    } catch (_e) {
+        return map("error", "conflict");
+    }
+    return get_device(db, id);
+}
+
+public fn get_device(db, id) -> map {
+    let rows = db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked FROM devices WHERE id = ?", [id]);
+    if len(rows) == 0 { return null; }
+    return rows[0];
+}
+
+// Returns revoked devices too (flagged revoked = 1) for audit; the auth path
+// must check `revoked` and refuse them.
+public fn get_device_by_pub(db, pub) -> map {
+    let rows = db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked FROM devices WHERE pubkey = ?", [pub]);
+    if len(rows) == 0 { return null; }
+    return rows[0];
+}
+
+public fn set_scopes(db, id, scopes) -> map {
+    let r = db.run("UPDATE devices SET scopes = ? WHERE id = ?", [scopes_to_list(scopes), id]);
+    if r["changes"] == 0 { return null; }
+    return get_device(db, id);
+}
+
+public fn touch_device(db, id, now) -> bool {
+    let r = db.run("UPDATE devices SET last_seen = ? WHERE id = ? AND revoked = 0", [now, id]);
+    return r["changes"] > 0;
+}
+
+public fn revoke_device(db, id) -> bool {
+    let r = db.run("UPDATE devices SET revoked = 1 WHERE id = ?", [id]);
+    return r["changes"] > 0;
+}
+
+public fn list_devices(db) -> list {
+    return db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked FROM devices ORDER BY paired_at ASC, id ASC", []);
+}
+
+// ---- transfers -------------------------------------------------------------
+
+public fn create_transfer(db, id, peer_id, direction, dest_root, manifest, total, now) -> map {
+    if not DIRECTIONS.contains(direction) { return map("error", "bad_request"); }
+    if total < 0 { return map("error", "bad_request"); }
+    try {
+        db.run("INSERT INTO transfers (id, peer_id, direction, state, dest_root, manifest, total, done, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?, ?, 0, ?, ?)",
+            [id, peer_id, direction, dest_root, manifest, total, now, now]);
+    } catch (_e) {
+        return map("error", "conflict");
+    }
+    return get_transfer(db, id);
+}
+
+public fn set_transfer_state(db, id, state, done, now) -> map {
+    if not TRANSFER_STATES.contains(state) { return map("error", "bad_request"); }
+    if done < 0 { return map("error", "bad_request"); }
+    let r = db.run("UPDATE transfers SET state = ?, done = ?, updated_at = ? WHERE id = ?", [state, done, now, id]);
+    if r["changes"] == 0 { return null; }
+    return get_transfer(db, id);
+}
+
+public fn get_transfer(db, id) -> map {
+    let rows = db.query("SELECT id, peer_id, direction, state, dest_root, manifest, total, done, created_at, updated_at FROM transfers WHERE id = ?", [id]);
+    if len(rows) == 0 { return null; }
+    return rows[0];
+}
+
+public fn list_transfers(db, limit) -> list {
+    let n = limit;
+    if n < 1 { n = 1; }
+    if n > 200 { n = 200; }
+    return db.query("SELECT id, peer_id, direction, state, dest_root, manifest, total, done, created_at, updated_at FROM transfers ORDER BY updated_at DESC, created_at DESC LIMIT ?", [n]);
+}
+
+// ---- files -----------------------------------------------------------------
+
+public fn upsert_file(db, transfer_id, idx, rel_path, size) -> map {
+    if not paths.safe_rel(rel_path) { return map("error", "invalid_path"); }
+    if size < 0 or idx < 0 { return map("error", "bad_request"); }
+    db.run("INSERT INTO files (transfer_id, idx, rel_path, size, received, root_hash, state) VALUES (?, ?, ?, ?, 0, NULL, 'pending') ON CONFLICT(transfer_id, idx) DO UPDATE SET rel_path = excluded.rel_path, size = excluded.size, received = 0, root_hash = NULL, state = 'pending'",
+        [transfer_id, idx, rel_path, size]);
+    return get_file(db, transfer_id, idx);
+}
+
+// Inserts a file row only if it is missing, keeping any acknowledged progress
+// of an existing row. Used when a transfer is re-offered for resume.
+public fn ensure_file(db, transfer_id, idx, rel_path, size) -> map {
+    if not paths.safe_rel(rel_path) { return map("error", "invalid_path"); }
+    if size < 0 or idx < 0 { return map("error", "bad_request"); }
+    db.run("INSERT INTO files (transfer_id, idx, rel_path, size, received, root_hash, state) VALUES (?, ?, ?, ?, 0, NULL, 'pending') ON CONFLICT(transfer_id, idx) DO NOTHING",
+        [transfer_id, idx, rel_path, size]);
+    return get_file(db, transfer_id, idx);
+}
+
+public fn set_file_progress(db, transfer_id, idx, received, root_hash, state) -> map {
+    if not FILE_STATES.contains(state) { return map("error", "bad_request"); }
+    if received < 0 { return map("error", "bad_request"); }
+    let r = db.run("UPDATE files SET received = ?, root_hash = ?, state = ? WHERE transfer_id = ? AND idx = ?",
+        [received, root_hash, state, transfer_id, idx]);
+    if r["changes"] == 0 { return null; }
+    return get_file(db, transfer_id, idx);
+}
+
+public fn get_file(db, transfer_id, idx) -> map {
+    let rows = db.query("SELECT transfer_id, idx, rel_path, size, received, root_hash, state FROM files WHERE transfer_id = ? AND idx = ?", [transfer_id, idx]);
+    if len(rows) == 0 { return null; }
+    return rows[0];
+}
+
+public fn get_files(db, transfer_id) -> list {
+    return db.query("SELECT transfer_id, idx, rel_path, size, received, root_hash, state FROM files WHERE transfer_id = ? ORDER BY idx ASC", [transfer_id]);
+}
+
+// ---- audit -----------------------------------------------------------------
+
+public fn log_audit(db, actor, action, detail, now) -> map {
+    let r = db.run("INSERT INTO audit (ts, actor, action, detail) VALUES (?, ?, ?, ?)", [now, actor, action, detail]);
+    let rows = db.query("SELECT id, ts, actor, action, detail FROM audit WHERE id = ?", [r["last_id"]]);
+    return rows[0];
+}
+
+public fn recent_audit(db, limit) -> list {
+    let n = limit;
+    if n < 1 { n = 1; }
+    if n > 500 { n = 500; }
+    return db.query("SELECT id, ts, actor, action, detail FROM audit ORDER BY ts DESC, id DESC LIMIT ?", [n]);
+}
+
+// ---- settings --------------------------------------------------------------
+
+public fn get_setting(db, key, fallback) -> string {
+    let rows = db.query("SELECT value FROM settings WHERE key = ?", [key]);
+    if len(rows) == 0 { return fallback; }
+    return rows[0]["value"];
+}
+
+public fn set_setting(db, key, value) -> bool {
+    db.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value]);
+    return true;
+}

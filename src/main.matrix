@@ -1,0 +1,77 @@
+// YConnect desktop entry.
+// Startup order: dirs -> identity -> store + migrations -> TLS cert check ->
+// discovery -> gateway -> GUI bridge. `spid3r gui --dry-run` arms the sandbox
+// (no disk/env/network), so boot falls back to an in-memory preview context.
+// Run with: spid3r gui src/main.matrix --html ui/desktop/index.html
+
+import "src/core/config.matrix" as config;
+import "src/gui/actions.matrix" as actions;
+import "src/gui/bridge.matrix" as bridge;
+import "src/node/bulk.matrix" as bulk;
+import "src/node/discovery.matrix" as discovery;
+import "src/node/gateway.matrix" as gateway;
+
+fn boot_ctx() -> map {
+    try {
+        let home = config.home_dir();
+        config.ensure_dirs();
+        // make_ctx: identity + store + migrations, plus the shared runtime
+        // context (sessions, approvals, peers, plans, power, mutex, stop flag).
+        let ctx = actions.make_ctx(home);
+
+        // Real node only: power actions may execute the OS command after the
+        // 10-second cancelable countdown. Tests/preview never set this.
+        ctx["power_exec"] = true;
+
+        // TLS transport identity (PKCS#12). Missing certs must not crash the
+        // node: the GUI shows a "generate certificate" banner instead.
+        if gateway.start_tls_gateway(ctx) {
+            ctx["gateway"]["wss"] = true;
+            // The bulk port (47801) shares the TLS identity; no cert, no bulk.
+            if bulk.start_bulk_listener(ctx) {
+                ctx["gateway"]["bulk"] = true;
+            }
+        } else {
+            ctx["gateway"]["cert_missing"] = true;
+        }
+
+        // Plain-WS fallback is off unless trusted_lan == "on".
+        if gateway.trusted_lan_on(ctx) {
+            ctx["gateway"]["ws"] = gateway.start_plain_gateway(ctx);
+        }
+
+        // Wire callbacks before any background task can fire them.
+        bridge.attach_ui(ctx);
+
+        spawn fn() {
+            discovery.discovery_loop(ctx, ctx["identity"]);
+            return null;
+        };
+        spawn fn() {
+            gateway.cleanup_loop(ctx);
+            return null;
+        };
+        bridge.start_audit_watch(ctx);
+
+        return ctx;
+    } catch (_e) {
+        return actions.preview_ctx();
+    }
+}
+
+fn main() {
+    let ctx = boot_ctx();
+
+    gui_title("YConnect");
+    gui_size(1180, 780);
+    gui_min_size(960, 640);
+    gui_bg_color("#F2EFE6");
+    bridge.register_bridge(ctx);
+    bridge.register_drop();
+    gui_on("ready", bridge.ready_handler(ctx));
+    gui_on("close", fn(_event, _payload) {
+        ctx["stop"] = true;
+        return null;
+    });
+    return 0;
+}

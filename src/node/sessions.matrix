@@ -1,0 +1,169 @@
+// In-memory session registry for authenticated peers.
+// Sessions live in ctx["sessions"] (map keyed by session id) and every access
+// goes through ctx["sessions_lock"] so accept loops and cleanup tasks cannot
+// corrupt the map. Session record: {id, device_id, scopes, conn, kind,
+// created_at, last_seen, active}. Idle expiry is 15 minutes.
+
+import "src/core/ids.matrix" as ids;
+
+public const SESSION_IDLE_MS = 900000;
+public const MAX_SESSIONS_PER_DEVICE = 3;
+
+public fn new_session(device_id: string, scopes_csv: string, conn, kind: string, now_ms: int) -> map {
+    return map(
+        "id", ids.new_session_id(),
+        "device_id", device_id,
+        "scopes", scopes_csv,
+        "conn", conn,
+        "kind", kind,
+        "created_at", now_ms,
+        "last_seen", now_ms,
+        "active", true
+    );
+}
+
+public fn session_live(sess, now_ms: int) -> bool {
+    if sess == null or not sess["active"] { return false; }
+    return now_ms - sess["last_seen"] < SESSION_IDLE_MS;
+}
+
+public fn sessions_get(ctx: map, sid: string) {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let s = null;
+    if ctx["sessions"].has(sid) { s = ctx["sessions"][sid]; }
+    lock.unlock();
+    return s;
+}
+
+public fn sessions_count(ctx: map) -> int {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let n = len(ctx["sessions"]);
+    lock.unlock();
+    return n;
+}
+
+// Adds a session; evicts the oldest sessions of the same device beyond the cap
+// and returns them so the caller can close their sockets.
+public fn sessions_add(ctx: map, sess: map) -> list {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let sessions = ctx["sessions"];
+    let mine = [];
+    for k in sessions.keys() {
+        if sessions[k]["device_id"] == sess["device_id"] { mine.push(sessions[k]); }
+    }
+    let evicted = [];
+    while len(mine) >= MAX_SESSIONS_PER_DEVICE {
+        let oldest = mine[0];
+        for s in mine {
+            if s["created_at"] < oldest["created_at"] { oldest = s; }
+        }
+        if sessions.has(oldest["id"]) { sessions.remove(oldest["id"]); }
+        oldest["active"] = false;
+        evicted.push(oldest);
+        let rest = [];
+        for s in mine {
+            if s["id"] != oldest["id"] { rest.push(s); }
+        }
+        mine = rest;
+    }
+    sessions[sess["id"]] = sess;
+    lock.unlock();
+    return evicted;
+}
+
+public fn sessions_touch(ctx: map, sid: string, now_ms: int) -> bool {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let ok = false;
+    if ctx["sessions"].has(sid) {
+        ctx["sessions"][sid]["last_seen"] = now_ms;
+        ok = true;
+    }
+    lock.unlock();
+    return ok;
+}
+
+public fn sessions_remove(ctx: map, sid: string) {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let removed = null;
+    if ctx["sessions"].has(sid) {
+        removed = ctx["sessions"][sid];
+        ctx["sessions"].remove(sid);
+        removed["active"] = false;
+    }
+    lock.unlock();
+    return removed;
+}
+
+public fn sessions_for_device(ctx: map, device_id: string) -> list {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let out = [];
+    for k in ctx["sessions"].keys() {
+        if ctx["sessions"][k]["device_id"] == device_id { out.push(ctx["sessions"][k]); }
+    }
+    lock.unlock();
+    return out;
+}
+
+// Removes and returns every session for a device (revocation path).
+public fn sessions_revoke_device(ctx: map, device_id: string) -> list {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let removed = [];
+    for k in ctx["sessions"].keys() {
+        if ctx["sessions"][k]["device_id"] == device_id {
+            let s = ctx["sessions"][k];
+            s["active"] = false;
+            removed.push(s);
+        }
+    }
+    for s in removed {
+        if ctx["sessions"].has(s["id"]) { ctx["sessions"].remove(s["id"]); }
+    }
+    lock.unlock();
+    return removed;
+}
+
+// Removes and returns every session of one transport kind (used when the
+// Trusted LAN plain-WS listener is switched off at runtime).
+public fn sessions_remove_kind(ctx: map, kind: string) -> list {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let removed = [];
+    for k in ctx["sessions"].keys() {
+        let s = ctx["sessions"][k];
+        if s["kind"] == kind {
+            s["active"] = false;
+            removed.push(s);
+        }
+    }
+    for s in removed {
+        if ctx["sessions"].has(s["id"]) { ctx["sessions"].remove(s["id"]); }
+    }
+    lock.unlock();
+    return removed;
+}
+
+// Removes and returns sessions idle past the limit.
+public fn sessions_expire(ctx: map, now_ms: int) -> list {
+    let lock = ctx["sessions_lock"];
+    lock.lock();
+    let expired = [];
+    for k in ctx["sessions"].keys() {
+        let s = ctx["sessions"][k];
+        if not session_live(s, now_ms) {
+            s["active"] = false;
+            expired.push(s);
+        }
+    }
+    for s in expired {
+        if ctx["sessions"].has(s["id"]) { ctx["sessions"].remove(s["id"]); }
+    }
+    lock.unlock();
+    return expired;
+}

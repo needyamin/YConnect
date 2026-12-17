@@ -1,0 +1,181 @@
+// Pairing window: pure state machine + RPC-level functions.
+// Every function takes `now_ms` (epoch milliseconds, e.g. unix_ms()) so tests
+// can move time without sleeping and the QR's expires_at matches phone clocks.
+//
+// Window map: {token, code, opened_at, expires_at, used, attempts, pending}
+// pending map: {id, name, platform, pub, fp, requested_at}
+
+import "src/core/ids.matrix" as ids;
+import "src/core/protocol.matrix" as proto;
+import "src/node/store.matrix" as store;
+
+public const WINDOW_TTL_MS = 60000;
+public const MAX_ATTEMPTS = 5;
+
+fn pad6(n: int) -> string {
+    let s = string(n);
+    while len(s) < 6 { s = "0" + s; }
+    return s;
+}
+
+fn fail(code: string, hint: string) -> map {
+    return map("ok", false, "error", code, "hint", hint);
+}
+
+// ---- window state ----------------------------------------------------------
+
+public fn open_window(now_ms: int) -> map {
+    let b = random_bytes(4).unwrap();
+    let n = ((b[0] * 256 + b[1]) * 256 + b[2]) % 1000000;
+    return map(
+        "token", hex_encode(random_bytes(32).unwrap()),
+        "code", pad6(n),
+        "opened_at", now_ms,
+        "expires_at", now_ms + WINDOW_TTL_MS,
+        "used", false,
+        "attempts", 0,
+        "pending", null
+    );
+}
+
+public fn window_valid(w, now_ms: int) -> bool {
+    return w != null and not w["used"] and now_ms < w["expires_at"];
+}
+
+public fn remaining_ms(w, now_ms: int) -> int {
+    if w == null { return 0; }
+    let left = w["expires_at"] - now_ms;
+    if left < 0 { return 0; }
+    return left;
+}
+
+public fn is_hex64(s) -> bool {
+    if s == null { return false; }
+    let t = string(s);
+    if len(t) != 64 { return false; }
+    for ch in t.chars() {
+        if not "0123456789abcdefABCDEF".contains(ch) { return false; }
+    }
+    return true;
+}
+
+// ---- payload + phone URL ---------------------------------------------------
+
+public fn qr_payload(w: map, ip: string, ws_port: int, ui_port: int, pc_pub: string) -> map {
+    return map(
+        "v", 1, "ip", ip, "ws_port", ws_port, "ui_port", ui_port,
+        "pub", pc_pub, "fp", ids.fingerprint_groups(pc_pub),
+        "token", w["token"], "code", w["code"], "expires_at", w["expires_at"]
+    );
+}
+
+// Token lives in the URL fragment so it never reaches an HTTP request line.
+public fn phone_url(ip: string, ui_port: int, ws_port: int, token: string, code: string, pc_pub: string) -> string {
+    return "http://" + ip + ":" + string(ui_port) + "/#pair=" + token + "&code=" + code
+        + "&host=" + ip + "&port=" + string(ws_port) + "&pub=" + pc_pub;
+}
+
+// ---- transcript ------------------------------------------------------------
+
+public fn transcript(token: string, pc_pub: string, phone_pub: string, code: string) -> string {
+    return "yconnect-pair-v1|" + token + "|" + pc_pub + "|" + phone_pub + "|" + code;
+}
+
+public fn verify_transcript(pc_pub: string, token: string, phone_pub: string, code: string, sig: string) -> bool {
+    return ed25519_verify(pc_pub, transcript(token, pc_pub, phone_pub, code), sig);
+}
+
+// ---- pair.begin ------------------------------------------------------------
+// Records a pending request; never pins anything and never touches the store.
+// Mutates w["attempts"]/w["pending"].
+
+public fn pair_begin(w, now_ms: int, token, code, phone_pub, phone_name, platform) -> map {
+    if w == null { return fail("token_expired", "No pairing window is open on the PC"); }
+    if w["used"] { return fail("token_expired", "This pairing window is already closed"); }
+    if now_ms >= w["expires_at"] { return fail("token_expired", "The pairing window expired — reopen it on the PC"); }
+    if w["attempts"] >= MAX_ATTEMPTS {
+        return fail("rate_limited", "Too many wrong codes — open a new pairing window on the PC");
+    }
+    if token == null or not secure_compare(string(token), w["token"]) {
+        return fail("auth_failed", "Pairing token mismatch");
+    }
+    if code == null or not secure_compare(string(code), w["code"]) {
+        w["attempts"] = w["attempts"] + 1;
+        let left = MAX_ATTEMPTS - w["attempts"];
+        if left < 0 { left = 0; }
+        return fail("auth_failed", "Wrong pairing code — " + string(left) + " tries left");
+    }
+    if not is_hex64(phone_pub) {
+        return fail("bad_request", "Phone public key must be 64 hex chars");
+    }
+    let name = "Phone";
+    if phone_name != null and string(phone_name).trim() != "" {
+        name = string(phone_name).trim();
+    }
+    if len(name) > 64 { return fail("bad_request", "Phone name is too long"); }
+    let plat = "phone";
+    if platform != null and string(platform).trim() != "" {
+        plat = string(platform).trim().lower();
+    }
+    if len(plat) > 32 { return fail("bad_request", "Platform name is too long"); }
+    let pub = string(phone_pub).lower();
+    let pending = map(
+        "id", ids.new_pending_id(),
+        "name", name,
+        "platform", plat,
+        "pub", pub,
+        "fp", ids.fingerprint_groups(pub),
+        "requested_at", now_ms
+    );
+    w["pending"] = pending;
+    return map("ok", true, "pending", pending, "expires_at", w["expires_at"]);
+}
+
+// ---- pair.allow ------------------------------------------------------------
+// PC user only. Pins exactly one device, signs the transcript, closes the window.
+
+public fn pair_allow(w, db, identity: map, scopes: list, now_ms: int) -> map {
+    if w == null { return fail("token_expired", "No pairing window is open on the PC"); }
+    if w["used"] { return fail("token_expired", "This pairing window is already closed"); }
+    if now_ms >= w["expires_at"] { return fail("token_expired", "The pairing window expired — reopen it on the PC"); }
+    let p = w["pending"];
+    if p == null { return fail("not_found", "No phone is waiting — scan the QR first"); }
+    if identity == null or not identity.has("secret") or not identity.has("pub") {
+        return fail("internal", "PC identity is unavailable");
+    }
+    let csv = store.scopes_to_list(scopes);
+    if csv == "" { return fail("bad_request", "Pick at least one scope for this phone"); }
+    let now_s = now_ms / 1000;
+    let dev = store.add_device(db, ids.new_device_id(), p["name"], p["platform"], p["pub"], scopes, null, now_s);
+    if dev.has("error") {
+        return fail("conflict", "This phone key is already paired — revoke it first");
+    }
+    let pc_pub = identity["pub"];
+    let sig = ed25519_sign(identity["secret"], transcript(w["token"], pc_pub, p["pub"], w["code"]));
+    w["used"] = true;
+    w["pending"] = null;
+    w["closed_at"] = now_ms;
+    store.log_audit(db, dev["id"], "pair.allow", "scopes=" + csv, now_s);
+    return map(
+        "ok", true,
+        "device", dev,
+        "pc_pub", pc_pub,
+        "scopes", store.scopes_from_list(csv),
+        "transcript_sig", sig,
+        "event", proto.event_msg("pair.closed", map("reason", "allowed", "device_id", dev["id"]))
+    );
+}
+
+// ---- pair.cancel -----------------------------------------------------------
+// Closes the window; idempotent. Never pins anything.
+
+public fn pair_cancel(w, now_ms: int, reason: string) -> map {
+    let why = "cancelled";
+    if reason != null and reason != "" { why = reason; }
+    if w != null {
+        w["used"] = true;
+        w["pending"] = null;
+        w["closed_at"] = now_ms;
+    }
+    return map("ok", true, "event", proto.event_msg("pair.closed", map("reason", why)));
+}

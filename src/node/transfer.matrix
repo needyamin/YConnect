@@ -1,0 +1,806 @@
+// Transfer planner + receiver-side state machine (Phase 4, steps 03, 07, 08, 09).
+// The receiver owns the truth: it validates every offered path, applies the
+// conflict policy, stages under <dest_root>/.yconnect/staging/<transfer_id>/,
+// reads resume offsets from the acknowledged DB offset + staged .part size +
+// the digest journal, issues single-use bulk tickets, and emits progress at
+// most 4 Hz. The TLS bulk socket engine lives in src/node/bulk.matrix and
+// calls the plan helpers here.
+//
+// Plan record (ctx["plans"][transfer_id]):
+//   {id, device_id, dest_root, policy, chunk, total, done_bytes, files,
+//    skipped, state, paused, cancelled, ticket, ticket_key, ticket_expires_at,
+//    conn, speed, ...}
+// File entry:
+//   {idx, source, final_rel, final_abs, size, mtime, resume_from, received,
+//    done, skipped, digests, root}
+// Mutations are guarded by ctx["plans_lock"]; every public handler takes the
+// lock once at entry and calls *_locked helpers so the mutex never nests.
+
+import "src/core/framing.matrix" as framing;
+import "src/core/ids.matrix" as ids;
+import "src/core/manifest.matrix" as manifest;
+import "src/core/paths.matrix" as paths;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+
+public const TICKET_TTL_MS = 30000;
+public const POLICIES = ["keep_both", "overwrite", "skip"];
+public const STAGING_DIR = ".yconnect";
+public const PROGRESS_MIN_MS = 250;
+public const DB_PERSIST_MS = 1000;
+
+// ---- small helpers ---------------------------------------------------------
+
+public fn staging_dir(dest_root: string, transfer_id: string) -> string {
+    return path_join(path_join(path_join(dest_root, STAGING_DIR), "staging"), transfer_id);
+}
+
+public fn part_path(dest_root: string, transfer_id: string, idx: int) -> string {
+    return path_join(staging_dir(dest_root, transfer_id), string(idx) + ".part");
+}
+
+public fn journal_path(dest_root: string, transfer_id: string, idx: int) -> string {
+    return path_join(staging_dir(dest_root, transfer_id), string(idx) + ".journal");
+}
+
+// Tickets are bearer secrets; the lookup key is the hex of the raw payload
+// bytes the sender puts in the HELLO frame.
+public fn ticket_key(ticket: string) -> string {
+    return hex_encode(bytes(ticket));
+}
+
+fn part_size(path: string) -> int {
+    let s = fs_stat(path);
+    if s.is_err() { return 0; }
+    let st = s.unwrap();
+    if st["is_file"] != true { return 0; }
+    return int(st["size"]);
+}
+
+public fn read_journal(path: string) -> list {
+    let out = [];
+    if not file_exists(path) { return out; }
+    let r = read_file(path);
+    if r.is_err() { return out; }
+    let text = r.unwrap();
+    if text == "" { return out; }
+    for line in text.split("\n") {
+        let t = line.trim();
+        if t != "" { out.push(t); }
+    }
+    return out;
+}
+
+// Cuts a staged .part down to `keep` bytes by streaming into a temp file and
+// renaming over it. Only needed when a crash left bytes beyond the last
+// acknowledged chunk boundary.
+fn trim_part(path: string, keep: int) {
+    let tmp = path + ".trim";
+    let rf = file_open(path, "rb");
+    if rf.is_err() { return null; }
+    let src = rf.unwrap();
+    let wf = file_open(tmp, "wb");
+    if wf.is_err() { file_close(src); return null; }
+    let dst = wf.unwrap();
+    let left = keep;
+    while left > 0 {
+        let want = framing.CHUNK;
+        if left < want { want = left; }
+        let rd = file_read(src, want);
+        if rd.is_err() { break; }
+        let chunk = rd.unwrap();
+        if len(chunk) == 0 { break; }
+        let wr = file_write(dst, chunk);
+        if wr.is_err() { break; }
+        left = left - len(chunk);
+    }
+    file_flush(dst);
+    file_fsync(dst);
+    file_close(dst);
+    file_close(src);
+    try { rename(tmp, path); } catch (_e) { }
+    return null;
+}
+
+fn write_journal(path: string, digests: list) {
+    let text = "";
+    if len(digests) > 0 { text = digests.join("\n") + "\n"; }
+    let d = dirname(path);
+    if d != "" { try { dir_create(d); } catch (_e) { } }
+    try { write_file_atomic(path, text); } catch (_e) { }
+    return null;
+}
+
+fn ceil_div(a: int, b: int) -> int {
+    if a <= 0 { return 0; }
+    return (a + b - 1) / b;
+}
+
+// "a001.mp4" -> {stem: "a001", ext: ".mp4"}; "notes" -> {stem: "notes", ext: ""}
+fn split_name(base: string) -> map {
+    let i = len(base) - 1;
+    while i > 0 {
+        if base.slice(i, i + 1) == "." {
+            return map("stem", base.slice(0, i), "ext", base.slice(i, len(base)));
+        }
+        i = i - 1;
+    }
+    return map("stem", base, "ext", "");
+}
+
+public fn conflict_name(base: string, n: int) -> string {
+    if n <= 0 { return base; }
+    let p = split_name(base);
+    return p["stem"] + " (" + string(n) + ")" + p["ext"];
+}
+
+// Builds the nth conflict candidate relative path for rel: keeps the folder
+// prefix, renames only the base name ("day-01/a001 (1).mp4").
+public fn conflict_rel(rel: string, n: int) -> string {
+    if n <= 0 { return rel; }
+    let norm = rel.replace("\\", "/");
+    let cut = -1;
+    for i in 0..len(norm) {
+        if norm.slice(i, i + 1) == "/" { cut = i; }
+    }
+    if cut < 0 { return conflict_name(norm, n); }
+    return norm.slice(0, cut + 1) + conflict_name(norm.slice(cut + 1, len(norm)), n);
+}
+
+// Receiver-computed destination for rel under policy. keep_both picks the
+// first free "name (n).ext"; overwrite/skip keep the original path.
+public fn conflict_path(dest_root: string, rel: string, policy: string) -> map {
+    let norm = rel.replace("\\", "/");
+    if policy == "keep_both" {
+        let n = 0;
+        while n < 10000 {
+            let cand = conflict_rel(norm, n);
+            let abs = path_join(dest_root, cand);
+            if not file_exists(abs) {
+                return map("rel", cand, "abs", abs);
+            }
+            n = n + 1;
+        }
+    }
+    return map("rel", norm, "abs", path_join(dest_root, norm));
+}
+
+fn param_id(params) -> string {
+    if params == null or type_of(params) != "map" or not params.has("id") { return ""; }
+    if type_of(params["id"]) != "string" { return ""; }
+    return params["id"];
+}
+
+fn valid_transfer_id(id: string) -> bool {
+    if not id.starts_with("tr_") { return false; }
+    if len(id) < 6 or len(id) > 80 { return false; }
+    for ch in id.chars() {
+        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".contains(ch) { return false; }
+    }
+    return true;
+}
+
+fn fail(code: string, hint: string) -> map {
+    return map("ok", false, "error", code, "hint", hint);
+}
+
+// ---- tickets ---------------------------------------------------------------
+
+fn issue_ticket_locked(ctx: map, plan: map, now_ms: int) -> map {
+    let tickets = ctx["tickets"];
+    // A new ticket invalidates any unused ticket of the same transfer.
+    for k in tickets.keys() {
+        let rec = tickets[k];
+        if rec["transfer_id"] == plan["id"] and not rec["used"] {
+            rec["used"] = true;
+        }
+    }
+    let ttl = TICKET_TTL_MS;
+    if ctx.has("ticket_ttl_ms") { ttl = int(ctx["ticket_ttl_ms"]); }
+    let t = ids.new_ticket();
+    let key = ticket_key(t);
+    let rec = map(
+        "ticket", t, "key", key,
+        "transfer_id", plan["id"], "device_id", plan["device_id"],
+        "expires_at", now_ms + ttl, "used", false
+    );
+    tickets[key] = rec;
+    plan["ticket"] = t;
+    plan["ticket_key"] = key;
+    plan["ticket_expires_at"] = now_ms + ttl;
+    return rec;
+}
+
+// Validates and burns a ticket presented in a bulk HELLO frame. Caller holds
+// ctx["plans_lock"]. Returns {ok:true, plan, transfer_id} or {ok:false, error}.
+public fn consume_ticket_locked(ctx: map, payload_hex: string, xfer_hex: string, now_ms: int) -> map {
+    let tickets = ctx["tickets"];
+    if not tickets.has(payload_hex) { return map("ok", false, "error", "ticket_invalid"); }
+    let rec = tickets[payload_hex];
+    if rec["used"] { return map("ok", false, "error", "ticket_invalid"); }
+    if now_ms > rec["expires_at"] {
+        rec["used"] = true;
+        return map("ok", false, "error", "ticket_expired");
+    }
+    if framing.xfer_hex(rec["transfer_id"]) != xfer_hex {
+        return map("ok", false, "error", "ticket_invalid");
+    }
+    rec["used"] = true;
+    let plans = ctx["plans"];
+    if not plans.has(rec["transfer_id"]) { return map("ok", false, "error", "ticket_invalid"); }
+    let plan = plans[rec["transfer_id"]];
+    if plan["cancelled"] { return map("ok", false, "error", "cancelled"); }
+    return map("ok", true, "ticket", rec, "plan", plan, "transfer_id", rec["transfer_id"]);
+}
+
+// ---- resume ----------------------------------------------------------------
+
+// Recomputes resume_from for every uncommitted file from three sources:
+// acknowledged DB offset, staged .part length, and the digest journal. The
+// offset is always a chunk boundary; the journal is trimmed to match so the
+// root digest covers exactly the chunks that will exist on disk.
+fn compute_resume_locked(ctx: map, plan: map) -> map {
+    let db = ctx["db"];
+    let dest = plan["dest_root"];
+    let tid = plan["id"];
+    let files = plan["files"];
+    for fi in 0..len(files) {
+        let f = files[fi];
+        if f["skipped"] { continue; }
+        if f["done"] { f["resume_from"] = f["size"]; f["received"] = f["size"]; continue; }
+        let idx = f["idx"];
+        let size = f["size"];
+        let db_received = 0;
+        if db != null {
+            let row = store.get_file(db, tid, idx);
+            if row != null { db_received = int(row["received"]); }
+        }
+        let part = part_path(dest, tid, idx);
+        let ps = part_size(part);
+        let journal = read_journal(journal_path(dest, tid, idx));
+        let full = size / framing.CHUNK;
+        let rem = size % framing.CHUNK;
+        let c_db = db_received / framing.CHUNK;
+        let c_part = ps / framing.CHUNK;
+        let c_j = len(journal);
+        let chunks = c_db;
+        if c_part < chunks { chunks = c_part; }
+        if c_j < chunks { chunks = c_j; }
+        if full < chunks { chunks = full; }
+        if chunks < 0 { chunks = 0; }
+        let rf = chunks * framing.CHUNK;
+        if rf > size { rf = size; }
+        let want_j = chunks;
+        // A fully received partial last chunk means the file is staged in
+        // full and only COMPLETE (root verification + commit) is left.
+        if rem > 0 and chunks == full and len(journal) >= full + 1 and ps >= size and db_received >= size {
+            rf = size;
+            want_j = full + 1;
+        }
+        // keep the journal aligned with the resumed offset
+        if len(journal) != want_j {
+            let trimmed = [];
+            for i in 0..want_j { trimmed.push(journal[i]); }
+            write_journal(journal_path(dest, tid, idx), trimmed);
+            journal = trimmed;
+        }
+        // if the .part is longer than the boundary (crash mid-write), cut it
+        // back so the committed file has exactly `size` bytes.
+        if rf > 0 and ps > rf { trim_part(part, rf); }
+        if rf == 0 and ps > 0 {
+            // fresh start truncates on first write ("wb")
+        }
+        f["resume_from"] = rf;
+        f["received"] = rf;
+        f["digests"] = journal;
+    }
+    recompute_done_locked(plan);
+    return plan;
+}
+
+fn recompute_done_locked(plan: map) -> int {
+    let done = 0;
+    for f in plan["files"] {
+        if f["skipped"] { continue; }
+        if f["done"] { done = done + f["size"]; } else { done = done + int(f["received"]); }
+    }
+    plan["done_bytes"] = done;
+    return done;
+}
+
+// ---- responses -------------------------------------------------------------
+
+fn files_response(plan: map, with_digests: bool) -> list {
+    let out = [];
+    for f in plan["files"] {
+        if f["skipped"] { continue; }
+        let digests = [];
+        if with_digests and f["resume_from"] > 0 and f["done"] == false {
+            digests = f["digests"];
+        }
+        out.push(map(
+            "idx", f["idx"],
+            "path", f["final_rel"],
+            "source", f["source"],
+            "size", f["size"],
+            "mtime", f["mtime"],
+            "resume_from", f["resume_from"],
+            "done", f["done"],
+            "digests", digests
+        ));
+    }
+    return out;
+}
+
+fn skipped_response(plan: map) -> list {
+    let out = [];
+    for f in plan["files"] {
+        if f["skipped"] {
+            out.push(map("idx", f["idx"], "path", f["source"], "size", f["size"]));
+        }
+    }
+    return out;
+}
+
+fn accepted_response(ctx: map, plan: map) -> map {
+    let ttl_left = plan["ticket_expires_at"] - unix_ms();
+    if ttl_left < 0 { ttl_left = 0; }
+    return map(
+        "ok", true,
+        "id", plan["id"],
+        "state", "accepted",
+        "ticket", plan["ticket"],
+        "ticket_expires_at", plan["ticket_expires_at"],
+        "ttl_ms", ttl_left,
+        "bulk_port", ctx["bulk_port"],
+        "chunk", plan["chunk"],
+        "policy", plan["policy"],
+        "total", plan["total"],
+        "done_bytes", plan["done_bytes"],
+        "resume_of", plan["resume_of"],
+        "files", files_response(plan, true),
+        "skipped", skipped_response(plan)
+    );
+}
+
+// ---- progress --------------------------------------------------------------
+
+public fn emit_progress(ctx: map, plan: map, state: string, file_idx: int, force: bool) -> bool {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let now = now_ms();
+    let last = plan["last_emit_ms"];
+    let dt = now - last;
+    let skip = false;
+    if not force and last > 0 and dt < PROGRESS_MIN_MS { skip = true; }
+    if skip { lock.unlock(); return false; }
+    let done = plan["done_bytes"];
+    let total = plan["total"];
+    let prev_done = plan["last_done_emit"];
+    let speed = 0.0;
+    if dt > 0 and last > 0 {
+        let instant = float(done - prev_done) * 1000.0 / float(dt);
+        if instant < 0.0 { instant = 0.0; }
+        speed = plan["speed"] * 0.7 + instant * 0.3;
+    }
+    plan["speed"] = speed;
+    plan["last_emit_ms"] = now;
+    plan["last_done_emit"] = done;
+    let remaining = total - done;
+    if remaining < 0 { remaining = 0; }
+    let eta = 0;
+    if speed >= 1.0 {
+        eta = int(float(remaining) / speed);
+        if eta > 86400 { eta = 86400; }
+    }
+    let nfiles = len(plan["files"]);
+    let payload = map("method", "transfer.progress", "params", map(
+        "id", plan["id"], "state", state, "file", file_idx, "files", nfiles,
+        "done", done, "total", total, "speed", int(speed), "eta_s", eta
+    ));
+    lock.unlock();
+    if ctx.has("on_progress") and ctx["on_progress"] != null {
+        let cb = ctx["on_progress"];
+        try { cb(payload); } catch (_e) { }
+    }
+    // Push the same event to the device's open control sessions.
+    for s in sessions.sessions_for_device(ctx, plan["device_id"]) {
+        try { ws_send(s["conn"], json_write(payload)); } catch (_e) { }
+    }
+    return true;
+}
+
+// ---- offer / accept / pause / resume / cancel ------------------------------
+
+fn parse_offer_files(params: map) -> map {
+    if not params.has("files") or type_of(params["files"]) != "list" {
+        return map("ok", false, "error", "bad_request", "hint", "files must be a list");
+    }
+    let raw = params["files"];
+    if len(raw) == 0 { return map("ok", false, "error", "bad_request", "hint", "files must not be empty"); }
+    if len(raw) > manifest.MAX_ENTRIES {
+        return map("ok", false, "error", "bad_request", "hint", "too many files");
+    }
+    let seen = map();
+    let files = [];
+    let sum = 0;
+    let i = 0;
+    for entry in raw {
+        if entry == null or type_of(entry) != "map" {
+            return map("ok", false, "error", "bad_request", "hint", "file entry must be an object");
+        }
+        if not entry.has("path") or type_of(entry["path"]) != "string" {
+            return map("ok", false, "error", "bad_request", "hint", "file path is required");
+        }
+        let rel = entry["path"].replace("\\", "/");
+        if not paths.safe_rel(rel) {
+            return map("ok", false, "error", "bad_request", "hint", "unsafe path: " + rel);
+        }
+        if rel.split("/")[0] == STAGING_DIR {
+            return map("ok", false, "error", "bad_request", "hint", "reserved path: " + rel);
+        }
+        if seen.has(rel) {
+            return map("ok", false, "error", "bad_request", "hint", "duplicate path: " + rel);
+        }
+        seen[rel] = true;
+        if not entry.has("size") or (type_of(entry["size"]) != "int" and type_of(entry["size"]) != "float") {
+            return map("ok", false, "error", "bad_request", "hint", "file size is required");
+        }
+        let size = int(entry["size"]);
+        if size < 0 { return map("ok", false, "error", "bad_request", "hint", "negative file size"); }
+        let mtime = 0;
+        if entry.has("mtime") and (type_of(entry["mtime"]) == "int" or type_of(entry["mtime"]) == "float") {
+            mtime = int(entry["mtime"]);
+        }
+        files.push(map("idx", i, "path", rel, "size", size, "mtime", mtime));
+        sum = sum + size;
+        i = i + 1;
+    }
+    if params.has("total") and params["total"] != null {
+        if type_of(params["total"]) != "int" and type_of(params["total"]) != "float" {
+            return map("ok", false, "error", "bad_request", "hint", "total must be a number");
+        }
+        if int(params["total"]) != sum {
+            return map("ok", false, "error", "bad_request", "hint", "total does not match the file sizes");
+        }
+    }
+    return map("ok", true, "files", files, "total", sum);
+}
+
+fn same_manifest(old_files: list, offered: list) -> bool {
+    if len(old_files) != len(offered) { return false; }
+    for i in 0..len(offered) {
+        let a = old_files[i];
+        let b = offered[i];
+        if int(a["idx"]) != i { return false; }
+        if a["rel_path"] != b["path"] { return false; }
+        if int(a["size"]) != b["size"] { return false; }
+    }
+    return true;
+}
+
+fn offer_locked(ctx: map, sess: map, params, now_ms: int) -> map {
+    if ctx["db"] == null { return fail("internal", "Store is unavailable"); }
+    if params == null or type_of(params) != "map" { return fail("bad_request", "offer needs params"); }
+    let id = param_id(params);
+    if not valid_transfer_id(id) { return fail("bad_request", "id must look like tr_<uuid>"); }
+    let policy = "keep_both";
+    if params.has("policy") and params["policy"] != null {
+        if type_of(params["policy"]) != "string" { return fail("bad_request", "policy must be a string"); }
+        policy = params["policy"];
+    }
+    if not POLICIES.contains(policy) { return fail("bad_request", "unknown policy: " + policy); }
+    if params.has("chunk") and params["chunk"] != null {
+        if type_of(params["chunk"]) != "int" or int(params["chunk"]) != framing.CHUNK {
+            return fail("bad_request", "v1 uses a fixed 4194304-byte chunk");
+        }
+    }
+    let parsed = parse_offer_files(params);
+    if not parsed["ok"] { return parsed; }
+    let offered = parsed["files"];
+
+    let resume_of = null;
+    if params.has("resume_of") and params["resume_of"] != null {
+        if type_of(params["resume_of"]) != "string" { return fail("bad_request", "resume_of must be a string"); }
+        resume_of = params["resume_of"];
+        if not valid_transfer_id(resume_of) { return fail("bad_request", "resume_of is not a transfer id"); }
+    }
+
+    let db = ctx["db"];
+    let dest_root = ctx["dest_root"];
+    // Local desktop sends (self-copy) may pick a destination folder. Only a
+    // synthetic local session can do this; remote RPC sessions never set
+    // `local`, so a phone still cannot choose the receiver's root.
+    if sess.has("local") and sess["local"] == true and params.has("_dest_root") {
+        if type_of(params["_dest_root"]) == "string" and params["_dest_root"] != "" {
+            if is_dir(params["_dest_root"]) { dest_root = params["_dest_root"]; }
+        }
+    }
+    let device_id = sess["device_id"];
+    let plans = ctx["plans"];
+    let tid = id;
+    if resume_of != null {
+        if not plans.has(resume_of) { return fail("not_found", "No transfer to resume: " + resume_of); }
+        let old = store.get_transfer(db, resume_of);
+        if old == null { return fail("not_found", "No transfer to resume: " + resume_of); }
+        if old["direction"] != "recv" or old["peer_id"] != device_id {
+            return fail("conflict", "That transfer belongs to another device");
+        }
+        if old["dest_root"] != dest_root {
+            return fail("conflict", "Resume must use the same destination root");
+        }
+        if old["state"] == "done" { return fail("conflict", "Transfer already finished"); }
+        let old_files = store.get_files(db, resume_of);
+        if not same_manifest(old_files, offered) {
+            return fail("conflict", "Resume manifest does not match the original transfer");
+        }
+        tid = resume_of;
+        // clear any previous plan object; rebuild from disk + DB below
+        plans.remove(tid);
+    } else {
+        if plans.has(tid) or store.get_transfer(db, tid) != null {
+            return fail("conflict", "Transfer id already exists");
+        }
+    }
+
+    let files = [];
+    let skipped = [];
+    let total = 0;
+    let now_s = unix_time();
+    for o in offered {
+        let idx = o["idx"];
+        let rel = o["path"];
+        let size = o["size"];
+        let row = store.ensure_file(db, tid, idx, rel, size);
+        if row.has("error") { return fail("bad_request", "rejected file: " + rel); }
+        let final_rel = rel;
+        let final_abs = path_join(dest_root, rel);
+        let is_skipped = false;
+        let is_done = false;
+        // A file committed by an earlier run of this transfer (resume) stays
+        // done at its original path; it must not be treated as a conflict.
+        if row["state"] == "done" and int(row["received"]) == size and file_exists(final_abs) {
+            is_done = true;
+        } elif policy == "skip" {
+            if file_exists(final_abs) {
+                is_skipped = true;
+                skipped.push(idx);
+            }
+        } elif policy == "keep_both" {
+            let cp = conflict_path(dest_root, rel, policy);
+            final_rel = cp["rel"];
+            final_abs = cp["abs"];
+        }
+        if not is_skipped { total = total + size; }
+        files.push(map(
+            "idx", idx, "source", rel, "final_rel", final_rel, "final_abs", final_abs,
+            "size", size, "mtime", o["mtime"],
+            "resume_from", 0, "received", 0,
+            "done", is_done, "skipped", is_skipped, "digests", [], "root", null
+        ));
+    }
+
+    let plan = map(
+        "id", tid,
+        "xfer_hex", framing.xfer_hex(tid),
+        "xfer", framing.xfer_bytes(tid),
+        "device_id", device_id,
+        "dest_root", dest_root,
+        "policy", policy,
+        "chunk", framing.CHUNK,
+        "total", total,
+        "done_bytes", 0,
+        "files", files,
+        "skipped", skipped,
+        "state", "offered",
+        "paused", false,
+        "cancelled", false,
+        "resume_of", resume_of,
+        "created_at", now_s,
+        "updated_at", now_s,
+        "ticket", null,
+        "ticket_key", null,
+        "ticket_expires_at", 0,
+        "conn", null,
+        "speed", 0.0,
+        "last_emit_ms", 0,
+        "last_done_emit", 0,
+        "last_persist_ms", now_ms,
+        "current_file", 0,
+        "chunks_received", 0,
+        "error", null
+    );
+    plans[tid] = plan;
+    compute_resume_locked(ctx, plan);
+
+    let manifest_text = json_write(map(
+        "policy", policy, "chunk", framing.CHUNK, "total", total,
+        "resume_of", resume_of,
+        "files", map_list_for_manifest(offered)
+    ));
+    if resume_of == null {
+        let ct = store.create_transfer(db, tid, device_id, "recv", dest_root, manifest_text, total, now_s);
+        if ct != null and ct.has("error") { plans.remove(tid); return fail(string(ct["error"]), "Could not create transfer"); }
+    }
+    store.set_transfer_state(db, tid, "pending", plan["done_bytes"], now_s);
+    store.log_audit(db, device_id, "transfer.offer", tid, now_s);
+
+    return map(
+        "ok", true,
+        "id", tid,
+        "state", "offered",
+        "policy", policy,
+        "chunk", framing.CHUNK,
+        "total", total,
+        "resume_of", resume_of,
+        "done_bytes", plan["done_bytes"],
+        "files", files_response(plan, true),
+        "skipped", skipped_response(plan)
+    );
+}
+
+fn map_list_for_manifest(files: list) -> list {
+    let out = [];
+    for f in files {
+        out.push(map("path", f["path"], "size", f["size"], "mtime", f["mtime"]));
+    }
+    return out;
+}
+
+public fn handle_offer(ctx: map, sess: map, params, now_ms: int) -> map {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let r = offer_locked(ctx, sess, params, now_ms);
+    lock.unlock();
+    return r;
+}
+
+fn check_owner(plan: map, sess: map) -> map {
+    if plan["device_id"] != sess["device_id"] {
+        return fail("conflict", "That transfer belongs to another device");
+    }
+    return map("ok", true);
+}
+
+fn accept_locked(ctx: map, sess: map, params, now_ms: int) -> map {
+    let id = param_id(params);
+    let plans = ctx["plans"];
+    if not plans.has(id) { return fail("not_found", "No such transfer"); }
+    let plan = plans[id];
+    let own = check_owner(plan, sess);
+    if not own["ok"] { return own; }
+    if plan["cancelled"] { return fail("conflict", "Transfer was cancelled"); }
+    if plan["state"] == "done" { return fail("conflict", "Transfer already finished"); }
+    if plan["paused"] { return fail("conflict", "Transfer is paused — call transfer.resume"); }
+    compute_resume_locked(ctx, plan);
+    issue_ticket_locked(ctx, plan, now_ms);
+    plan["state"] = "accepted";
+    plan["updated_at"] = unix_time();
+    plan["last_emit_ms"] = 0;
+    if ctx["db"] != null {
+        store.set_transfer_state(ctx["db"], id, "active", plan["done_bytes"], unix_time());
+        store.log_audit(ctx["db"], sess["device_id"], "transfer.accept", id, unix_time());
+    }
+    return accepted_response(ctx, plan);
+}
+
+public fn handle_accept(ctx: map, sess: map, params, now_ms: int) -> map {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let r = accept_locked(ctx, sess, params, now_ms);
+    lock.unlock();
+    return r;
+}
+
+public fn handle_pause(ctx: map, sess: map, params, _now_ms: int) -> map {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let id = param_id(params);
+    let plans = ctx["plans"];
+    if not plans.has(id) { lock.unlock(); return fail("not_found", "No such transfer"); }
+    let plan = plans[id];
+    let own = check_owner(plan, sess);
+    if not own["ok"] { lock.unlock(); return own; }
+    if plan["state"] == "done" { lock.unlock(); return fail("conflict", "Transfer already finished"); }
+    if plan["cancelled"] { lock.unlock(); return fail("conflict", "Transfer was cancelled"); }
+    plan["paused"] = true;
+    plan["state"] = "paused";
+    plan["updated_at"] = unix_time();
+    let done = recompute_done_locked(plan);
+    if ctx["db"] != null {
+        store.set_transfer_state(ctx["db"], id, "paused", done, unix_time());
+        store.log_audit(ctx["db"], sess["device_id"], "transfer.pause", id, unix_time());
+    }
+    lock.unlock();
+    emit_progress(ctx, plan, "paused", plan["current_file"], true);
+    return map("ok", true, "id", id, "state", "paused", "done_bytes", done);
+}
+
+public fn handle_resume(ctx: map, sess: map, params, now_ms: int) -> map {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let id = param_id(params);
+    let plans = ctx["plans"];
+    if not plans.has(id) { lock.unlock(); return fail("not_found", "No such transfer"); }
+    let plan = plans[id];
+    let own = check_owner(plan, sess);
+    if not own["ok"] { lock.unlock(); return own; }
+    if plan["state"] == "done" { lock.unlock(); return fail("conflict", "Transfer already finished"); }
+    if plan["cancelled"] {
+        let removed = false;
+        if plan.has("staging_removed") and plan["staging_removed"] == true { removed = true; }
+        if removed { lock.unlock(); return fail("conflict", "Transfer was cancelled and staging was cleaned up"); }
+        plan["cancelled"] = false;
+    }
+    plan["paused"] = false;
+    plan["state"] = "accepted";
+    plan["updated_at"] = unix_time();
+    compute_resume_locked(ctx, plan);
+    issue_ticket_locked(ctx, plan, now_ms);
+    plan["last_emit_ms"] = 0;
+    if ctx["db"] != null {
+        store.set_transfer_state(ctx["db"], id, "active", plan["done_bytes"], unix_time());
+        store.log_audit(ctx["db"], sess["device_id"], "transfer.resume", id, unix_time());
+    }
+    let r = accepted_response(ctx, plan);
+    lock.unlock();
+    return r;
+}
+
+public fn handle_cancel(ctx: map, sess: map, params, _now_ms: int) -> map {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let id = param_id(params);
+    let plans = ctx["plans"];
+    if not plans.has(id) { lock.unlock(); return fail("not_found", "No such transfer"); }
+    let plan = plans[id];
+    let own = check_owner(plan, sess);
+    if not own["ok"] { lock.unlock(); return own; }
+    if plan["state"] == "done" { lock.unlock(); return fail("conflict", "Transfer already finished"); }
+    let cleanup = false;
+    if params.has("cleanup") and params["cleanup"] == true { cleanup = true; }
+    plan["cancelled"] = true;
+    plan["paused"] = false;
+    plan["state"] = "cancelled";
+    plan["updated_at"] = unix_time();
+    let done = recompute_done_locked(plan);
+    let removed = false;
+    if cleanup {
+        let sd = staging_dir(plan["dest_root"], id);
+        if is_dir(sd) {
+            let dr = dir_remove(sd);
+            if dr.is_ok() { removed = true; }
+        }
+        plan["staging_removed"] = true;
+    }
+    // The bulk task owns the socket: closing it from here would block until
+    // its blocked read times out. The receive loop notices `cancelled` after
+    // the current chunk (or when the sender closes) and closes the socket.
+    plan["conn"] = null;
+    if ctx["db"] != null {
+        store.set_transfer_state(ctx["db"], id, "cancelled", done, unix_time());
+        store.log_audit(ctx["db"], sess["device_id"], "transfer.cancel", id, unix_time());
+    }
+    lock.unlock();
+    emit_progress(ctx, plan, "cancelled", plan["current_file"], true);
+    return map("ok", true, "id", id, "state", "cancelled", "cleanup", cleanup, "staging_removed", removed, "done_bytes", done);
+}
+
+// Current in-memory plan summary for the desktop UI / tests.
+public fn plan_view(ctx: map, id: string) -> map {
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let out = null;
+    if ctx["plans"].has(id) {
+        let p = ctx["plans"][id];
+        out = map(
+            "id", p["id"], "state", p["state"], "policy", p["policy"],
+            "paused", p["paused"], "cancelled", p["cancelled"],
+            "total", p["total"], "done_bytes", p["done_bytes"],
+            "files", files_response(p, false),
+            "skipped", skipped_response(p)
+        );
+    }
+    lock.unlock();
+    return out;
+}

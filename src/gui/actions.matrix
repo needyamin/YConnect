@@ -1,0 +1,697 @@
+// Bridge actions: everything the desktop bridge does, without any gui_* calls.
+// Keeping this module GUI-free lets tests exercise the exact handlers the
+// window uses (ctx lifecycle, pairing, devices, transfers, power, settings,
+// activity, drives, app.state, preview mode).
+
+import "src/core/ids.matrix" as ids;
+import "src/gui/drives.matrix" as drives;
+import "src/gui/power.matrix" as power;
+import "src/gui/send.matrix" as send;
+import "src/gui/settings.matrix" as settings;
+import "src/node/discovery.matrix" as discovery;
+import "src/node/gateway.matrix" as gateway;
+import "src/node/identity.matrix" as identity;
+import "src/node/pairing.matrix" as pairing;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+public const UI_PORT = 47880;
+public const WS_PORT = 47802;
+
+// First non-loopback IPv4 from the host's own name; YCONNECT_LAN_IP overrides.
+public fn detect_lan_ip() -> string {
+    let forced = env("YCONNECT_LAN_IP");
+    if forced.is_some() and forced.unwrap() != "" { return forced.unwrap(); }
+    let r = dns_lookup(os_hostname());
+    if r.is_err() { return "127.0.0.1"; }
+    let fallback = "";
+    for a in r.unwrap() {
+        let s = string(a);
+        if s.contains(":") { continue; }
+        if s.starts_with("127.") or s.starts_with("169.254.") { continue; }
+        if s.starts_with("192.168.") or s.starts_with("10.") { return s; }
+        if fallback == "" { fallback = s; }
+    }
+    if fallback != "" { return fallback; }
+    return "127.0.0.1";
+}
+
+// Shared, mutable context captured by every bridge handler.
+public fn make_ctx(home: string) -> map {
+    dir_create(home);
+    dir_create(path_join(home, "identity"));
+    dir_create(path_join(home, "logs"));
+    dir_create(path_join(home, "staging"));
+    dir_create(path_join(home, "certs"));
+    let id = identity.load_or_create_identity(home);
+    let db = store.open_store(path_join(home, "yconnect.db"));
+    let dest_root = path_join(home, "inbox");
+    dir_create(dest_root);
+    return map(
+        "home", home,
+        "identity", id,
+        "db", db,
+        "window", null,
+        "approvals", map(),
+        "ip", detect_lan_ip(),
+        "ws_port", WS_PORT,
+        "ui_port", UI_PORT,
+        "port", 47800,
+        "bulk_port", 47801,
+        "certs_dir", path_join(home, "certs"),
+        "dest_root", dest_root,
+        "stop", false,
+        "peers", map(),
+        "sessions", map(),
+        "sessions_lock", mutex(1),
+        "tickets", map(),
+        "plans", map(),
+        "plans_lock", mutex(1),
+        "local_sends", map(),
+        "local_lock", mutex(1),
+        "power", null,
+        "power_lock", mutex(1),
+        "power_exec", false,
+        "drives_cache", null,
+        "plain_listener", null,
+        "plain_stop", false,
+        "on_pending", null,
+        "on_progress", null,
+        "on_peer", null,
+        "on_audit", null,
+        "on_power_tick", null,
+        "on_power_done", null,
+        "on_local_done", null,
+        "gateway", map("wss", false, "ws", false, "bulk", false, "cert_missing", false)
+    );
+}
+
+// In-memory context used when the program runs without disk/env access
+// (for example `spid3r gui --dry-run`, which arms the sandbox). No secrets,
+// no store: the bridge still registers and emits app.state for inspection.
+public fn preview_ctx() -> map {
+    let zeros = "";
+    for _i in 0..64 { zeros = zeros + "0"; }
+    return map(
+        "home", "",
+        "identity", map("pub", zeros, "secret", "", "created_at", 0),
+        "db", null,
+        "window", null,
+        "approvals", map(),
+        "ip", "127.0.0.1",
+        "ws_port", WS_PORT,
+        "ui_port", UI_PORT,
+        "port", 47800,
+        "bulk_port", 47801,
+        "certs_dir", "",
+        "dest_root", "",
+        "stop", false,
+        "peers", map(),
+        "sessions", map(),
+        "sessions_lock", mutex(1),
+        "tickets", map(),
+        "plans", map(),
+        "plans_lock", mutex(1),
+        "local_sends", map(),
+        "local_lock", mutex(1),
+        "power", null,
+        "power_lock", mutex(1),
+        "power_exec", false,
+        "drives_cache", null,
+        "plain_listener", null,
+        "plain_stop", false,
+        "on_pending", null,
+        "on_progress", null,
+        "on_peer", null,
+        "on_audit", null,
+        "on_power_tick", null,
+        "on_power_done", null,
+        "on_local_done", null,
+        "gateway", map("wss", false, "ws", false, "bulk", false, "cert_missing", false)
+    );
+}
+
+// ---- small helpers ---------------------------------------------------------
+
+fn fail(code: string, hint: string) -> map {
+    return map("ok", false, "error", code, "hint", hint);
+}
+
+fn arg_str(args, key: string) -> string {
+    if args == null or type_of(args) != "map" { return ""; }
+    if not args.has(key) or args[key] == null { return ""; }
+    if type_of(args[key]) != "string" { return ""; }
+    return string(args[key]).trim();
+}
+
+fn notify_audit(ctx: map, row) {
+    if row == null { return null; }
+    if ctx.has("on_audit") and ctx["on_audit"] != null {
+        let cb = ctx["on_audit"];
+        try { cb(row); } catch (_e) { }
+    }
+    return null;
+}
+
+fn audit_desktop(ctx: map, action: string, detail: string) -> map {
+    if ctx["db"] == null { return null; }
+    let row = null;
+    try { row = store.log_audit(ctx["db"], "desktop", action, detail, unix_time()); } catch (_e) { row = null; }
+    notify_audit(ctx, row);
+    return row;
+}
+
+// ---- pairing ---------------------------------------------------------------
+
+// pair.open -> fresh 60-second window (replaces any previous one).
+public fn handle_pair_open(ctx: map, _args) -> map {
+    // A new window invalidates any approval still waiting for a phone.
+    let ap = ctx["approvals"];
+    for k in ap.keys() { ap.remove(k); }
+    let w = pairing.open_window(unix_ms());
+    ctx["window"] = w;
+    let pub = ctx["identity"]["pub"];
+    let payload = pairing.qr_payload(w, ctx["ip"], ctx["ws_port"], ctx["ui_port"], pub);
+    let url = pairing.phone_url(ctx["ip"], ctx["ui_port"], ctx["ws_port"], w["token"], w["code"], pub);
+    return map(
+        "token", w["token"],
+        "code", w["code"],
+        "opened_at", w["opened_at"],
+        "expires_at", w["expires_at"],
+        "ttl_ms", pairing.WINDOW_TTL_MS,
+        "pc_pub", pub,
+        "fp", ids.fingerprint_groups(pub),
+        "ip", ctx["ip"],
+        "ws_port", ctx["ws_port"],
+        "ui_port", ctx["ui_port"],
+        "payload", payload,
+        "url", url
+    );
+}
+
+// pair.allow -> pins the pending phone once and signs the transcript.
+// On success ctx["window"] is cleared and event_data describes pair.closed.
+public fn handle_pair_allow(ctx: map, args) -> map {
+    let w = ctx["window"];
+    if w == null {
+        return map("ok", false, "error", "token_expired", "hint", "No pairing window is open on the PC");
+    }
+    if ctx["db"] == null {
+        return map("ok", false, "error", "internal", "hint", "Store is unavailable in preview mode");
+    }
+    if w["pending"] != null and args != null and args.has("id") {
+        if string(args["id"]) != w["pending"]["id"] {
+            return map("ok", false, "error", "conflict", "hint", "That request is no longer pending");
+        }
+    }
+    let scopes = [];
+    if args != null and args.has("scopes") and type_of(args["scopes"]) == "list" {
+        scopes = args["scopes"];
+    }
+    let pending_id = "";
+    if w["pending"] != null { pending_id = w["pending"]["id"]; }
+    let r = pairing.pair_allow(w, ctx["db"], ctx["identity"], scopes, unix_ms());
+    if r["ok"] {
+        // Hand the signed transcript to a waiting pair.begin long-poll before
+        // the window disappears.
+        if pending_id != "" { ctx["approvals"][pending_id] = r; }
+        ctx["window"] = null;
+        r["event_data"] = map("reason", "allowed", "device_id", r["device"]["id"]);
+    }
+    return r;
+}
+
+// pair.cancel -> closes the window; event_data describes pair.closed.
+public fn handle_pair_cancel(ctx: map, _args) -> map {
+    pairing.pair_cancel(ctx["window"], unix_ms(), "cancelled");
+    ctx["window"] = null;
+    return map("ok", true, "event_data", map("reason", "cancelled"));
+}
+
+// ---- devices ---------------------------------------------------------------
+
+fn device_name_by_id(ctx: map, id: string) -> string {
+    if ctx["db"] == null { return "Device"; }
+    if id == send.LOCAL_DEVICE or id == "" { return "This PC"; }
+    let d = store.get_device(ctx["db"], id);
+    if d == null { return "Device"; }
+    return d["name"];
+}
+
+// Paired, non-revoked devices with parsed scopes and live online state from
+// the signed-beacon registry.
+public fn device_views(ctx: map) -> list {
+    let out = [];
+    if ctx["db"] == null { return out; }
+    let peers = ctx["peers"];
+    let now = unix_ms();
+    for d in store.list_devices(ctx["db"]) {
+        if d["revoked"] == 1 { continue; }
+        let online = false;
+        let addr = "";
+        if peers != null and peers.has(d["pubkey"]) {
+            let p = peers[d["pubkey"]];
+            if discovery.peer_online(p, now) {
+                online = true;
+                addr = string(p["addr"]);
+            }
+        }
+        out.push(map(
+            "id", d["id"], "name", d["name"], "platform", d["platform"],
+            "pubkey", d["pubkey"], "fp", ids.fingerprint_groups(d["pubkey"]),
+            "scopes", store.scopes_from_list(d["scopes"]), "scopes_csv", d["scopes"],
+            "paired_at", d["paired_at"], "last_seen", d["last_seen"],
+            "online", online, "addr", addr
+        ));
+    }
+    return out;
+}
+
+// device.list -> {ok, devices}
+public fn handle_device_list(ctx: map) -> map {
+    return map("ok", true, "devices", device_views(ctx));
+}
+
+// device.revoke {id} -> revokes the device, closes its sessions immediately
+// and drops its pinned key from every trust decision (rows stay for audit).
+public fn handle_device_revoke(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Store is unavailable in preview mode"); }
+    let id = arg_str(args, "id");
+    if id == "" { return fail("bad_request", "device.revoke needs a device id"); }
+    let d = store.get_device(ctx["db"], id);
+    if d == null { return fail("not_found", "No such device"); }
+    if d["revoked"] == 1 {
+        return map("ok", true, "revoked", false, "already", true, "id", id, "name", d["name"], "closed_sessions", 0);
+    }
+    store.revoke_device(ctx["db"], id);
+    let closed = gateway.close_device_sessions(ctx, id);
+    audit_desktop(ctx, "device.revoke", id + " " + d["name"] + " closed=" + string(closed));
+    return map("ok", true, "revoked", true, "id", id, "name", d["name"], "closed_sessions", closed);
+}
+
+// device.scopes {id, scopes:[...]} -> replaces the granted scopes. Existing
+// sessions are closed so the narrower scope set applies on the next connect.
+public fn handle_device_scopes(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Store is unavailable in preview mode"); }
+    let id = arg_str(args, "id");
+    if id == "" { return fail("bad_request", "device.scopes needs a device id"); }
+    if args == null or type_of(args) != "map" or not args.has("scopes") or type_of(args["scopes"]) != "list" {
+        return fail("bad_request", "device.scopes needs a scopes list");
+    }
+    let d = store.get_device(ctx["db"], id);
+    if d == null { return fail("not_found", "No such device"); }
+    if d["revoked"] == 1 { return fail("conflict", "That device is revoked"); }
+    let known = [];
+    let unknown = [];
+    for raw in args["scopes"] {
+        let name = string(raw).trim().lower();
+        if store.valid_scopes().contains(name) {
+            if not known.contains(name) { known.push(name); }
+        } else {
+            unknown.push(name);
+        }
+    }
+    let after = store.scopes_to_list(known);
+    let cur = d["scopes"];
+    let changed = cur != after;
+    let closed = 0;
+    if changed {
+        store.set_scopes(ctx["db"], id, known);
+        closed = gateway.close_device_sessions(ctx, id);
+        audit_desktop(ctx, "device.scopes", id + " scopes=" + after + " closed=" + string(closed));
+    }
+    return map(
+        "ok", true, "id", id, "changed", changed,
+        "scopes", store.scopes_from_list(after), "scopes_csv", after,
+        "unknown", unknown, "closed_sessions", closed
+    );
+}
+
+// ---- settings --------------------------------------------------------------
+
+// settings.get -> current settings map (device_name, shared_roots,
+// trusted_lan, start_minimized).
+public fn handle_settings_get(ctx: map, _args) -> map {
+    return settings.get_all(ctx);
+}
+
+// settings.set {device_name?, shared_roots?, trusted_lan?, start_minimized?}
+// Applies the update and the trusted_lan transport side effects: turning it on
+// opens plain WS 47802, turning it off closes the listener and cuts every
+// plain-WS session immediately.
+public fn handle_settings_set(ctx: map, args) -> map {
+    let r = settings.update(ctx, args);
+    if not r["ok"] { return r; }
+    let changed = r["changed"];
+    let gw = ctx["gateway"];
+    let closed = 0;
+    if changed.contains("trusted_lan") {
+        if r["settings"]["trusted_lan"] == "on" {
+            let started = gateway.start_plain_gateway(ctx);
+            if not started {
+                store.set_setting(ctx["db"], "trusted_lan", "off");
+                return fail("port_in_use", "Could not open plain-WS port " + string(ctx["ws_port"]) + " (already in use?)");
+            }
+            gw["ws"] = true;
+            audit_desktop(ctx, "settings.set", "trusted_lan=on");
+        } else {
+            closed = gateway.stop_plain_gateway(ctx);
+            gw["ws"] = false;
+            audit_desktop(ctx, "settings.set", "trusted_lan=off closed=" + string(closed));
+        }
+    }
+    if changed.contains("device_name") {
+        audit_desktop(ctx, "settings.set", "device_name=" + string(r["settings"]["device_name"]));
+    }
+    if changed.contains("shared_roots") {
+        let roots = r["settings"]["shared_roots"];
+        audit_desktop(ctx, "settings.set", "shared_roots=" + string(len(roots)));
+        // Shared roots feed the drives fallback: drop the cached probe.
+        ctx["drives_cache"] = null;
+    }
+    if changed.contains("start_minimized") {
+        audit_desktop(ctx, "settings.set", "start_minimized=" + string(r["settings"]["start_minimized"]));
+    }
+    return map(
+        "ok", true, "settings", r["settings"], "changed", changed,
+        "previous_trusted_lan", r["previous_trusted_lan"],
+        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "cert_missing", gw["cert_missing"]),
+        "closed_sessions", closed
+    );
+}
+
+// ---- activity + drives -----------------------------------------------------
+
+// activity.list {limit?} -> recent audit rows, newest first.
+public fn handle_activity_list(ctx: map, args) -> map {
+    if ctx["db"] == null { return map("ok", true, "rows", []); }
+    let limit = 50;
+    if args != null and type_of(args) == "map" and args.has("limit") and args["limit"] != null {
+        try { limit = int(args["limit"]); } catch (_e) { limit = 50; }
+    }
+    return map("ok", true, "rows", store.recent_audit(ctx["db"], limit));
+}
+
+// drives.list -> fresh OS drive probe (or the shared-roots fallback).
+public fn handle_drives_list(ctx: map) -> map {
+    return drives.cached_drives(ctx, true);
+}
+
+// ---- power -----------------------------------------------------------------
+
+// power.request {action, confirm_active?}
+public fn handle_power_request(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Power is unavailable in preview mode"); }
+    let r = power.request(ctx, args, unix_ms());
+    if r["ok"] { r["view"] = power.view(ctx); }
+    return r;
+}
+
+// power.cancel -> stops the pending countdown before it fires.
+public fn handle_power_cancel(ctx: map, _args) -> map {
+    if ctx["db"] == null { return fail("internal", "Power is unavailable in preview mode"); }
+    return power.cancel(ctx, null);
+}
+
+// power.confirm -> runs the pending action now instead of waiting out the timer.
+public fn handle_power_confirm(ctx: map, _args) -> map {
+    if ctx["db"] == null { return fail("internal", "Power is unavailable in preview mode"); }
+    return power.confirm(ctx, null);
+}
+
+// ---- transfers -------------------------------------------------------------
+
+// transfer.offer {target?, paths:[abs...], dest_root?, policy?}
+public fn handle_transfer_offer(ctx: map, args) -> map {
+    return send.start_send(ctx, args);
+}
+
+// transfer.pause {id} -> pauses a local send; the sender stops after the
+// chunk that was in flight, staging stays on disk.
+public fn handle_transfer_pause(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Transfers are unavailable in preview mode"); }
+    let id = arg_str(args, "id");
+    if id == "" { return fail("bad_request", "transfer.pause needs a transfer id"); }
+    let r = transfer.handle_pause(ctx, send.local_sess(), map("id", id), unix_ms());
+    if r["ok"] {
+        let llock = ctx["local_lock"];
+        llock.lock();
+        if ctx["local_sends"].has(id) {
+            let rec = ctx["local_sends"][id];
+            rec["state"] = "paused";
+            rec["updated_at"] = unix_time();
+        }
+        llock.unlock();
+    }
+    return r;
+}
+
+// transfer.resume {id} -> re-issues a ticket and continues from the journaled
+// offset (only valid while the plan is paused).
+public fn handle_transfer_resume(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Transfers are unavailable in preview mode"); }
+    let id = arg_str(args, "id");
+    if id == "" { return fail("bad_request", "transfer.resume needs a transfer id"); }
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    let exists = ctx["plans"].has(id);
+    let paused = false;
+    if exists { paused = ctx["plans"][id]["paused"]; }
+    lock.unlock();
+    if not exists { return fail("not_found", "No such transfer"); }
+    if not paused { return fail("conflict", "Transfer is not paused"); }
+    return send.resume_send(ctx, id);
+}
+
+// transfer.cancel {id, cleanup?} -> cancels a local send. Desktop cancels
+// clean staging by default (cleanup=false keeps the .part files for a retry).
+public fn handle_transfer_cancel(ctx: map, args) -> map {
+    if ctx["db"] == null { return fail("internal", "Transfers are unavailable in preview mode"); }
+    let id = arg_str(args, "id");
+    if id == "" { return fail("bad_request", "transfer.cancel needs a transfer id"); }
+    let cleanup = true;
+    if args != null and type_of(args) == "map" and args.has("cleanup") and args["cleanup"] == false { cleanup = false; }
+    let r = transfer.handle_cancel(ctx, send.local_sess(), map("id", id, "cleanup", cleanup), unix_ms());
+    if r["ok"] {
+        let llock = ctx["local_lock"];
+        llock.lock();
+        if ctx["local_sends"].has(id) {
+            let rec = ctx["local_sends"][id];
+            rec["state"] = "cancelled";
+            rec["updated_at"] = unix_time();
+        }
+        llock.unlock();
+    }
+    return r;
+}
+
+// Top-level display name for a transfer: first path segment of the first file
+// (a dropped folder becomes its folder name; a single file its file name).
+fn display_name(paths: list) -> string {
+    if len(paths) == 0 { return "Transfer"; }
+    let first = string(paths[0]);
+    let parts = first.split("/");
+    if len(parts) > 1 { return parts[0]; }
+    return first;
+}
+
+fn sort_newest_first(items: list) -> list {
+    let out = [];
+    for item in items {
+        let placed = false;
+        let next = [];
+        for existing in out {
+            if not placed and int(item["updated_at"]) > int(existing["updated_at"]) {
+                next.push(item);
+                placed = true;
+            }
+            next.push(existing);
+        }
+        if not placed { next.push(item); }
+        out = next;
+    }
+    return out;
+}
+
+// Unified transfer rows for the dashboard: live in-memory plans (speed, ETA,
+// controls) merged with persisted history from the store.
+public fn transfer_views(ctx: map) -> list {
+    let out = [];
+    if ctx["db"] == null { return out; }
+    let seen = map();
+    let lock = ctx["plans_lock"];
+    lock.lock();
+    for id in ctx["plans"].keys() {
+        let p = ctx["plans"][id];
+        seen[id] = true;
+        let ps = string(p["state"]);
+        let st = "active";
+        if ps == "done" { st = "done"; }
+        elif ps == "failed" { st = "failed"; }
+        elif ps == "cancelled" { st = "cancelled"; }
+        elif ps == "paused" { st = "paused"; }
+        let total = int(p["total"]);
+        let done = int(p["done_bytes"]);
+        let speed = int(p["speed"]);
+        let eta = 0;
+        if st == "active" and speed > 0 and total > done { eta = int((total - done) / speed); }
+        let files = p["files"];
+        let paths = [];
+        let count = 0;
+        for f in files {
+            if f["skipped"] { continue; }
+            count = count + 1;
+            paths.push(string(f["source"]));
+        }
+        let sources = [];
+        let llock = ctx["local_lock"];
+        llock.lock();
+        if ctx["local_sends"].has(id) {
+            let rec = ctx["local_sends"][id];
+            if rec.has("sources") and type_of(rec["sources"]) == "list" { sources = rec["sources"]; }
+        }
+        llock.unlock();
+        let dest_root = string(p["dest_root"]);
+        let peer_id = string(p["device_id"]);
+        let direction = "local";
+        if peer_id != send.LOCAL_DEVICE { direction = "recv"; }
+        let peer_name = "This PC";
+        if direction == "recv" { peer_name = device_name_by_id(ctx, peer_id); }
+        out.push(map(
+            "id", id, "direction", direction, "peer", peer_id, "peer_name", peer_name,
+            "name", display_name(paths), "files", count, "total", total, "done", done,
+            "state", st, "phase", ps, "speed", speed, "eta_s", eta,
+            "dest_root", dest_root, "sources", sources, "policy", string(p["policy"]),
+            "error", p["error"], "created_at", p["created_at"], "updated_at", p["updated_at"],
+            "can_pause", st == "active", "can_resume", st == "paused",
+            "can_cancel", st == "active" or st == "paused"
+        ));
+    }
+    lock.unlock();
+
+    for row in store.list_transfers(ctx["db"], 50) {
+        let id = string(row["id"]);
+        if seen.has(id) { continue; }
+        seen[id] = true;
+        let st = string(row["state"]);
+        if st == "pending" or st == "active" { st = "active"; }
+        let paths = [];
+        let count = 0;
+        try {
+            let m = json_parse(string(row["manifest"]));
+            if type_of(m) == "map" and m.has("files") and type_of(m["files"]) == "list" {
+                for f in m["files"] {
+                    count = count + 1;
+                    if f.has("path") { paths.push(string(f["path"])); }
+                }
+            }
+        } catch (_e) { }
+        let total = int(row["total"]);
+        let done = int(row["done"]);
+        if st == "done" and done == 0 { done = total; }
+        let peer_id = string(row["peer_id"]);
+        let direction = "local";
+        if peer_id != send.LOCAL_DEVICE { direction = "recv"; }
+        let peer_name = "This PC";
+        if direction == "recv" { peer_name = device_name_by_id(ctx, peer_id); }
+        out.push(map(
+            "id", id, "direction", direction, "peer", peer_id, "peer_name", peer_name,
+            "name", display_name(paths), "files", count, "total", total, "done", done,
+            "state", st, "phase", st, "speed", 0, "eta_s", 0,
+            "dest_root", string(row["dest_root"]), "sources", [], "policy", "",
+            "error", null, "created_at", row["created_at"], "updated_at", row["updated_at"],
+            "can_pause", false, "can_resume", false, "can_cancel", false
+        ));
+    }
+
+    let live = [];
+    let history = [];
+    for t in out {
+        let st = string(t["state"]);
+        if st == "active" or st == "paused" { live.push(t); } else { history.push(t); }
+    }
+    live = sort_newest_first(live);
+    history = sort_newest_first(history);
+    let merged = [];
+    for t in live { merged.push(t); }
+    for t in history { merged.push(t); }
+    return merged;
+}
+
+// ---- app.state -------------------------------------------------------------
+
+// app.state -> everything the dashboard renders (never includes the PC secret).
+public fn app_state(ctx: map) -> map {
+    let w = ctx["window"];
+    let open = pairing.window_valid(w, unix_ms());
+    let exp = null;
+    if open { exp = w["expires_at"]; }
+    let id = ctx["identity"];
+    let gw = map("wss", false, "ws", false, "bulk", false, "cert_missing", false);
+    if ctx.has("gateway") and ctx["gateway"] != null { gw = ctx["gateway"]; }
+    let peers = [];
+    if ctx.has("peers") and ctx["peers"] != null {
+        peers = discovery.list_peers(ctx["peers"], unix_ms());
+    }
+    let db = ctx["db"];
+    let preview = db == null;
+    let s = map(
+        "device_name", os_hostname(),
+        "shared_roots", [],
+        "trusted_lan", "off",
+        "start_minimized", "off"
+    );
+    let devices = [];
+    let transfers = [];
+    let audit = [];
+    let drv = map("ok", false, "source", "preview", "drives", [], "error", "Unavailable in preview mode");
+    let active = 0;
+    let name = os_hostname();
+    if not preview {
+        s = settings.get_all(ctx);
+        name = string(s["device_name"]);
+        devices = device_views(ctx);
+        transfers = transfer_views(ctx);
+        audit = store.recent_audit(db, 30);
+        drv = drives.cached_drives(ctx, false);
+        active = power.active_transfers(ctx);
+    }
+    let online = 0;
+    for d in devices { if d["online"] { online = online + 1; } }
+    let running = 0;
+    let done_n = 0;
+    for t in transfers {
+        if t["state"] == "active" or t["state"] == "paused" { running = running + 1; }
+        if t["state"] == "done" { done_n = done_n + 1; }
+    }
+    return map(
+        "name", name,
+        "hostname", os_hostname(),
+        "os", os_name(),
+        "version", "0.1.0",
+        "preview", preview,
+        "pc_pub", id["pub"],
+        "fp", ids.fingerprint_groups(id["pub"]),
+        "ip", ctx["ip"],
+        "ws_port", ctx["ws_port"],
+        "ui_port", ctx["ui_port"],
+        "inbox", ctx["dest_root"],
+        "pairing_open", open,
+        "pairing_expires_at", exp,
+        "trusted_lan", string(s["trusted_lan"]),
+        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "cert_missing", gw["cert_missing"]),
+        "peers", peers,
+        "peer_count", len(peers),
+        "settings", s,
+        "devices", devices,
+        "device_count", len(devices),
+        "online_count", online,
+        "transfers", transfers,
+        "running_count", running,
+        "done_count", done_n,
+        "drives", drv,
+        "audit", audit,
+        "power", power.view(ctx),
+        "active_transfers", active
+    );
+}

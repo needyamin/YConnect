@@ -1,0 +1,157 @@
+// Signed UDP discovery beacons (port 47810).
+// The Ed25519 signature covers the exact beacon JSON string, so a receiver
+// verifies the packet against a pinned public key before trusting any address.
+
+import "src/gui/settings.matrix" as settings;
+import "src/node/store.matrix" as store;
+
+public const BEACON_PORT = 47810;
+public const MULTICAST_GROUP = "239.255.42.99";
+public const BEACON_INTERVAL_MS = 4000;
+public const BEACON_TTL_MS = 15000;
+
+public fn make_beacon(node_id: string, name: string, secret_hex: string) -> string {
+    let body = json_write(map(
+        "v", 1, "node", node_id, "name", name,
+        "os", os_name(), "port", 47800, "ws_port", 47802,
+        "nonce", hex_encode(random_bytes(16).unwrap())
+    ));
+    return json_write(map("beacon", body, "sig", ed25519_sign(secret_hex, body)));
+}
+
+// Returns the beacon map when the signature verifies, else {"_invalid": true}.
+public fn verify_beacon(packet: string, pub_hex: string) -> map {
+    try {
+        let p = json_parse(packet);
+        if type_of(p) == "map" and p.has("beacon") and p.has("sig") {
+            if type_of(p["beacon"]) == "string" and type_of(p["sig"]) == "string" {
+                if ed25519_verify(pub_hex, p["beacon"], p["sig"]) {
+                    let b = json_parse(p["beacon"]);
+                    if type_of(b) == "map" and b.has("node") and b.has("name") {
+                        return b;
+                    }
+                }
+            }
+        }
+    } catch (_e) { }
+    return map("_invalid", true);
+}
+
+// Verifies a packet against the caller's pinned keys.
+// Returns {ok: true, beacon, pub, seen_at} or {ok: false, reason: self|invalid|unknown}.
+public fn accept_beacon(packet: string, own_node_id: string, known_pubs: list, now_ms: int) -> map {
+    let raw = null;
+    try { raw = json_parse(packet); } catch (_e) { raw = null; }
+    if type_of(raw) != "map" or not raw.has("beacon") or type_of(raw["beacon"]) != "string" {
+        return map("ok", false, "reason", "invalid");
+    }
+    let b0 = null;
+    try { b0 = json_parse(raw["beacon"]); } catch (_e) { b0 = null; }
+    if type_of(b0) != "map" or not b0.has("node") {
+        return map("ok", false, "reason", "invalid");
+    }
+    if string(b0["node"]) == own_node_id {
+        return map("ok", false, "reason", "self");
+    }
+    for pub in known_pubs {
+        let b = verify_beacon(packet, string(pub));
+        if not b.has("_invalid") {
+            return map("ok", true, "beacon", b, "pub", string(pub), "seen_at", now_ms);
+        }
+    }
+    return map("ok", false, "reason", "unknown");
+}
+
+public fn peer_from_beacon(b: map, pub: string, addr: string, now_ms: int) -> map {
+    return map(
+        "node", b["node"], "name", b["name"], "os", b["os"],
+        "port", b["port"], "ws_port", b["ws_port"],
+        "pub", pub, "addr", addr, "seen_at", now_ms
+    );
+}
+
+public fn peer_online(peer, now_ms: int) -> bool {
+    if peer == null { return false; }
+    return now_ms - peer["seen_at"] <= BEACON_TTL_MS;
+}
+
+public fn list_peers(peers: map, now_ms: int) -> list {
+    let out = [];
+    for k in peers.keys() {
+        let p = peers[k];
+        if peer_online(p, now_ms) {
+            out.push(map("node", p["node"], "name", p["name"], "os", p["os"], "addr", p["addr"],
+                "port", p["port"], "ws_port", p["ws_port"], "seen_at", p["seen_at"]));
+        }
+    }
+    return out;
+}
+
+// Pinned public keys the node is willing to accept beacons from.
+public fn known_pubs(ctx: map) -> list {
+    let out = [];
+    try {
+        for d in store.list_devices(ctx["db"]) {
+            if d["revoked"] == 0 { out.push(d["pubkey"]); }
+        }
+    } catch (_e) { }
+    return out;
+}
+
+// Sender + receiver loop. One UDP socket bound to 47810 joins the multicast
+// group and also sends to the broadcast address every 4 seconds.
+public fn discovery_loop(ctx: map, identity: map) {
+    let sr = udp_bind("0.0.0.0:" + string(BEACON_PORT));
+    if sr.is_err() { return null; }
+    let sock = sr.unwrap();
+    udp_set_broadcast(sock, true);
+    udp_join_multicast(sock, MULTICAST_GROUP, "0.0.0.0");
+    udp_set_multicast_ttl(sock, 1);
+    udp_set_timeout(sock, 400);
+    let last_sent = 0;
+    while not ctx["stop"] {
+        let now = unix_ms();
+        if now - last_sent >= BEACON_INTERVAL_MS {
+            let pkt = make_beacon(identity["pub"], settings.get_device_name(ctx), identity["secret"]);
+            udp_send_to(sock, MULTICAST_GROUP + ":" + string(BEACON_PORT), pkt);
+            udp_send_to(sock, "255.255.255.255:" + string(BEACON_PORT), pkt);
+            last_sent = now;
+        }
+        let r = udp_recv_from(sock, 4096);
+        if r.is_ok() {
+            let v = r.unwrap();
+            let pkt = string(v[0]);
+            let from = string(v[1]);
+            let addr = from.split(":")[0];
+            let a = accept_beacon(pkt, identity["pub"], known_pubs(ctx), now);
+            if a["ok"] {
+                let peers = ctx["peers"];
+                let node = a["beacon"]["node"];
+                let was_online = false;
+                if peers.has(node) { was_online = peer_online(peers[node], now); }
+                let peer = peer_from_beacon(a["beacon"], a["pub"], addr, a["seen_at"]);
+                peers[node] = peer;
+                if not was_online and ctx.has("on_peer") and ctx["on_peer"] != null {
+                    let cb = ctx["on_peer"];
+                    try { cb("seen", peer); } catch (_e) { }
+                }
+            }
+        }
+        // Peers whose signed beacon stopped arriving are dropped and reported
+        // so the desktop UI can mark them offline.
+        let stale = [];
+        for k in ctx["peers"].keys() {
+            if not peer_online(ctx["peers"][k], unix_ms()) { stale.push(k); }
+        }
+        for k in stale {
+            let p = ctx["peers"][k];
+            ctx["peers"].remove(k);
+            if ctx.has("on_peer") and ctx["on_peer"] != null {
+                let cb = ctx["on_peer"];
+                try { cb("gone", p); } catch (_e) { }
+            }
+        }
+    }
+    try { udp_close(sock); } catch (_e) { }
+    return null;
+}

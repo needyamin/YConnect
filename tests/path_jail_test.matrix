@@ -1,0 +1,83 @@
+// Path-jail regression corpus. Run: spid3r run tests/path_jail_test.matrix
+
+import "testkit";
+import "src/core/paths.matrix" as paths;
+
+fn main() {
+    let t = test_suite("path jail");
+
+    t.case("rejects traversal and absolute paths", fn(ctx) {
+        for bad in ["../x", "a/../../b", "/etc/passwd", "C:\\Windows\\x", "\\\\server\\share",
+            "a//b", "./a", "", "a/", "a/..", "..", ".", "/", "c:/x", "//server/share",
+            "\\\\?\\C:\\x", "a\\..\\b", "a/b/../../../c"] {
+            assert(not paths.safe_rel(bad), "should reject: " + bad);
+        }
+    });
+
+    t.case("rejects Windows device names and trailing dots", fn(ctx) {
+        for bad in ["CON", "aux.txt", "dir/NUL", "COM1.log", "a./b", "a /b",
+            "prn.md", "LPT9", "nul.tar.gz", "dir/COM5", "aux", "Con", "sub/AUX.json"] {
+            assert(not paths.safe_rel(bad), "should reject: " + bad);
+        }
+    });
+
+    t.case("rejects control chars and forbidden characters", fn(ctx) {
+        for bad in ["a\u0000b", "a\nb", "a\tb", "a\u007fb", "a:b", "a*b", "a?b",
+            "a\"b", "a<b", "a>b", "a|b"] {
+            assert(not paths.safe_rel(bad), "should reject: " + bad);
+        }
+        let long = "";
+        for i in 0..256 { long = long + "a"; }
+        assert(not paths.safe_rel(long), "should reject 256-byte segment");
+        assert(not paths.safe_rel("a/" + long), "should reject 257-byte segment");
+    });
+
+    t.case("accepts normal relative paths", fn(ctx) {
+        for good in ["day-01/a001.mp4", "photos/2026/img (1).heic", "notes.md",
+            "a/b/c/d.bin", "v1.2.3/release notes.txt", ".hidden", "deep/nested/dir/file..name.txt",
+            "café/menu.pdf"] {
+            assert(paths.safe_rel(good), "should accept: " + good);
+        }
+    });
+
+    t.case("resolve_under keeps paths inside the root", fn(ctx) {
+        let root = path_join(ctx["dir"], "dest");
+        assert(dir_create(root).is_ok(), "mkdir dest");
+        let root_norm = root.replace("\\", "/");
+
+        let r = paths.resolve_under(root, "day-01/a001.mp4");
+        assert(r["ok"], "valid rel resolves");
+        assert_eq(r["path"], root_norm + "/day-01/a001.mp4");
+
+        let r2 = paths.resolve_under(root + "/", "notes.md");
+        assert(r2["ok"], "trailing slash root resolves");
+        assert_eq(r2["path"], root_norm + "/notes.md");
+
+        let r3 = paths.resolve_under(root, "sub\\file.txt");
+        assert(r3["ok"], "backslash rel resolves");
+        assert_eq(r3["path"], root_norm + "/sub/file.txt");
+
+        for bad in ["../escape.txt", "/abs.txt", "a/../../b.txt", "C:\\evil.txt", "CON"] {
+            let b = paths.resolve_under(root, bad);
+            assert(not b["ok"], "should refuse: " + bad);
+            assert_eq(b["error"], "invalid_path");
+        }
+
+        let empty = paths.resolve_under("", "notes.md");
+        assert(not empty["ok"]);
+        assert_eq(empty["error"], "invalid_root");
+    });
+
+    t.case("root prefix check is case-insensitive on Windows only", fn(ctx) {
+        let root = path_join(ctx["dir"], "dest");
+        assert(dir_create(root).is_ok(), "mkdir dest");
+        if os_name() == "windows" {
+            let r = paths.resolve_under(root.upper(), "notes.md");
+            assert(r["ok"], "upper-cased root still resolves on Windows");
+        }
+        let r = paths.resolve_under(root, "notes.md");
+        assert(r["ok"], "plain root resolves");
+    });
+
+    return t.done();
+}

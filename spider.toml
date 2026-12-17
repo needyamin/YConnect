@@ -1,0 +1,8 @@
+[package]
+name = "yconnect"
+version = "0.1.0"
+entry = "src/main.matrix"
+description = "Private LAN mesh for files, remote control, and power"
+license = "MIT"
+
+[dependencies]

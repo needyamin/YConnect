@@ -1,0 +1,55 @@
+// Control-plane message envelope helpers.
+// Requests:  {id, method, params}
+// Responses: {id, result} | {id, error: {code, hint}}
+// Events:    {method, params}
+// All protocol codes are stable from v1; the UI renders `hint` directly.
+
+const PROTO_VERSION = 1;
+
+public fn ok_res(id, result) -> string {
+    return json_write(map("id", id, "result", result));
+}
+
+public fn err_res(id, code, hint) -> string {
+    return json_write(map("id", id,
+        "error", map("code", code, "hint", hint)));
+}
+
+public fn event_msg(method, params) -> string {
+    return json_write(map("method", method, "params", params));
+}
+
+// Never throws: malformed or non-object JSON becomes {"_invalid": true}.
+public fn decode_msg(text: string) -> map {
+    try {
+        let v = json_parse(text);
+        if type_of(v) == "map" { return v; }
+    } catch (_e) {
+        return map("_invalid", true);
+    }
+    return map("_invalid", true);
+}
+
+public fn error_codes() -> list {
+    return ["bad_request", "auth_failed", "scope_denied", "not_found", "conflict",
+        "token_expired", "rate_limited", "disk_full", "relay_offline", "internal"];
+}
+
+public fn is_error_code(code: string) -> bool {
+    return error_codes().contains(code);
+}
+
+// "request" | "event" | "result" | "error" | "invalid" | "unknown"
+public fn classify(msg: map) -> string {
+    if msg.has("_invalid") { return "invalid"; }
+    let has_id = msg.has("id");
+    if msg.has("method") {
+        if has_id { return "request"; }
+        return "event";
+    }
+    if has_id {
+        if msg.has("error") { return "error"; }
+        if msg.has("result") { return "result"; }
+    }
+    return "unknown";
+}

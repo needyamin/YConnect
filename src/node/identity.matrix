@@ -1,0 +1,66 @@
+// PC Ed25519 identity: created once, reloaded on every start.
+// The public key is what phones pin. The secret never leaves this file:
+// it is never logged, never returned by RPC, and never sent on the wire.
+
+import "src/core/ids.matrix" as ids;
+
+public fn identity_path(home: string) -> string {
+    return path_join(home, "identity/device.json");
+}
+
+// Best-effort OS permission lockdown: current user only.
+public fn restrict_file(path: string) -> bool {
+    if os_name() == "windows" {
+        let user = env("USERNAME").unwrap_or("");
+        if user == "" { return false; }
+        let domain = env("USERDOMAIN").unwrap_or("");
+        let principal = user;
+        if domain != "" { principal = domain + "\\" + user; }
+        // R,W,D: current user only, but DELETE must stay allowed or the node
+        // home (and a reset/uninstall) could never remove device.json again.
+        let r = exec_capture("icacls", [path, "/inheritance:r", "/grant:r", principal + ":(R,W,D)"], null);
+        if r.is_err() { return false; }
+        return r.unwrap()["code"] == 0;
+    }
+    let r2 = exec_capture("chmod", ["600", path], null);
+    if r2.is_err() { return false; }
+    return r2.unwrap()["code"] == 0;
+}
+
+// Returns null when absent, {"error": "..."} when present but unusable.
+public fn load_identity(home: string) {
+    let p = identity_path(home);
+    if not file_exists(p) { return null; }
+    let raw = read_file(p);
+    if raw.is_err() { return map("error", "unreadable_identity"); }
+    try {
+        let m = json_parse(raw.unwrap());
+        if type_of(m) == "map" and m.has("pub") and m.has("secret") {
+            return m;
+        }
+    } catch (_e) {
+        return map("error", "corrupt_identity");
+    }
+    return map("error", "corrupt_identity");
+}
+
+// Never overwrites an existing file (even a corrupt one): a lost identity
+// would unpin every paired phone.
+public fn load_or_create_identity(home: string) -> map {
+    let existing = load_identity(home);
+    if existing != null { return existing; }
+    let p = identity_path(home);
+    dir_create(path_join(home, "identity"));
+    let seed = hex_encode(random_bytes(32).unwrap());
+    let kp = ed25519_keypair(seed);
+    let id = map("pub", kp["public"], "secret", kp["secret"], "created_at", unix_time());
+    let w = write_file_atomic(p, json_write(id, 2));
+    if w.is_err() { return map("error", "write_failed"); }
+    restrict_file(p);
+    return id;
+}
+
+// Safe shape for RPC / UI: public key and fingerprint only, never the secret.
+public fn public_view(id: map) -> map {
+    return map("pub", id["pub"], "fp", ids.fingerprint_groups(id["pub"]), "created_at", id["created_at"]);
+}

@@ -1,0 +1,808 @@
+// Transfer planner + live bulk TLS engine tests (Phase 4, steps 03-09).
+// Run: spidr run tests/transfer_plan_test.matrix
+//
+// Every live case starts a real bulk TLS listener on a test port against the
+// machine-local PKCS#12 identity in data/certs (run tools/make-cert.ps1 once);
+// cases skip themselves when the certs are missing.
+
+import "testkit";
+import "src/core/framing.matrix" as framing;
+import "src/core/ids.matrix" as ids;
+import "src/core/manifest.matrix" as manifest;
+import "src/core/protocol.matrix" as proto;
+import "src/gui/actions.matrix" as actions;
+import "src/node/bulk.matrix" as bulk;
+import "src/node/gateway.matrix" as gateway;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+const CA = "data/certs/server.cer";
+const CERT_DIR = "data/certs";
+
+fn certs_present() -> bool {
+    return file_exists("data/certs/server.p12") and file_exists("data/certs/server.cer") and file_exists("data/certs/pass.txt");
+}
+
+fn setup(ctx, name: string, port: int) -> map {
+    let c = actions.make_ctx(path_join(ctx["dir"], name));
+    c["certs_dir"] = CERT_DIR;
+    c["bulk_port"] = port;
+    c["port"] = port + 100;
+    c["ws_port"] = port + 200;
+    store.add_device(c["db"], "dev_phone", "Pixel 9", "android", sha256("pub-" + name), ["files"], null, 1000);
+    let s = sessions.new_session("dev_phone", "files", 0, "wss", unix_ms());
+    c["test_sess"] = s;
+    return c;
+}
+
+fn stop_ctx(c: map) {
+    c["stop"] = true;
+    sleep_ms(550);
+    let db = c["db"];
+    db.close();
+    return null;
+}
+
+fn write_bytes_file(path: string, data: bytes) {
+    let d = dirname(path);
+    if d != "" { dir_create(d); }
+    let fh = file_open(path, "wb").unwrap();
+    file_write(fh, data);
+    file_close(fh);
+    return null;
+}
+
+// random_bytes caps at 1 MiB per call; stitch larger buffers from blocks.
+fn rand_bytes(n: int) -> bytes {
+    if n <= 0 { return bytes([]); }
+    let out = bytes([]);
+    let left = n;
+    while left > 0 {
+        let want = 1048576;
+        if left < want { want = left; }
+        out = bytes_concat([out, random_bytes(want).unwrap()]);
+        left = left - want;
+    }
+    return out;
+}
+
+// Creates a source tree and returns its root.
+fn make_src(ctx, name: string, spec: list) -> string {
+    let root = path_join(path_join(ctx["dir"], "src-" + name), "payload");
+    dir_create(root);
+    for item in spec {
+        let p = path_join(root, item["path"]);
+        write_bytes_file(p, item["data"]);
+    }
+    return root;
+}
+
+fn offer_params(tid: string, m: map, policy: string, resume_of) -> map {
+    let p = map("id", tid, "policy", policy, "chunk", framing.CHUNK, "files", m["files"], "total", m["total"]);
+    if resume_of != null { p["resume_of"] = resume_of; }
+    return p;
+}
+
+fn wait_until(cond, max_ms: int) -> bool {
+    let waited = 0;
+    while not cond() and waited < max_ms {
+        sleep_ms(50);
+        waited = waited + 50;
+    }
+    return cond();
+}
+
+fn wait_state(c: map, tid: string, state: string, max_ms: int) -> bool {
+    let waited = 0;
+    while waited < max_ms {
+        let v = transfer.plan_view(c, tid);
+        if v != null and v["state"] == state { return true; }
+        sleep_ms(50);
+        waited = waited + 50;
+    }
+    return false;
+}
+
+fn count_parts(dir: string) -> int {
+    if not is_dir(dir) { return 0; }
+    let n = 0;
+    let ld = list_dir(dir);
+    if ld.is_ok() {
+        for name in ld.unwrap() {
+            let lower = name.lower();
+            if lower.ends_with(".part") or lower.ends_with(".journal") or lower.ends_with(".trim") { n = n + 1; }
+        }
+    }
+    return n;
+}
+
+fn walk_parts(dir: string) -> int {
+    if not is_dir(dir) { return 0; }
+    let n = 0;
+    let ld = list_dir(dir);
+    if ld.is_err() { return 0; }
+    for name in ld.unwrap() {
+        let p = path_join(dir, name);
+        let st = fs_stat(p);
+        if st.is_err() { continue; }
+        let info = st.unwrap();
+        if info["is_dir"] == true { n = n + walk_parts(p); }
+        else {
+            let lower = name.lower();
+            if lower.ends_with(".part") or lower.ends_with(".journal") { n = n + 1; }
+        }
+    }
+    return n;
+}
+
+fn main() {
+    let t = test_suite("transfer_plan");
+
+    // ---- offer validation + conflict naming --------------------------------
+
+    t.case("offer validates paths, policy, chunk and totals", fn(ctx) {
+        let c = setup(ctx, "offer1", 47980);
+        let s = c["test_sess"];
+        let now = unix_ms();
+        let good_files = [map("path", "day-01/a001.mp4", "size", 100, "mtime", 1765900000)];
+
+        let bad_id = transfer.handle_offer(c, s, map("id", "nope", "files", good_files, "total", 100), now);
+        assert(not bad_id["ok"]);
+        assert_eq(bad_id["error"], "bad_request");
+
+        let bad_policy = transfer.handle_offer(c, s, map("id", ids.new_transfer_id(), "policy", "yolo", "files", good_files, "total", 100), now);
+        assert_eq(bad_policy["error"], "bad_request");
+
+        let bad_chunk = transfer.handle_offer(c, s, map("id", ids.new_transfer_id(), "chunk", 1024, "files", good_files, "total", 100), now);
+        assert_eq(bad_chunk["error"], "bad_request");
+
+        for bad_path in ["../evil.txt", "/abs.txt", "a/../../b.txt", "C:/win.txt", "CON", "a:b.txt", ".yconnect/staging/x"] {
+            let r = transfer.handle_offer(c, s, map("id", ids.new_transfer_id(), "files", [map("path", bad_path, "size", 1, "mtime", 0)], "total", 1), now);
+            assert(not r["ok"], "rejected " + bad_path);
+            assert_eq(r["error"], "bad_request");
+        }
+
+        let dup = transfer.handle_offer(c, s, map("id", ids.new_transfer_id(), "files", [
+            map("path", "a.txt", "size", 1, "mtime", 0), map("path", "a.txt", "size", 2, "mtime", 0)
+        ], "total", 3), now);
+        assert_eq(dup["error"], "bad_request");
+
+        let mismatch = transfer.handle_offer(c, s, map("id", ids.new_transfer_id(), "files", good_files, "total", 99), now);
+        assert_eq(mismatch["error"], "bad_request");
+
+        let empty = transfer.handle_offer(c, s, map("id", ids.new_transfer_id(), "files", [], "total", 0), now);
+        assert_eq(empty["error"], "bad_request");
+
+        let neg = transfer.handle_offer(c, s, map("id", ids.new_transfer_id(), "files", [map("path", "a.txt", "size", -1, "mtime", 0)], "total", -1), now);
+        assert_eq(neg["error"], "bad_request");
+
+        let ok = transfer.handle_offer(c, s, offer_params("tr_" + hex_encode(random_bytes(8).unwrap()), map("files", good_files, "total", 100), "keep_both", null), now);
+        assert(ok["ok"], "valid offer accepted");
+        assert_eq(ok["state"], "offered");
+        assert_eq(ok["total"], 100);
+        assert_eq(ok["files"][0]["path"], "day-01/a001.mp4");
+        assert_eq(ok["files"][0]["resume_from"], 0);
+        assert_eq(ok["skipped"], []);
+
+        // the same id cannot be offered twice
+        let again = transfer.handle_offer(c, s, offer_params(ok["id"], map("files", good_files, "total", 100), "keep_both", null), now);
+        assert(not again["ok"]);
+        assert_eq(again["error"], "conflict");
+
+        // unknown resume target
+        let ghost = transfer.handle_offer(c, s, offer_params(ids.new_transfer_id(), map("files", good_files, "total", 100), "keep_both", "tr_missing"), now);
+        assert_eq(ghost["error"], "not_found");
+        stop_ctx(c);
+    });
+
+    t.case("conflict naming: keep_both, overwrite, skip", fn(ctx) {
+        let c = setup(ctx, "conflict1", 47981);
+        let s = c["test_sess"];
+        let now = unix_ms();
+        assert_eq(transfer.conflict_name("a001.mp4", 1), "a001 (1).mp4");
+        assert_eq(transfer.conflict_name("a001.mp4", 2), "a001 (2).mp4");
+        assert_eq(transfer.conflict_name("notes", 1), "notes (1)");
+        assert_eq(transfer.conflict_name(".gitignore", 1), ".gitignore (1)");
+        assert_eq(transfer.conflict_name("a001.mp4", 0), "a001.mp4");
+        assert_eq(transfer.conflict_rel("day-01/a001.mp4", 1), "day-01/a001 (1).mp4");
+        assert_eq(transfer.conflict_rel("a001.mp4", 1), "a001 (1).mp4");
+
+        // existing destination files
+        write_bytes_file(path_join(c["dest_root"], "a001.mp4"), bytes("old"));
+        write_bytes_file(path_join(c["dest_root"], "sub/a001.mp4"), bytes("old2"));
+        write_bytes_file(path_join(c["dest_root"], "a001 (1).mp4"), bytes("old3"));
+
+        let files = [
+            map("path", "a001.mp4", "size", 3, "mtime", 0),
+            map("path", "sub/a001.mp4", "size", 4, "mtime", 0),
+            map("path", "fresh.txt", "size", 2, "mtime", 0)
+        ];
+        let m = map("files", files, "total", 9);
+
+        let kb = transfer.handle_offer(c, s, offer_params(ids.new_transfer_id(), m, "keep_both", null), now);
+        assert(kb["ok"]);
+        assert_eq(kb["files"][0]["path"], "a001 (2).mp4");
+        assert_eq(kb["files"][1]["path"], "sub/a001 (1).mp4");
+        assert_eq(kb["files"][2]["path"], "fresh.txt");
+
+        let ow = transfer.handle_offer(c, s, offer_params(ids.new_transfer_id(), m, "overwrite", null), now);
+        assert(ow["ok"]);
+        assert_eq(ow["files"][0]["path"], "a001.mp4");
+        assert_eq(ow["files"][1]["path"], "sub/a001.mp4");
+        assert_eq(ow["skipped"], []);
+
+        let sk = transfer.handle_offer(c, s, offer_params(ids.new_transfer_id(), m, "skip", null), now);
+        assert(sk["ok"]);
+        assert_eq(len(sk["files"]), 1);
+        assert_eq(sk["files"][0]["path"], "fresh.txt");
+        assert_eq(len(sk["skipped"]), 2);
+        assert_eq(sk["skipped"][0]["path"], "a001.mp4");
+        assert_eq(sk["skipped"][1]["path"], "sub/a001.mp4");
+        assert_eq(sk["total"], 2);
+        stop_ctx(c);
+    });
+
+    // ---- live bulk engine ---------------------------------------------------
+
+    t.case("full transfer: offer, accept, chunked TLS, digest check, atomic commit", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "full1", 47982);
+        let s = c["test_sess"];
+        let events = [];
+        c["on_progress"] = fn(p) { events.push(p["params"]); return null; };
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let big = rand_bytes(framing.CHUNK + 12345);
+        let src = make_src(ctx, "full1", [
+            map("path", "a.bin", "data", big),
+            map("path", "sub dir/ünïcode ✓.txt", "data", bytes("hello unicode")),
+            map("path", "empty.bin", "data", bytes([])),
+            map("path", "day-01/a001.mp4", "data", bytes("tiny"))
+        ]);
+        let m = manifest.build_manifest(src);
+        assert(m["ok"]);
+        let tid = ids.new_transfer_id();
+        let off = transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms());
+        assert(off["ok"], "offer ok");
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"], "accept ok");
+        assert(acc["ticket"].starts_with("bt_"));
+        assert_eq(len(acc["ticket"]), 67);
+        assert_eq(acc["chunk"], framing.CHUNK);
+        assert_eq(acc["bulk_port"], 47982);
+        assert_eq(len(acc["files"]), 4);
+
+        let r = bulk.send_bulk("127.0.0.1:47982", CA, tid, acc["ticket"], acc["files"], src, map("timeout_ms", 15000));
+        assert(r["ok"], "transfer done: " + json_write(r));
+        assert_eq(r["state"], "done");
+        assert_eq(r["total"], m["total"]);
+        assert_eq(r["bytes_sent"], m["total"]);
+        assert_eq(len(r["verified"]), 4);
+        // 4 MiB + 12345 => 2 chunks; empty file and tiny file add 0 + 1 chunks
+        assert_eq(r["sent_chunks"], 4);
+
+        // receiver finalized asynchronously after the last VERIFIED
+        assert(wait_state(c, tid, "done", 3000), "receiver plan done");
+        let pv = transfer.plan_view(c, tid);
+        assert_eq(pv["done_bytes"], m["total"]);
+
+        // files landed at their final paths with matching bytes
+        assert_eq(sha256(read_bytes(path_join(c["dest_root"], "a.bin")).unwrap()), sha256(big));
+        assert_eq(hex_encode(read_bytes(path_join(c["dest_root"], "sub dir/ünïcode ✓.txt")).unwrap()), hex_encode(bytes("hello unicode")));
+        assert_eq(file_size(path_join(c["dest_root"], "empty.bin")).unwrap(), 0);
+        assert_eq(hex_encode(read_bytes(path_join(c["dest_root"], "day-01/a001.mp4")).unwrap()), hex_encode(bytes("tiny")));
+
+        // no staging leftovers anywhere in the destination
+        assert_eq(walk_parts(c["dest_root"]), 0);
+        assert(not is_dir(transfer.staging_dir(c["dest_root"], tid)), "staging dir removed");
+
+        // DB state: transfer done, every file done with the sender's root hash
+        let tr = store.get_transfer(c["db"], tid);
+        assert_eq(tr["state"], "done");
+        assert_eq(tr["done"], m["total"]);
+        assert_eq(tr["direction"], "recv");
+        let rows = store.get_files(c["db"], tid);
+        assert_eq(len(rows), 4);
+        let roots = map();
+        for v in r["verified"] { roots[string(v["idx"])] = v["root"]; }
+        for row in rows {
+            assert_eq(row["state"], "done");
+            assert_eq(row["received"], row["size"]);
+            assert_eq(row["root_hash"], roots[string(row["idx"])]);
+        }
+        // audit trail
+        let audit = store.recent_audit(c["db"], 5);
+        assert_eq(audit[0]["action"], "transfer.done");
+
+        // progress events: coalesced, state ends at done with the right totals
+        assert(len(events) >= 2, "progress emitted");
+        let last = events[len(events) - 1];
+        assert_eq(last["state"], "done");
+        assert_eq(last["done"], m["total"]);
+        assert_eq(last["total"], m["total"]);
+        assert_eq(last["files"], 4);
+        assert(last.has("speed"), "speed field");
+        assert(last.has("eta_s"), "eta_s field");
+        // 4 Hz coalescing: a localhost 4 MiB copy finishes well under a second,
+        // so far fewer than one event per chunk are sent.
+        assert(len(events) < 4 * 4 + 6, "events coalesced");
+        stop_ctx(c);
+    });
+
+    t.case("drop after N chunks, re-offer with resume_of, finish without resending prefix", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "resume1", 47983);
+        let s = c["test_sess"];
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let big = rand_bytes(framing.CHUNK * 2 + 5000); // 3 chunks
+        let second = rand_bytes(framing.CHUNK + 100);   // 2 chunks
+        let src = make_src(ctx, "resume1", [
+            map("path", "big.bin", "data", big),
+            map("path", "second.bin", "data", second)
+        ]);
+        let m = manifest.build_manifest(src);
+        let total = m["total"];
+        let tid = ids.new_transfer_id();
+        let off = transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms());
+        assert(off["ok"]);
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"]);
+
+        // Simulate a Wi-Fi drop after 2 acknowledged chunks.
+        let r1 = bulk.send_bulk("127.0.0.1:47983", CA, tid, acc["ticket"], acc["files"], src, map("drop_after", 2, "timeout_ms", 15000));
+        assert(not r1["ok"]);
+        assert_eq(r1["state"], "dropped");
+        assert_eq(r1["sent_chunks"], 2);
+        assert_eq(r1["done_bytes"], framing.CHUNK * 2);
+        assert(wait_state(c, tid, "transferring", 2000) or transfer.plan_view(c, tid)["state"] == "transferring", "plan mid-flight");
+        // staged part holds exactly the acknowledged prefix
+        let part0 = transfer.part_path(c["dest_root"], tid, 0);
+        assert_eq(file_size(part0).unwrap(), framing.CHUNK * 2);
+        assert_eq(len(transfer.read_journal(transfer.journal_path(c["dest_root"], tid, 0))), 2);
+        assert(not file_exists(path_join(c["dest_root"], "big.bin")), "not committed yet");
+        // DB acknowledged offset persisted after each chunk
+        assert_eq(store.get_file(c["db"], tid, 0)["received"], framing.CHUNK * 2);
+
+        // Re-offer with resume_of pointing at the old transfer, fresh id.
+        let new_id = ids.new_transfer_id();
+        let off2 = transfer.handle_offer(c, s, offer_params(new_id, m, "keep_both", tid), unix_ms());
+        assert(off2["ok"], "resume offer ok");
+        assert_eq(off2["id"], tid);
+        assert_eq(off2["resume_of"], tid);
+        assert_eq(off2["files"][0]["resume_from"], framing.CHUNK * 2);
+        assert_eq(off2["files"][1]["resume_from"], 0);
+        assert_eq(len(off2["files"][0]["digests"]), 2);
+        assert_eq(off2["done_bytes"], framing.CHUNK * 2);
+
+        let acc2 = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc2["ok"], "accept after resume");
+        assert(acc2["ticket"] != acc["ticket"], "fresh ticket");
+        assert_eq(acc2["files"][0]["resume_from"], framing.CHUNK * 2);
+        assert_eq(len(acc2["files"][0]["digests"]), 2);
+
+        let r2 = bulk.send_bulk("127.0.0.1:47983", CA, tid, acc2["ticket"], acc2["files"], src, map("timeout_ms", 15000));
+        assert(r2["ok"], "resumed transfer done: " + json_write(r2));
+        assert_eq(r2["state"], "done");
+        // Only the missing suffix crossed the wire: total minus the 2 acked chunks.
+        assert_eq(r2["bytes_sent"], total - framing.CHUNK * 2);
+        assert_eq(r2["sent_chunks"], 3);
+        assert(wait_state(c, tid, "done", 3000), "receiver done");
+        assert_eq(sha256(read_bytes(path_join(c["dest_root"], "big.bin")).unwrap()), sha256(big));
+        assert_eq(sha256(read_bytes(path_join(c["dest_root"], "second.bin")).unwrap()), sha256(second));
+        assert_eq(walk_parts(c["dest_root"]), 0);
+        let tr = store.get_transfer(c["db"], tid);
+        assert_eq(tr["state"], "done");
+        assert_eq(tr["done"], total);
+        // The resumed transfer's root covers old + new chunks.
+        let verified0 = r2["verified"][0];
+        assert_eq(verified0["root"], store.get_file(c["db"], tid, 0)["root_hash"]);
+        stop_ctx(c);
+    });
+
+    t.case("receiver-side drop (YCONNECT_DROP_AFTER / ctx hook) resumes too", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "resume2", 47984);
+        let s = c["test_sess"];
+        c["bulk_drop_after"] = 1;
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let data = rand_bytes(framing.CHUNK * 2 + 777);
+        let src = make_src(ctx, "resume2", [map("path", "clip.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+        let tid = ids.new_transfer_id();
+        let off = transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms());
+        assert(off["ok"]);
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"]);
+
+        // Receiver closes the socket right after ACKing the first chunk.
+        let r1 = bulk.send_bulk("127.0.0.1:47984", CA, tid, acc["ticket"], acc["files"], src, map("timeout_ms", 5000));
+        assert(not r1["ok"]);
+        assert_eq(r1["state"], "dropped");
+        assert_eq(r1["done_bytes"], framing.CHUNK);
+        // wait for the receiver task to notice the closed socket
+        sleep_ms(300);
+        c["bulk_drop_after"] = 0;
+
+        let res = transfer.handle_resume(c, s, map("id", tid), unix_ms());
+        assert(res["ok"], "resume ok: " + json_write(res));
+        assert(res["files"][0]["resume_from"] == framing.CHUNK, "resume_from is the first chunk boundary");
+        assert_eq(len(res["files"][0]["digests"]), 1);
+        let r2 = bulk.send_bulk("127.0.0.1:47984", CA, tid, res["ticket"], res["files"], src, map("timeout_ms", 15000));
+        assert(r2["ok"], "finished after receiver drop: " + json_write(r2));
+        assert_eq(r2["bytes_sent"], len(data) - framing.CHUNK);
+        assert(wait_state(c, tid, "done", 3000), "done");
+        assert_eq(sha256(read_bytes(path_join(c["dest_root"], "clip.bin")).unwrap()), sha256(data));
+        assert_eq(walk_parts(c["dest_root"]), 0);
+        stop_ctx(c);
+    });
+
+    t.case("corrupt chunk triggers chunk_hash_mismatch and is not written", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "corrupt1", 47985);
+        let s = c["test_sess"];
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let data = rand_bytes(1024 * 1024);
+        let src = make_src(ctx, "corrupt1", [map("path", "one.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+        let tid = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms())["ok"]);
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"]);
+
+        let r = bulk.send_bulk("127.0.0.1:47985", CA, tid, acc["ticket"], acc["files"], src, map("corrupt_at", 1, "timeout_ms", 8000));
+        assert(not r["ok"]);
+        assert_eq(r["state"], "failed");
+        assert_eq(r["error"], "chunk_hash_mismatch");
+        assert_eq(r["sent_chunks"], 0);
+        sleep_ms(250);
+        assert(not file_exists(path_join(c["dest_root"], "one.bin")), "nothing committed");
+        assert(not file_exists(transfer.part_path(c["dest_root"], tid, 0)), "rejected chunk not written to disk");
+        assert_eq(store.get_file(c["db"], tid, 0)["received"], 0);
+        assert_eq(len(transfer.read_journal(transfer.journal_path(c["dest_root"], tid, 0))), 0);
+        assert_eq(transfer.plan_view(c, tid)["done_bytes"], 0);
+
+        // Unit level: receive_chunk rejects a digest that does not match data.
+        let plan = c["plans"][tid];
+        let bad_digest = hex_decode(sha256("other bytes"));
+        let uc = bulk.receive_chunk(c, plan, 0, 0, bad_digest, data);
+        assert(not uc["ok"]);
+        assert_eq(uc["error"], "chunk_hash_mismatch");
+        let uc2 = bulk.receive_chunk(c, plan, 0, 0, hex_decode(sha256(data)), data);
+        assert(uc2["ok"], "good chunk accepted directly");
+        assert_eq(uc2["offset"], len(data));
+        stop_ctx(c);
+    });
+
+    t.case("root_hash_mismatch rejects commit and keeps staging; retry completes", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "root1", 47986);
+        let s = c["test_sess"];
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let data = rand_bytes(framing.CHUNK + 4321);
+        let src = make_src(ctx, "root1", [map("path", "verify.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+        let tid = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms())["ok"]);
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"]);
+
+        let r = bulk.send_bulk("127.0.0.1:47986", CA, tid, acc["ticket"], acc["files"], src, map("bad_root", true, "timeout_ms", 8000));
+        assert(not r["ok"]);
+        assert_eq(r["state"], "failed");
+        assert_eq(r["error"], "root_hash_mismatch");
+        sleep_ms(200);
+        assert(not file_exists(path_join(c["dest_root"], "verify.bin")), "not promoted on bad root");
+        let part = transfer.part_path(c["dest_root"], tid, 0);
+        assert_eq(file_size(part).unwrap(), len(data));
+        assert(file_exists(transfer.journal_path(c["dest_root"], tid, 0)), "journal kept for resume");
+        assert_eq(store.get_file(c["db"], tid, 0)["received"], len(data));
+        assert_eq(transfer.plan_view(c, tid)["state"], "transferring");
+
+        // Retry: resume_from == size, all digests already known, sender only
+        // sends COMPLETE and the receiver verifies + commits.
+        let res = transfer.handle_resume(c, s, map("id", tid), unix_ms());
+        assert(res["ok"]);
+        assert_eq(res["files"][0]["resume_from"], len(data));
+        assert_eq(len(res["files"][0]["digests"]), 2);
+        let r2 = bulk.send_bulk("127.0.0.1:47986", CA, tid, res["ticket"], res["files"], src, map("timeout_ms", 8000));
+        assert(r2["ok"], "retry ok: " + json_write(r2));
+        assert_eq(r2["sent_chunks"], 0);
+        assert_eq(r2["bytes_sent"], 0);
+        assert(wait_state(c, tid, "done", 3000), "done");
+        assert_eq(sha256(read_bytes(path_join(c["dest_root"], "verify.bin")).unwrap()), sha256(data));
+        assert_eq(walk_parts(c["dest_root"]), 0);
+        stop_ctx(c);
+    });
+
+    t.case("pause keeps staging and resume finishes", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "pause1", 47987);
+        let s = c["test_sess"];
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let data = rand_bytes(framing.CHUNK * 3 + 100);
+        let src = make_src(ctx, "pause1", [map("path", "movie.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+        let tid = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms())["ok"]);
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"]);
+
+        // Pause the receiver after the first acknowledged chunk.
+        let hook = fn(_idx, _off, n) {
+            if n == 1 {
+                let pr = transfer.handle_pause(c, s, map("id", tid), unix_ms());
+                assert(pr["ok"], "pause accepted");
+                return "pause";
+            }
+            return null;
+        };
+        let r1 = bulk.send_bulk("127.0.0.1:47987", CA, tid, acc["ticket"], acc["files"], src, map("after_ack", hook, "timeout_ms", 8000));
+        assert(not r1["ok"]);
+        assert_eq(r1["state"], "paused");
+        assert_eq(r1["sent_chunks"], 1);
+        sleep_ms(250);
+        let pv = transfer.plan_view(c, tid);
+        assert_eq(pv["state"], "paused");
+        assert_eq(pv["paused"], true);
+        assert_eq(store.get_transfer(c["db"], tid)["state"], "paused");
+        let part = transfer.part_path(c["dest_root"], tid, 0);
+        assert_eq(file_size(part).unwrap(), framing.CHUNK);
+        assert(not file_exists(path_join(c["dest_root"], "movie.bin")), "staging kept, not committed");
+        // accept is refused while paused
+        let blocked = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(not blocked["ok"]);
+        assert_eq(blocked["error"], "conflict");
+
+        let res = transfer.handle_resume(c, s, map("id", tid), unix_ms());
+        assert(res["ok"]);
+        assert_eq(res["files"][0]["resume_from"], framing.CHUNK);
+        assert_eq(len(res["files"][0]["digests"]), 1);
+        let r2 = bulk.send_bulk("127.0.0.1:47987", CA, tid, res["ticket"], res["files"], src, map("timeout_ms", 15000));
+        assert(r2["ok"], "resumed after pause: " + json_write(r2));
+        assert_eq(r2["bytes_sent"], len(data) - framing.CHUNK);
+        assert(wait_state(c, tid, "done", 3000), "done");
+        assert_eq(sha256(read_bytes(path_join(c["dest_root"], "movie.bin")).unwrap()), sha256(data));
+        assert_eq(walk_parts(c["dest_root"]), 0);
+
+        // Receiver-initiated pause while streaming: sender sees F_ERROR paused.
+        let tid2 = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid2, m, "overwrite", null), unix_ms())["ok"]);
+        let acc2 = transfer.handle_accept(c, s, map("id", tid2), unix_ms());
+        assert(acc2["ok"]);
+        assert(transfer.handle_pause(c, s, map("id", tid2), unix_ms())["ok"]);
+        let r3 = bulk.send_bulk("127.0.0.1:47987", CA, tid2, acc2["ticket"], acc2["files"], src, map("timeout_ms", 5000));
+        assert(not r3["ok"]);
+        assert_eq(r3["error"], "paused");
+        assert_eq(r3["sent_chunks"], 0);
+        let res2 = transfer.handle_resume(c, s, map("id", tid2), unix_ms());
+        assert(res2["ok"]);
+        let r4 = bulk.send_bulk("127.0.0.1:47987", CA, tid2, res2["ticket"], res2["files"], src, map("timeout_ms", 15000));
+        assert(r4["ok"], "second pause resumed");
+        assert(wait_state(c, tid2, "done", 3000), "second done");
+        stop_ctx(c);
+    });
+
+    t.case("cancel keeps staging unless cleanup:true; resume after kept cancel", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "cancel1", 47988);
+        let s = c["test_sess"];
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let data = rand_bytes(framing.CHUNK * 2 + 10);
+        let src = make_src(ctx, "cancel1", [map("path", "show.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+        let tid = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms())["ok"]);
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"]);
+
+        let hook = fn(_idx, _off, n) {
+            if n == 1 {
+                let cr = transfer.handle_cancel(c, s, map("id", tid, "cleanup", false), unix_ms());
+                assert(cr["ok"]);
+                return "cancel";
+            }
+            return null;
+        };
+        let r1 = bulk.send_bulk("127.0.0.1:47988", CA, tid, acc["ticket"], acc["files"], src, map("after_ack", hook, "timeout_ms", 8000));
+        assert(not r1["ok"]);
+        assert_eq(r1["state"], "cancelled");
+        sleep_ms(250);
+        let pv = transfer.plan_view(c, tid);
+        assert_eq(pv["state"], "cancelled");
+        assert_eq(store.get_transfer(c["db"], tid)["state"], "cancelled");
+        let part = transfer.part_path(c["dest_root"], tid, 0);
+        assert_eq(file_size(part).unwrap(), framing.CHUNK);
+        assert(not file_exists(path_join(c["dest_root"], "show.bin")));
+
+        // Cancel with cleanup:true deletes staging and blocks resume.
+        let tid2 = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid2, m, "keep_both", null), unix_ms())["ok"]);
+        assert(transfer.handle_accept(c, s, map("id", tid2), unix_ms())["ok"]);
+        let pre = transfer.handle_cancel(c, s, map("id", tid2, "cleanup", true), unix_ms());
+        assert(pre["ok"]);
+        assert_eq(pre["cleanup"], true);
+        assert(not is_dir(transfer.staging_dir(c["dest_root"], tid2)), "staging cleaned");
+        let res2 = transfer.handle_resume(c, s, map("id", tid2), unix_ms());
+        assert(not res2["ok"]);
+        assert_eq(res2["error"], "conflict");
+
+        // Pre-cancelled transfer: sender gets F_ERROR cancelled.
+        let tid3 = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid3, m, "keep_both", null), unix_ms())["ok"]);
+        let acc3 = transfer.handle_accept(c, s, map("id", tid3), unix_ms());
+        assert(acc3["ok"]);
+        assert(transfer.handle_cancel(c, s, map("id", tid3, "cleanup", false), unix_ms())["ok"]);
+        let r3 = bulk.send_bulk("127.0.0.1:47988", CA, tid3, acc3["ticket"], acc3["files"], src, map("timeout_ms", 5000));
+        assert(not r3["ok"]);
+        assert_eq(r3["error"], "cancelled");
+
+        // Kept-staging cancel can be resumed and finished.
+        let res = transfer.handle_resume(c, s, map("id", tid), unix_ms());
+        assert(res["ok"], "resume after kept cancel");
+        assert_eq(res["files"][0]["resume_from"], framing.CHUNK);
+        let r2 = bulk.send_bulk("127.0.0.1:47988", CA, tid, res["ticket"], res["files"], src, map("timeout_ms", 15000));
+        assert(r2["ok"], "finished after cancel-resume");
+        assert(wait_state(c, tid, "done", 3000), "done");
+        assert_eq(sha256(read_bytes(path_join(c["dest_root"], "show.bin")).unwrap()), sha256(data));
+        assert_eq(walk_parts(c["dest_root"]), 0);
+        stop_ctx(c);
+    });
+
+    t.case("expired, reused, and mismatched bulk tickets are rejected", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "ticket1", 47989);
+        let s = c["test_sess"];
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let data = rand_bytes(4096);
+        let src = make_src(ctx, "ticket1", [map("path", "t.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+
+        // 1. expired ticket
+        c["ticket_ttl_ms"] = 120;
+        let tid = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms())["ok"]);
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"]);
+        sleep_ms(260);
+        let rexp = bulk.send_bulk("127.0.0.1:47989", CA, tid, acc["ticket"], acc["files"], src, map("timeout_ms", 5000));
+        assert(not rexp["ok"]);
+        assert_eq(rexp["error"], "ticket_expired");
+        assert_eq(rexp["sent_chunks"], 0);
+        assert_eq(transfer.plan_view(c, tid)["done_bytes"], 0);
+
+        // 2. reused ticket: first use succeeds, second is refused
+        c["ticket_ttl_ms"] = 30000;
+        let res = transfer.handle_resume(c, s, map("id", tid), unix_ms());
+        assert(res["ok"], "resume issues a fresh ticket");
+        assert(res["ticket"] != acc["ticket"]);
+        let r1 = bulk.send_bulk("127.0.0.1:47989", CA, tid, res["ticket"], res["files"], src, map("timeout_ms", 8000));
+        assert(r1["ok"], "first use ok");
+        assert(wait_state(c, tid, "done", 3000), "done");
+        let reuse = bulk.send_bulk("127.0.0.1:47989", CA, tid, res["ticket"], res["files"], src, map("timeout_ms", 5000));
+        assert(not reuse["ok"]);
+        assert_eq(reuse["error"], "ticket_invalid");
+
+        // 3. ticket bound to a different transfer id
+        let tid_a = ids.new_transfer_id();
+        let tid_b = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid_a, m, "keep_both", null), unix_ms())["ok"]);
+        assert(transfer.handle_offer(c, s, offer_params(tid_b, m, "keep_both", null), unix_ms())["ok"]);
+        let acc_a = transfer.handle_accept(c, s, map("id", tid_a), unix_ms());
+        let acc_b = transfer.handle_accept(c, s, map("id", tid_b), unix_ms());
+        assert(acc_a["ok"] and acc_b["ok"]);
+        let swapped = bulk.send_bulk("127.0.0.1:47989", CA, tid_b, acc_a["ticket"], acc_a["files"], src, map("timeout_ms", 5000));
+        assert(not swapped["ok"]);
+        assert_eq(swapped["error"], "ticket_invalid");
+        // and the untouched ticket still works for its own transfer
+        let okb = bulk.send_bulk("127.0.0.1:47989", CA, tid_b, acc_b["ticket"], acc_b["files"], src, map("timeout_ms", 8000));
+        assert(okb["ok"], "valid ticket still usable: " + json_write(okb));
+        assert(wait_state(c, tid_b, "done", 3000), "b done");
+        stop_ctx(c);
+    });
+
+    t.case("resume requires the same manifest and destination", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "resumecheck1", 47990);
+        let s = c["test_sess"];
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+        let data = rand_bytes(framing.CHUNK + 50);
+        let src = make_src(ctx, "resumecheck1", [map("path", "f.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+        let tid = ids.new_transfer_id();
+        assert(transfer.handle_offer(c, s, offer_params(tid, m, "keep_both", null), unix_ms())["ok"]);
+        let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+        assert(acc["ok"]);
+        let r1 = bulk.send_bulk("127.0.0.1:47990", CA, tid, acc["ticket"], acc["files"], src, map("drop_after", 1, "timeout_ms", 8000));
+        assert_eq(r1["state"], "dropped");
+        sleep_ms(250);
+
+        // changed size => conflict
+        let changed = map("files", [map("path", "f.bin", "size", len(data) + 1, "mtime", 0)], "total", len(data) + 1);
+        let off_bad = transfer.handle_offer(c, s, offer_params(ids.new_transfer_id(), changed, "keep_both", tid), unix_ms());
+        assert(not off_bad["ok"]);
+        assert_eq(off_bad["error"], "conflict");
+        // extra file => conflict
+        let extra = map("files", [
+            map("path", "f.bin", "size", len(data), "mtime", 0),
+            map("path", "g.bin", "size", 1, "mtime", 0)
+        ], "total", len(data) + 1);
+        let off_extra = transfer.handle_offer(c, s, offer_params(ids.new_transfer_id(), extra, "keep_both", tid), unix_ms());
+        assert_eq(off_extra["error"], "conflict");
+        // other device cannot resume or control the transfer
+        let other = sessions.new_session("dev_other", "files", 0, "wss", unix_ms());
+        let off_other = transfer.handle_offer(c, other, offer_params(ids.new_transfer_id(), m, "keep_both", tid), unix_ms());
+        assert(not off_other["ok"]);
+        let pause_other = transfer.handle_pause(c, other, map("id", tid), unix_ms());
+        assert(not pause_other["ok"]);
+        assert_eq(pause_other["error"], "conflict");
+        stop_ctx(c);
+    });
+
+    t.case("rpc dispatch wires transfer + fs methods with the files scope", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = setup(ctx, "rpcx1", 47991);
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+        let env = gateway.make_env(c);
+        let now = unix_ms();
+        let files_sess = sessions.new_session("dev_phone", "files", 0, "wss", now);
+        let nofiles = sessions.new_session("dev_phone", "", 0, "wss", now);
+        let data = rand_bytes(2048);
+        let src = make_src(ctx, "rpcx1", [map("path", "rpc.bin", "data", data)]);
+        let m = manifest.build_manifest(src);
+
+        // scope guard applies to the new methods
+        let denied = proto.decode_msg(rpc.dispatch(nofiles, map("id", "1", "method", "transfer.offer", "params", offer_params(ids.new_transfer_id(), m, "keep_both", null)), env, now));
+        assert_eq(denied["error"]["code"], "scope_denied");
+        let denied_fs = proto.decode_msg(rpc.dispatch(nofiles, map("id", "2", "method", "fs.list", "params", map("path", "")), env, now));
+        assert_eq(denied_fs["error"]["code"], "scope_denied");
+
+        let tid = ids.new_transfer_id();
+        let off = proto.decode_msg(rpc.dispatch(files_sess, map("id", "3", "method", "transfer.offer", "params", offer_params(tid, m, "keep_both", null)), env, now));
+        assert(off.has("result"), "offer result envelope");
+        assert(off["result"]["ok"], "offer ok over rpc");
+        let acc = proto.decode_msg(rpc.dispatch(files_sess, map("id", "4", "method", "transfer.accept", "params", map("id", tid)), env, now));
+        assert(acc["result"]["ok"]);
+        let r = bulk.send_bulk("127.0.0.1:47991", CA, tid, acc["result"]["ticket"], acc["result"]["files"], src, map("timeout_ms", 8000));
+        assert(r["ok"], "transfer over rpc-accepted plan: " + json_write(r));
+        assert(wait_state(c, tid, "done", 3000), "done");
+
+        // fs.mkdir / fs.list inside the shared inbox root
+        let mk = proto.decode_msg(rpc.dispatch(files_sess, map("id", "5", "method", "fs.mkdir", "params", map("path", "docs/sub")), env, now));
+        assert(mk["result"]["ok"]);
+        assert(mk["result"]["created"] == true);
+        assert(is_dir(path_join(c["dest_root"], "docs/sub")), "folder created");
+        let mk2 = proto.decode_msg(rpc.dispatch(files_sess, map("id", "6", "method", "fs.mkdir", "params", map("path", "docs/sub")), env, now));
+        assert(mk2["result"]["ok"]);
+        assert(mk2["result"]["created"] == false);
+        let ls = proto.decode_msg(rpc.dispatch(files_sess, map("id", "7", "method", "fs.list", "params", map("path", "")), env, now));
+        assert(ls["result"]["ok"]);
+        let names = [];
+        for e in ls["result"]["entries"] { names.push(e["name"]); }
+        assert(names.contains("rpc.bin"), "transferred file listed");
+        assert(names.contains("docs"), "new folder listed");
+        let ls2 = proto.decode_msg(rpc.dispatch(files_sess, map("id", "8", "method", "fs.list", "params", map("path", "docs")), env, now));
+        assert_eq(ls2["result"]["entries"][0]["name"], "sub");
+        assert_eq(ls2["result"]["entries"][0]["is_dir"], true);
+        let bad = proto.decode_msg(rpc.dispatch(files_sess, map("id", "9", "method", "fs.list", "params", map("path", "../")), env, now));
+        assert_eq(bad["result"]["ok"], false);
+        let bad_mk = proto.decode_msg(rpc.dispatch(files_sess, map("id", "10", "method", "fs.mkdir", "params", map("path", "../escape")), env, now));
+        assert_eq(bad_mk["result"]["ok"], false);
+        let missing = proto.decode_msg(rpc.dispatch(files_sess, map("id", "11", "method", "transfer.accept", "params", map("id", "tr_missing")), env, now));
+        assert_eq(missing["result"]["ok"], false);
+        assert_eq(missing["result"]["error"], "not_found");
+        stop_ctx(c);
+    });
+
+    let bad = t.done();
+    if bad != 0 { return 1; }
+    return 0;
+}

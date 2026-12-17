@@ -1,0 +1,26 @@
+// IDs, tickets, and fingerprints.
+// UUID v4 for transfer/session/device IDs; 32 OS-random bytes for tickets.
+// Never use random_int for secrets (non-cryptographic xorshift PRNG).
+
+import "uuid" as uuid;
+
+public fn new_transfer_id() -> string { return "tr_" + uuid.uuid_v4(); }
+public fn new_session_id() -> string  { return "s_" + uuid.uuid_v4(); }
+public fn new_device_id() -> string   { return "dev_" + uuid.uuid_v4(); }
+public fn new_pending_id() -> string  { return "pend_" + uuid.uuid_v4(); }
+public fn new_ticket() -> string       { return "bt_" + hex_encode(random_bytes(32).unwrap()); }
+
+public fn fingerprint(pub_hex: string) -> string {
+    return sha256(pub_hex);
+}
+
+// First 16 hex chars of the fingerprint, grouped as 9F:2A:...:C4 for the UI.
+public fn fingerprint_groups(pub_hex: string) -> string {
+    let h = fingerprint(pub_hex).upper();
+    let out = "";
+    for i in 0..8 {
+        if i > 0 { out = out + ":"; }
+        out = out + h.slice(i * 2, i * 2 + 2);
+    }
+    return out;
+}

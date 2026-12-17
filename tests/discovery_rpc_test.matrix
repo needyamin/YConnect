@@ -1,0 +1,659 @@
+// Discovery beacons, RPC scope guard, sessions, and live gateway tests.
+// Run: spid3r run tests/discovery_rpc_test.matrix
+
+import "testkit";
+import "src/core/ids.matrix" as ids;
+import "src/core/protocol.matrix" as proto;
+import "src/gui/actions.matrix" as actions;
+import "src/node/discovery.matrix" as discovery;
+import "src/node/gateway.matrix" as gateway;
+import "src/node/pairing.matrix" as pairing;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+
+fn new_kp() -> map {
+    return ed25519_keypair(hex_encode(random_bytes(32).unwrap()));
+}
+
+fn is_hex_len(s: string, n: int) -> bool {
+    if len(s) != n { return false; }
+    for ch in s.chars() {
+        if not "0123456789abcdef".contains(ch) { return false; }
+    }
+    return true;
+}
+
+fn test_ctx(ctx, name: string, ws_port: int) -> map {
+    let c = actions.make_ctx(path_join(ctx["dir"], name));
+    c["ws_port"] = ws_port;
+    return c;
+}
+
+fn seed_device(c: map, id: string, name: string, scopes: list) -> map {
+    let kp = new_kp();
+    let d = store.add_device(c["db"], id, name, "android", kp["public"], scopes, null, 1000);
+    d["_secret"] = kp["secret"];
+    return d;
+}
+
+fn hello_and_auth(ws, device_id: string, secret: string) -> map {
+    let hm = ws_recv(ws);
+    if hm.is_err() { return map("ok", false, "stage", "hello", "detail", string(hm.unwrap_err())); }
+    let raw = hm.unwrap();
+    if raw == null { return map("ok", false, "stage", "hello", "detail", "closed"); }
+    let hello = proto.decode_msg(string(raw));
+    if not hello.has("params") or not hello["params"].has("nonce") {
+        return map("ok", false, "stage", "hello", "detail", string(raw));
+    }
+    let nonce = hello["params"]["nonce"];
+    let sig = ed25519_sign(secret, nonce);
+    let req = json_write(map("id", "1", "method", "auth.response", "params", map("device", device_id, "sig", sig)));
+    if ws_send(ws, req).is_err() { return map("ok", false, "stage", "send"); }
+    let rm = ws_recv(ws);
+    if rm.is_err() { return map("ok", false, "stage", "auth", "detail", string(rm.unwrap_err())); }
+    let raw2 = rm.unwrap();
+    if raw2 == null { return map("ok", false, "stage", "auth", "detail", "closed"); }
+    let res = proto.decode_msg(string(raw2));
+    return map("ok", res.has("result"), "hello", hello, "response", res);
+}
+
+fn rpc_call(ws, id: string, method: string, params) -> map {
+    let req = json_write(map("id", id, "method", method, "params", params));
+    if ws_send(ws, req).is_err() { return map("_closed", true, "detail", "send failed"); }
+    let m = ws_recv(ws);
+    if m.is_err() { return map("_closed", true, "detail", string(m.unwrap_err())); }
+    let raw = m.unwrap();
+    if raw == null { return map("_closed", true, "detail", "closed"); }
+    return proto.decode_msg(string(raw));
+}
+
+fn main() {
+    // ---- discovery ---------------------------------------------------------
+
+    let td = test_suite("discovery");
+
+    td.case("beacon round-trips and carries node info", fn(ctx) {
+        let kp = new_kp();
+        let pkt = discovery.make_beacon(kp["public"], "Studio-PC", kp["secret"]);
+        let b = discovery.verify_beacon(pkt, kp["public"]);
+        assert(not b.has("_invalid"), "beacon verifies");
+        assert_eq(b["v"], 1);
+        assert_eq(b["node"], kp["public"]);
+        assert_eq(b["name"], "Studio-PC");
+        assert_eq(b["os"], os_name());
+        assert_eq(b["port"], 47800);
+        assert_eq(b["ws_port"], 47802);
+        assert(is_hex_len(b["nonce"], 32), "nonce is 16 bytes hex");
+        assert_eq(discovery.BEACON_PORT, 47810);
+        assert_eq(discovery.MULTICAST_GROUP, "239.255.42.99");
+    });
+
+    td.case("tampered beacon fails verification", fn(ctx) {
+        let kp = new_kp();
+        let pkt = discovery.make_beacon(kp["public"], "Studio-PC", kp["secret"]);
+        let renamed = pkt.replace("Studio-PC", "Studio-PX");
+        assert(renamed != pkt, "packet changed");
+        assert(discovery.verify_beacon(renamed, kp["public"]).has("_invalid"), "renamed beacon rejected");
+        let bad_sig = pkt.slice(0, len(pkt) - 2) + "00";
+        assert(discovery.verify_beacon(bad_sig, kp["public"]).has("_invalid"), "bad signature rejected");
+    });
+
+    td.case("beacon signed by another key fails", fn(ctx) {
+        let kp = new_kp();
+        let other = new_kp();
+        let pkt = discovery.make_beacon(kp["public"], "Studio-PC", kp["secret"]);
+        assert(discovery.verify_beacon(pkt, other["public"]).has("_invalid"));
+    });
+
+    td.case("malformed or foreign packets are invalid", fn(ctx) {
+        let kp = new_kp();
+        for bad in ["", "{oops", "[]", "{}", "null", "{\"beacon\":123,\"sig\":\"ab\"}",
+            "{\"beacon\":\"{}\",\"sig\":\"00\"}", "{\"beacon\":\"not json\",\"sig\":\"00\"}"] {
+            assert(discovery.verify_beacon(bad, kp["public"]).has("_invalid"), "should reject: " + bad);
+        }
+    });
+
+    td.case("accept_beacon enforces self and pinned keys", fn(ctx) {
+        let kp = new_kp();
+        let other = new_kp();
+        let pkt = discovery.make_beacon(kp["public"], "Studio-PC", kp["secret"]);
+        let own = discovery.accept_beacon(pkt, kp["public"], [kp["public"]], 100);
+        assert(not own["ok"]);
+        assert_eq(own["reason"], "self");
+        let ok = discovery.accept_beacon(pkt, other["public"], [other["public"], kp["public"]], 100);
+        assert(ok["ok"]);
+        assert_eq(ok["pub"], kp["public"]);
+        assert_eq(ok["beacon"]["name"], "Studio-PC");
+        assert_eq(ok["seen_at"], 100);
+        let unknown = discovery.accept_beacon(pkt, other["public"], [other["public"]], 100);
+        assert(not unknown["ok"]);
+        assert_eq(unknown["reason"], "unknown");
+        let tampered = discovery.accept_beacon(pkt.replace("Studio-PC", "Evil-PC"), other["public"], [kp["public"]], 100);
+        assert(not tampered["ok"]);
+        let junk = discovery.accept_beacon("garbage", other["public"], [kp["public"]], 100);
+        assert_eq(junk["reason"], "invalid");
+    });
+
+    td.case("peer registry tracks freshness", fn(ctx) {
+        let kp = new_kp();
+        let pkt = discovery.make_beacon(kp["public"], "Studio-PC", kp["secret"]);
+        let b = discovery.verify_beacon(pkt, kp["public"]);
+        let peer = discovery.peer_from_beacon(b, kp["public"], "192.168.0.20", 10000);
+        assert(discovery.peer_online(peer, 10000));
+        assert(discovery.peer_online(peer, 10000 + discovery.BEACON_TTL_MS));
+        assert(not discovery.peer_online(peer, 10000 + discovery.BEACON_TTL_MS + 1));
+        assert(not discovery.peer_online(null, 10000));
+        let peers = map();
+        peers["n1"] = peer;
+        peers["n2"] = discovery.peer_from_beacon(b, kp["public"], "192.168.0.21", 0);
+        let live = discovery.list_peers(peers, 16000);
+        assert_eq(len(live), 1);
+        assert_eq(live[0]["addr"], "192.168.0.20");
+        assert_eq(len(discovery.list_peers(peers, 11000)), 2);
+    });
+
+
+    td.case("discovery loop receives, verifies and records a peer beacon", fn(ctx) {
+        let c = test_ctx(ctx, "disc1", 47920);
+        let peer = new_kp();
+        store.add_device(c["db"], "dev_peer", "Peer-PC", "android", peer["public"], ["files"], null, 1000);
+        let own = c["identity"];
+        c["stop"] = false;
+        let runner = spawn fn() {
+            discovery.discovery_loop(c, own);
+            return null;
+        };
+        sleep_ms(250);
+        let tx = udp_bind("0.0.0.0:0").unwrap();
+        // valid beacon from a pinned device
+        let pkt = discovery.make_beacon(peer["public"], "Peer-PC", peer["secret"]);
+        udp_send_to(tx, "127.0.0.1:47810", pkt);
+        let waited = 0;
+        while not c["peers"].has(peer["public"]) and waited < 3000 {
+            sleep_ms(100);
+            waited = waited + 100;
+        }
+        assert(c["peers"].has(peer["public"]), "peer beacon recorded");
+        assert_eq(c["peers"][peer["public"]]["name"], "Peer-PC");
+        assert_eq(c["peers"][peer["public"]]["addr"], "127.0.0.1");
+        assert_eq(c["peers"][peer["public"]]["ws_port"], 47802);
+        // tampered beacon from a pinned device is dropped
+        udp_send_to(tx, "127.0.0.1:47810", pkt.replace("Peer-PC", "Evil-PC"));
+        // beacon from an unknown signer is dropped
+        let stranger = new_kp();
+        udp_send_to(tx, "127.0.0.1:47810", discovery.make_beacon(stranger["public"], "Stranger", stranger["secret"]));
+        sleep_ms(900);
+        assert(not c["peers"].has(stranger["public"]), "unknown signer dropped");
+        assert_eq(c["peers"][peer["public"]]["name"], "Peer-PC");
+        assert_eq(len(discovery.list_peers(c["peers"], unix_ms())), 1);
+        udp_close(tx);
+        c["stop"] = true;
+        sleep_ms(700);
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- rpc ---------------------------------------------------------------
+
+    let tr = test_suite("rpc");
+
+    tr.case("required_scope maps the v1 method table", fn(ctx) {
+        assert_eq(rpc.required_scope("system.hello"), "");
+        assert_eq(rpc.required_scope("system.info"), "");
+        assert_eq(rpc.required_scope("pair.begin"), "");
+        assert_eq(rpc.required_scope("auth.response"), "");
+        assert_eq(rpc.required_scope("device.list"), "files");
+        assert_eq(rpc.required_scope("transfer.offer"), "files");
+        assert_eq(rpc.required_scope("transfer.accept"), "files");
+        assert_eq(rpc.required_scope("fs.list"), "files");
+        assert_eq(rpc.required_scope("fs.mkdir"), "files");
+        assert_eq(rpc.required_scope("remote.start"), "remote");
+        assert_eq(rpc.required_scope("remote.stop"), "remote");
+        assert_eq(rpc.required_scope("input.event"), "remote");
+        assert_eq(rpc.required_scope("clipboard.set"), "remote");
+        assert_eq(rpc.required_scope("screen.start"), "screen_view");
+        assert_eq(rpc.required_scope("screen.stop"), "screen_view");
+        assert_eq(rpc.required_scope("power.request"), "power");
+        assert_eq(rpc.required_scope("power.cancel"), "power");
+        assert_eq(rpc.required_scope("power.wol"), "power");
+        assert_eq(rpc.required_scope("pair.open"), "admin");
+        assert_eq(rpc.required_scope("pair.allow"), "admin");
+        assert_eq(rpc.required_scope("pair.cancel"), "admin");
+        assert_eq(rpc.required_scope("device.revoke"), "admin");
+        assert_eq(rpc.required_scope("settings.set"), "admin");
+        assert_eq(rpc.required_scope("settings.get"), "admin");
+        assert_eq(rpc.required_scope("nope.nope"), "");
+    });
+
+    tr.case("dispatch returns ok envelopes for allowed methods", fn(ctx) {
+        let c = test_ctx(ctx, "rpc1", 47900);
+        seed_device(c, "dev_a", "Phone A", ["files", "power"]);
+        let now = unix_ms();
+        let sess = sessions.new_session("dev_a", "files,power", 0, "ws", now);
+        let env = gateway.make_env(c);
+        let info = proto.decode_msg(rpc.dispatch(sess, map("id", "1", "method", "system.info", "params", map()), env, now));
+        assert_eq(info["id"], "1");
+        assert(not info.has("error"), "no error");
+        assert_eq(info["result"]["device_id"], "dev_a");
+        assert_eq(info["result"]["os"], os_name());
+        assert_eq(info["result"]["scopes"], ["files", "power"]);
+
+        let list = proto.decode_msg(rpc.dispatch(sess, map("id", "2", "method", "device.list"), env, now));
+        assert_eq(len(list["result"]["devices"]), 1);
+        assert_eq(list["result"]["devices"][0]["id"], "dev_a");
+
+        let hello = proto.decode_msg(rpc.dispatch(sess, map("id", "3", "method", "system.hello"), env, now));
+        assert_eq(hello["result"]["proto"], 1);
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("scope_denied for power without power scope", fn(ctx) {
+        let c = test_ctx(ctx, "rpc2", 47901);
+        seed_device(c, "dev_a", "Phone A", ["files"]);
+        let now = unix_ms();
+        let sess = sessions.new_session("dev_a", "files", 0, "ws", now);
+        let env = gateway.make_env(c);
+        let r = proto.decode_msg(rpc.dispatch(sess, map("id", "1", "method", "power.request", "params", map("action", "shutdown")), env, now));
+        assert(r.has("error"), "error envelope");
+        assert(not r.has("result"));
+        assert_eq(r["error"]["code"], "scope_denied");
+        assert(r["error"]["hint"].contains("power"));
+        let r2 = proto.decode_msg(rpc.dispatch(sess, map("id", "2", "method", "remote.start"), env, now));
+        assert_eq(r2["error"]["code"], "scope_denied");
+        let r3 = proto.decode_msg(rpc.dispatch(sess, map("id", "3", "method", "screen.start"), env, now));
+        assert_eq(r3["error"]["code"], "scope_denied");
+        // Scope names are matched exactly: "files" must not satisfy "power".
+        let sess2 = sessions.new_session("dev_a", "filesx", 0, "ws", now);
+        let r4 = proto.decode_msg(rpc.dispatch(sess2, map("id", "4", "method", "device.list"), env, now));
+        assert_eq(r4["error"]["code"], "scope_denied");
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("unknown method is not_found", fn(ctx) {
+        let c = test_ctx(ctx, "rpc3", 47902);
+        seed_device(c, "dev_a", "Phone A", ["files", "power"]);
+        let now = unix_ms();
+        let sess = sessions.new_session("dev_a", "files,power", 0, "ws", now);
+        let env = gateway.make_env(c);
+        let r = proto.decode_msg(rpc.dispatch(sess, map("id", "9", "method", "nope.nope"), env, now));
+        assert_eq(r["error"]["code"], "not_found");
+        assert(r["error"]["hint"].contains("nope.nope"));
+        // power.request passes the scope guard but has no handler until Phase 8.
+        let r2 = proto.decode_msg(rpc.dispatch(sess, map("id", "10", "method", "power.request"), env, now));
+        assert_eq(r2["error"]["code"], "not_found");
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("expired or inactive session cannot dispatch", fn(ctx) {
+        let c = test_ctx(ctx, "rpc4", 47903);
+        seed_device(c, "dev_a", "Phone A", ["files"]);
+        let env = gateway.make_env(c);
+        let now = unix_ms();
+        let stale = sessions.new_session("dev_a", "files", 0, "ws", now - sessions.SESSION_IDLE_MS);
+        let r = proto.decode_msg(rpc.dispatch(stale, map("id", "1", "method", "system.info"), env, now));
+        assert_eq(r["error"]["code"], "token_expired");
+        let fresh = sessions.new_session("dev_a", "files", 0, "ws", now);
+        fresh["active"] = false;
+        let r2 = proto.decode_msg(rpc.dispatch(fresh, map("id", "2", "method", "system.info"), env, now));
+        assert_eq(r2["error"]["code"], "auth_failed");
+        let r3 = proto.decode_msg(rpc.dispatch(null, map("id", "3", "method", "system.info"), env, now));
+        assert_eq(r3["error"]["code"], "auth_failed");
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("bad messages are bad_request", fn(ctx) {
+        let c = test_ctx(ctx, "rpc5", 47904);
+        seed_device(c, "dev_a", "Phone A", ["files"]);
+        let now = unix_ms();
+        let sess = sessions.new_session("dev_a", "files", 0, "ws", now);
+        let env = gateway.make_env(c);
+        let r = proto.decode_msg(rpc.dispatch(sess, map("id", "1"), env, now));
+        assert_eq(r["error"]["code"], "bad_request");
+        let r2 = proto.decode_msg(rpc.dispatch(sess, map("id", "2", "method", 7), env, now));
+        assert_eq(r2["error"]["code"], "bad_request");
+        assert_eq(r2["id"], "2");
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("settings require admin and persist", fn(ctx) {
+        let c = test_ctx(ctx, "rpc6", 47905);
+        seed_device(c, "dev_files", "Files Phone", ["files"]);
+        seed_device(c, "dev_admin", "PC Peer", ["files", "admin"]);
+        let now = unix_ms();
+        let files_sess = sessions.new_session("dev_files", "files", 0, "ws", now);
+        let admin_sess = sessions.new_session("dev_admin", "files,admin", 0, "ws", now);
+        let env = gateway.make_env(c);
+
+        let denied = proto.decode_msg(rpc.dispatch(files_sess, map("id", "1", "method", "settings.set", "params", map("key", "trusted_lan", "value", "on")), env, now));
+        assert_eq(denied["error"]["code"], "scope_denied");
+        assert_eq(store.get_setting(c["db"], "trusted_lan", "off"), "off");
+
+        let set = proto.decode_msg(rpc.dispatch(admin_sess, map("id", "2", "method", "settings.set", "params", map("key", "trusted_lan", "value", "on")), env, now));
+        assert_eq(set["result"]["ok"], true);
+        assert_eq(store.get_setting(c["db"], "trusted_lan", "off"), "on");
+
+        let got = proto.decode_msg(rpc.dispatch(admin_sess, map("id", "3", "method", "settings.get", "params", map("key", "trusted_lan")), env, now));
+        assert_eq(got["result"]["value"], "on");
+        let bad = proto.decode_msg(rpc.dispatch(admin_sess, map("id", "4", "method", "settings.set", "params", map("value", "x")), env, now));
+        assert_eq(bad["result"]["ok"], false);
+        assert_eq(bad["result"]["error"], "bad_request");
+        let db = c["db"];
+        db.close();
+    });
+
+    tr.case("device.revoke revokes and notifies the session layer", fn(ctx) {
+        let c = test_ctx(ctx, "rpc7", 47906);
+        seed_device(c, "dev_files", "Files Phone", ["files"]);
+        seed_device(c, "dev_admin", "PC Peer", ["files", "admin"]);
+        let now = unix_ms();
+        let admin_sess = sessions.new_session("dev_admin", "files,admin", 0, "ws", now);
+        let env = gateway.make_env(c);
+        let revoked_ids = [];
+        env["revoke_sessions"] = fn(device_id) { revoked_ids.push(device_id); return 1; };
+
+        let denied = proto.decode_msg(rpc.dispatch(sessions.new_session("dev_files", "files", 0, "ws", now), map("id", "1", "method", "device.revoke", "params", map("device", "dev_files")), env, now));
+        assert_eq(denied["error"]["code"], "scope_denied");
+
+        let ok = proto.decode_msg(rpc.dispatch(admin_sess, map("id", "2", "method", "device.revoke", "params", map("device", "dev_files")), env, now));
+        assert_eq(ok["result"]["ok"], true);
+        assert_eq(ok["result"]["device"], "dev_files");
+        assert_eq(store.get_device(c["db"], "dev_files")["revoked"], 1);
+        assert_eq(len(revoked_ids), 1);
+        assert_eq(revoked_ids[0], "dev_files");
+        let audit = store.recent_audit(c["db"], 5);
+        assert_eq(audit[0]["action"], "device.revoke");
+
+        let missing = proto.decode_msg(rpc.dispatch(admin_sess, map("id", "3", "method", "device.revoke", "params", map("device", "dev_ghost")), env, now));
+        assert_eq(missing["result"]["ok"], false);
+        assert_eq(missing["result"]["error"], "not_found");
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- sessions ----------------------------------------------------------
+
+    let ts = test_suite("sessions");
+
+    ts.case("new session record and idle expiry", fn(ctx) {
+        let c = test_ctx(ctx, "sess1", 47907);
+        let s = sessions.new_session("dev_a", "files,power", 42, "wss", 1000);
+        assert(s["id"].starts_with("s_"));
+        assert_eq(s["device_id"], "dev_a");
+        assert_eq(s["scopes"], "files,power");
+        assert_eq(s["conn"], 42);
+        assert_eq(s["kind"], "wss");
+        assert_eq(s["created_at"], 1000);
+        assert_eq(s["last_seen"], 1000);
+        assert_eq(s["active"], true);
+        assert(sessions.session_live(s, 1000));
+        assert(sessions.session_live(s, 1000 + sessions.SESSION_IDLE_MS - 1));
+        assert(not sessions.session_live(s, 1000 + sessions.SESSION_IDLE_MS));
+        s["active"] = false;
+        assert(not sessions.session_live(s, 1000));
+        assert(not sessions.session_live(null, 1000));
+        let db = c["db"];
+        db.close();
+    });
+
+    ts.case("session cap evicts the oldest per device", fn(ctx) {
+        let c = test_ctx(ctx, "sess2", 47908);
+        let s1 = sessions.new_session("dev_a", "files", 1, "ws", 1);
+        let s2 = sessions.new_session("dev_a", "files", 2, "ws", 2);
+        let s3 = sessions.new_session("dev_a", "files", 3, "ws", 3);
+        let other = sessions.new_session("dev_b", "files", 4, "ws", 1);
+        assert_eq(len(sessions.sessions_add(c, s1)), 0);
+        assert_eq(len(sessions.sessions_add(c, s2)), 0);
+        assert_eq(len(sessions.sessions_add(c, s3)), 0);
+        assert_eq(len(sessions.sessions_add(c, other)), 0);
+        assert_eq(sessions.sessions_count(c), 4);
+        let s4 = sessions.new_session("dev_a", "files", 5, "ws", 4);
+        let evicted = sessions.sessions_add(c, s4);
+        assert_eq(len(evicted), 1);
+        assert_eq(evicted[0]["id"], s1["id"]);
+        assert_eq(s1["active"], false);
+        assert_eq(sessions.sessions_count(c), 4);
+        assert(sessions.sessions_get(c, s1["id"]) == null);
+        assert(sessions.sessions_get(c, s4["id"]) != null);
+        assert(sessions.sessions_get(c, other["id"]) != null);
+        assert_eq(len(sessions.sessions_for_device(c, "dev_a")), 3);
+        let db = c["db"];
+        db.close();
+    });
+
+    ts.case("touch, expire and revoke maintain the registry", fn(ctx) {
+        let c = test_ctx(ctx, "sess3", 47909);
+        let now = 5000000;
+        let stale = sessions.new_session("dev_a", "files", 1, "ws", now);
+        let fresh = sessions.new_session("dev_a", "files", 2, "ws", now + 1000);
+        let other = sessions.new_session("dev_b", "files", 3, "ws", now + 1000);
+        sessions.sessions_add(c, stale);
+        sessions.sessions_add(c, fresh);
+        sessions.sessions_add(c, other);
+        assert(sessions.sessions_touch(c, fresh["id"], now + 2000));
+        assert(not sessions.sessions_touch(c, "s_missing", now));
+        assert_eq(sessions.sessions_get(c, fresh["id"])["last_seen"], now + 2000);
+
+        let expired = sessions.sessions_expire(c, now + sessions.SESSION_IDLE_MS + 1);
+        assert_eq(len(expired), 1);
+        assert_eq(expired[0]["id"], stale["id"]);
+        assert(sessions.sessions_get(c, stale["id"]) == null);
+        assert(sessions.sessions_get(c, fresh["id"]) != null);
+
+        let revoked = sessions.sessions_revoke_device(c, "dev_a");
+        assert_eq(len(revoked), 1);
+        assert_eq(revoked[0]["id"], fresh["id"]);
+        assert_eq(fresh["active"], false);
+        assert_eq(len(sessions.sessions_for_device(c, "dev_a")), 0);
+        assert(sessions.sessions_get(c, other["id"]) != null);
+        let removed = sessions.sessions_remove(c, other["id"]);
+        assert_eq(removed["id"], other["id"]);
+        assert_eq(sessions.sessions_count(c), 0);
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- gateway (live sockets) --------------------------------------------
+
+    let tg = test_suite("gateway");
+
+    tg.case("plain WS: challenge, auth, scoped RPC, revocation", fn(ctx) {
+        let c = test_ctx(ctx, "gw1", 47961);
+        let files_dev = seed_device(c, "dev_files", "Files Phone", ["files"]);
+        let power_dev = seed_device(c, "dev_power", "Power Phone", ["files", "power"]);
+        let admin_dev = seed_device(c, "dev_admin", "PC Peer", ["files", "admin"]);
+        assert(gateway.start_plain_gateway(c), "plain gateway starts");
+
+        // 1. unpaired device is rejected
+        let g = ws_connect("ws://127.0.0.1:47961").unwrap();
+        let ghost = hello_and_auth(g, "dev_ghost", ed25519_keypair(hex_encode(random_bytes(32).unwrap()))["secret"]);
+        assert(not ghost["ok"]);
+        assert_eq(ghost["response"]["error"]["code"], "auth_failed");
+        ws_close(g);
+
+        // 2. bad signature is rejected
+        let g2 = ws_connect("ws://127.0.0.1:47961").unwrap();
+        let wrong = hello_and_auth(g2, "dev_files", power_dev["_secret"]);
+        assert(not wrong["ok"]);
+        assert_eq(wrong["response"]["error"]["code"], "auth_failed");
+        ws_close(g2);
+
+        // 3. paired device: scoped RPC
+        let w = ws_connect("ws://127.0.0.1:47961").unwrap();
+        let a = hello_and_auth(w, "dev_files", files_dev["_secret"]);
+        assert(a["ok"], "files device auth");
+        assert_eq(a["hello"]["method"], "hello.challenge");
+        assert_eq(a["hello"]["params"]["proto"], 1);
+        assert_eq(a["hello"]["params"]["pairing_open"], false);
+        assert(is_hex_len(a["hello"]["params"]["nonce"], 64), "nonce is 32 bytes hex");
+        let auth_res = a["response"]["result"];
+        assert(auth_res["session"].starts_with("s_"));
+        assert_eq(auth_res["scopes"], ["files"]);
+        assert_eq(auth_res["expires_in"], 900);
+
+        let info = rpc_call(w, "2", "system.info", map());
+        assert_eq(info["result"]["device_id"], "dev_files");
+        assert_eq(info["result"]["scopes"], ["files"]);
+        let list = rpc_call(w, "3", "device.list", map());
+        assert_eq(len(list["result"]["devices"]), 3);
+        let denied = rpc_call(w, "4", "power.request", map("action", "shutdown"));
+        assert_eq(denied["error"]["code"], "scope_denied");
+        let denied_admin = rpc_call(w, "5", "device.revoke", map("device", "dev_power"));
+        assert_eq(denied_admin["error"]["code"], "scope_denied");
+        let unknown = rpc_call(w, "6", "does.not.exist", map());
+        assert_eq(unknown["error"]["code"], "not_found");
+        ws_send(w, "{not json");
+        let hm = ws_recv(w);
+        let bad = proto.decode_msg(string(hm.unwrap()));
+        assert_eq(bad["error"]["code"], "bad_request");
+
+        // 4. power device passes the scope guard (no handler yet -> not_found)
+        let w2 = ws_connect("ws://127.0.0.1:47961").unwrap();
+        let a2 = hello_and_auth(w2, "dev_power", power_dev["_secret"]);
+        assert(a2["ok"], "power device auth");
+        let routed = rpc_call(w2, "7", "power.request", map("action", "shutdown"));
+        assert_eq(routed["error"]["code"], "not_found");
+
+        // 5. revocation kills existing sessions immediately
+        let w3 = ws_connect("ws://127.0.0.1:47961").unwrap();
+        let a3 = hello_and_auth(w3, "dev_admin", admin_dev["_secret"]);
+        assert(a3["ok"], "admin auth");
+        let rv = rpc_call(w3, "8", "device.revoke", map("device", "dev_files"));
+        assert_eq(rv["result"]["ok"], true);
+        assert_eq(store.get_device(c["db"], "dev_files")["revoked"], 1);
+
+        // the revoked device's open socket is closed or gets auth_failed
+        let after = rpc_call(w, "9", "system.info", map());
+        if not after.has("_closed") {
+            assert_eq(after["error"]["code"], "auth_failed");
+        }
+        // and it cannot reconnect
+        let w4 = ws_connect("ws://127.0.0.1:47961").unwrap();
+        let again = hello_and_auth(w4, "dev_files", files_dev["_secret"]);
+        assert(not again["ok"]);
+        assert_eq(again["response"]["error"]["code"], "auth_failed");
+        ws_close(w4);
+        ws_close(w3);
+        ws_close(w2);
+        try { ws_close(w); } catch (_e) { }
+
+        c["stop"] = true;
+        sleep_ms(700);
+        let db = c["db"];
+        db.close();
+    });
+
+    tg.case("pair.begin long-polls until Allow and returns the signed transcript", fn(ctx) {
+        let c = test_ctx(ctx, "gw2", 47962);
+        c["notified"] = null;
+        c["on_pending"] = fn(p) { c["notified"] = p; return null; };
+        assert(gateway.start_plain_gateway(c), "plain gateway starts");
+        let o = actions.handle_pair_open(c, map());
+        let phone = new_kp();
+
+        // wrong code is rejected without creating a pending request
+        let bad = ws_connect("ws://127.0.0.1:47962").unwrap();
+        let hm = ws_recv(bad);
+        let hello = proto.decode_msg(string(hm.unwrap()));
+        assert_eq(hello["params"]["pairing_open"], true);
+        let nonce = hello["params"]["nonce"];
+        ws_send(bad, json_write(map("id", "1", "method", "pair.begin", "params", map(
+            "token", o["token"], "code", "000000", "phone_pub", phone["public"],
+            "name", "Pixel 9", "platform", "android", "sig", ed25519_sign(phone["secret"], nonce)))));
+        let rm = ws_recv(bad);
+        let res = proto.decode_msg(string(rm.unwrap()));
+        assert_eq(res["error"]["code"], "auth_failed");
+        ws_close(bad);
+        assert(c["notified"] == null, "no pending on wrong code");
+
+        // correct code -> pending -> Allow -> transcript
+        let w = ws_connect("ws://127.0.0.1:47962").unwrap();
+        let hm2 = ws_recv(w);
+        let hello2 = proto.decode_msg(string(hm2.unwrap()));
+        let nonce2 = hello2["params"]["nonce"];
+        ws_send(w, json_write(map("id", "2", "method", "pair.begin", "params", map(
+            "token", o["token"], "code", o["code"], "phone_pub", phone["public"],
+            "name", "Pixel 9", "platform", "android", "sig", ed25519_sign(phone["secret"], nonce2)))));
+        let waited = 0;
+        while c["notified"] == null and waited < 3000 {
+            sleep_ms(50);
+            waited = waited + 50;
+        }
+        assert(c["notified"] != null, "pair.pending delivered");
+        assert_eq(c["notified"]["name"], "Pixel 9");
+        assert_eq(c["notified"]["platform"], "android");
+
+        let allow = actions.handle_pair_allow(c, map("id", c["notified"]["id"], "scopes", ["files", "remote"]));
+        assert(allow["ok"], "allow succeeds");
+        let r = ws_recv(w);
+        let out = proto.decode_msg(string(r.unwrap()));
+        assert_eq(out["id"], "2");
+        assert_eq(out["result"]["pc_pub"], c["identity"]["pub"]);
+        assert_eq(out["result"]["scopes"], ["files", "remote"]);
+        assert(pairing.verify_transcript(out["result"]["pc_pub"], o["token"], phone["public"], o["code"], out["result"]["transcript_sig"]));
+        assert_eq(out["result"]["device_id"], allow["device"]["id"]);
+        assert_eq(store.get_device_by_pub(c["db"], phone["public"])["id"], allow["device"]["id"]);
+        ws_close(w);
+
+        // cancel path: phone gets token_expired
+        c["notified"] = null;
+        let o2 = actions.handle_pair_open(c, map());
+        let phone2 = new_kp();
+        let w2 = ws_connect("ws://127.0.0.1:47962").unwrap();
+        let h3 = ws_recv(w2);
+        let hello3 = proto.decode_msg(string(h3.unwrap()));
+        ws_send(w2, json_write(map("id", "3", "method", "pair.begin", "params", map(
+            "token", o2["token"], "code", o2["code"], "phone_pub", phone2["public"],
+            "name", "iPhone 16", "platform", "ios", "sig", ed25519_sign(phone2["secret"], hello3["params"]["nonce"])))));
+        let waited2 = 0;
+        while c["notified"] == null and waited2 < 3000 {
+            sleep_ms(50);
+            waited2 = waited2 + 50;
+        }
+        assert(c["notified"] != null, "second pending delivered");
+        actions.handle_pair_cancel(c, map());
+        let r2 = ws_recv(w2);
+        let out2 = proto.decode_msg(string(r2.unwrap()));
+        assert_eq(out2["error"]["code"], "token_expired");
+        assert(store.get_device_by_pub(c["db"], phone2["public"]) == null, "cancel pins nothing");
+        ws_close(w2);
+
+        c["stop"] = true;
+        sleep_ms(700);
+        let db = c["db"];
+        db.close();
+    });
+
+    tg.case("TLS WSS path accepts the PKCS#12 identity", fn(ctx) {
+        if not file_exists("data/certs/server.p12") or not file_exists("data/certs/server.cer") or not file_exists("data/certs/pass.txt") {
+            return null; // certs are machine-local; run tools/make-cert.ps1 to enable this case
+        }
+        let c = test_ctx(ctx, "gw3", 47963);
+        c["certs_dir"] = "data/certs";
+        c["port"] = 47963;
+        let dev = seed_device(c, "dev_tls", "TLS Phone", ["files"]);
+        assert(gateway.start_tls_gateway(c), "tls gateway starts");
+        let w = ws_connect("wss://127.0.0.1:47963", map("ca_cert", "data/certs/server.cer")).unwrap();
+        let a = hello_and_auth(w, "dev_tls", dev["_secret"]);
+        assert(a["ok"], "auth over wss");
+        let info = rpc_call(w, "2", "system.info", map());
+        assert_eq(info["result"]["device_id"], "dev_tls");
+        ws_close(w);
+        c["stop"] = true;
+        sleep_ms(700);
+        let db = c["db"];
+        db.close();
+    });
+
+    let ok1 = td.done();
+    let ok2 = tr.done();
+    let ok3 = ts.done();
+    let ok4 = tg.done();
+    if ok1 != 0 or ok2 != 0 or ok3 != 0 or ok4 != 0 { return 1; }
+    return 0;
+}

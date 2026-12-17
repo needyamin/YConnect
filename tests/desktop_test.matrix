@@ -1,0 +1,947 @@
+// Desktop product layer tests (Phase 5, steps 01-09).
+// Run: spid3r run tests/desktop_test.matrix
+//
+// Covers the bridge contract, drive probe adapter, settings, the power guard,
+// local send (loopback TLS bulk: pause/resume/cancel), device management,
+// activity, and the app.state payload. Live cases skip when data/certs is
+// missing (run tools/make-cert.ps1 once).
+
+import "testkit";
+import "src/core/framing.matrix" as framing;
+import "src/core/ids.matrix" as ids;
+import "src/gui/actions.matrix" as actions;
+import "src/gui/contract.matrix" as contract;
+import "src/gui/drives.matrix" as drives;
+import "src/gui/power.matrix" as power;
+import "src/gui/send.matrix" as send;
+import "src/gui/settings.matrix" as settings;
+import "src/node/bulk.matrix" as bulk;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+const CERT_DIR = "data/certs";
+
+fn certs_present() -> bool {
+    return file_exists("data/certs/server.p12") and file_exists("data/certs/server.cer") and file_exists("data/certs/pass.txt");
+}
+
+fn write_text(path: string, text: string) {
+    let d = dirname(path);
+    if d != "" { dir_create(d); }
+    let fh = file_open(path, "wb").unwrap();
+    file_write(fh, bytes(text));
+    file_close(fh);
+    return null;
+}
+
+// Writes `chunks` blocks of 1 MiB plus `tail` bytes.
+fn write_big(path: string, chunks: int, tail: int) {
+    let d = dirname(path);
+    if d != "" { dir_create(d); }
+    let fh = file_open(path, "wb").unwrap();
+    let buf = random_bytes(1048576).unwrap();
+    for _i in 0..chunks { file_write(fh, buf); }
+    if tail > 0 {
+        let tb = random_bytes(tail).unwrap();
+        file_write(fh, tb);
+    }
+    file_close(fh);
+    return null;
+}
+
+fn wait_until(cond, max_ms: int) -> bool {
+    let waited = 0;
+    while not cond() and waited < max_ms {
+        sleep_ms(50);
+        waited = waited + 50;
+    }
+    return cond();
+}
+
+fn wait_state(c: map, tid: string, state: string, max_ms: int) -> bool {
+    let waited = 0;
+    while waited < max_ms {
+        let v = transfer.plan_view(c, tid);
+        if v != null and v["state"] == state { return true; }
+        sleep_ms(50);
+        waited = waited + 50;
+    }
+    return false;
+}
+
+fn plan_done(c: map, tid: string) -> int {
+    let v = transfer.plan_view(c, tid);
+    if v == null { return 0; }
+    return int(v["done_bytes"]);
+}
+
+fn stop_ctx(c: map) {
+    c["stop"] = true;
+    sleep_ms(700);
+    let db = c["db"];
+    db.close();
+    return null;
+}
+
+fn new_phone_pub() -> string {
+    return ed25519_keypair(hex_encode(random_bytes(32).unwrap()))["public"];
+}
+
+fn seed_device(c: map, id: string, name: string, scopes: list) {
+    let pub = new_phone_pub();
+    store.add_device(c["db"], id, name, "android", pub, scopes, null, 1000);
+    return null;
+}
+
+fn main() {
+    // ---- contract ----------------------------------------------------------
+
+    let tc = test_suite("contract");
+
+    tc.case("contract tables have no duplicates and share only app.state", fn(_ctx) {
+        let seen = map();
+        for n in contract.INVOKES {
+            assert(not seen.has(n), "duplicate invoke " + n);
+            seen[n] = true;
+            assert(contract.is_invoke(n));
+        }
+        let ev = map();
+        for n in contract.EVENTS {
+            assert(not ev.has(n), "duplicate event " + n);
+            ev[n] = true;
+            assert(contract.is_event(n));
+        }
+        assert(not contract.is_invoke("nope"));
+        assert(not contract.is_event("pair.open"));
+        assert_eq(json_write(contract.shared_names()), json_write(["app.state"]));
+        assert_eq(len(contract.INVOKES), 20);
+        assert_eq(len(contract.EVENTS), 14);
+    });
+
+    tc.case("bridge.matrix registers every invoke and emits every event", fn(_ctx) {
+        let src = read_file("src/gui/bridge.matrix").unwrap();
+        for n in contract.INVOKES {
+            assert(src.contains("gui_ipc_handle_async(\"" + n + "\""), "missing handler for " + n);
+        }
+        for n in contract.EVENTS {
+            assert(src.contains("gui_send(\"" + n + "\""), "missing emitter for " + n);
+        }
+        // Count registrations: no stray handler outside the contract.
+        let parts = src.split("gui_ipc_handle_async(\"");
+        assert_eq(len(parts) - 1, len(contract.INVOKES));
+        // Drop + dialogs are wired in the bridge, not in actions (GUI-free).
+        assert(src.contains("gui_on(\"file_drop\""));
+        assert(src.contains("gui_folder_dialog()"));
+        assert(src.contains("gui_file_dialog()"));
+    });
+
+    // ---- drives ------------------------------------------------------------
+
+    let td = test_suite("drives");
+
+    td.case("fallback turns shared roots into shared drives", fn(_ctx) {
+        let f = drives.fallback(["C:\\Foo", "D:\\Bar", "", "   "], "probe failed");
+        assert_eq(f["ok"], false);
+        assert_eq(f["source"], "fallback");
+        assert_eq(f["error"], "probe failed");
+        let list = f["drives"];
+        assert_eq(len(list), 2);
+        let d0 = list[0];
+        assert_eq(d0["name"], "Foo");
+        assert_eq(d0["root"], "C:////Foo");
+        assert_eq(d0["kind"], "shared");
+        assert_eq(d0["pct"], 0);
+        assert_eq(d0["total"], 0);
+        let el = [];
+        let none = drives.fallback(el, "x");
+        let nl = none["drives"];
+        assert_eq(len(nl), 0);
+    });
+
+    td.case("cached_drives serves fresh cache and probe returns the contract shape", fn(_ctx) {
+        let fake = map("ok", true, "source", "test", "error", "", "drives", [map("name", "Z:", "root", "Z:\\", "used", 1, "free", 3, "total", 4, "pct", 25, "kind", "drive")]);
+        let c = map("db", null, "drives_ttl_ms", 60000, "drives_cache", map("at", now_ms(), "data", fake));
+        let hit = drives.cached_drives(c, false);
+        assert_eq(hit["source"], "test");
+        assert_eq(len(hit["drives"]), 1);
+        assert_eq(hit["drives"][0]["pct"], 25);
+
+        // Real probe on this OS: either real drives or the fallback, never a crash.
+        let real = drives.probe_drives(["C:\\Shared"]);
+        assert(real.has("ok"));
+        assert(real.has("drives"));
+        assert(real.has("source"));
+        assert(real.has("error"));
+        if not real["ok"] {
+            assert_eq(real["source"], "fallback");
+            assert_eq(len(real["drives"]), 1);
+        } else {
+            assert(len(real["drives"]) > 0, "probe lists drives");
+            for d in real["drives"] {
+                assert(d.has("name"));
+                assert(d.has("root"));
+                assert(d.has("pct"));
+                assert(d.has("free"));
+                assert(d.has("total"));
+                assert(d["total"] == d["used"] + d["free"], "total = used + free");
+            }
+        }
+    });
+
+    td.case("is_absolute accepts Windows drive paths and unix roots only", fn(_ctx) {
+        assert(settings.is_absolute("C:\\Users\\Amin"));
+        assert(settings.is_absolute("d:/photos"));
+        assert(settings.is_absolute("/home/amin"));
+        assert(not settings.is_absolute("C:relative"));
+        assert(not settings.is_absolute("folder\\sub"));
+        assert(not settings.is_absolute("1:\\nope"));
+        assert(not settings.is_absolute(""));
+        assert(not settings.is_absolute("   "));
+    });
+
+    // ---- settings ----------------------------------------------------------
+
+    let ts = test_suite("settings");
+
+    ts.case("defaults: hostname, trusted LAN off, no shared roots", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "s1"));
+        let all = settings.get_all(c);
+        assert_eq(all["device_name"], os_hostname());
+        assert_eq(all["trusted_lan"], "off");
+        assert_eq(all["start_minimized"], "off");
+        assert_eq(len(all["shared_roots"]), 0);
+        let db = c["db"];
+        db.close();
+    });
+
+    ts.case("device name is trimmed, validated and persisted", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "s2"));
+        let ok = settings.update(c, map("device_name", "  Studio-PC  "));
+        assert(ok["ok"]);
+        assert_eq(ok["settings"]["device_name"], "Studio-PC");
+        assert_eq(json_write(ok["changed"]), json_write(["device_name"]));
+        assert_eq(settings.get_device_name(c), "Studio-PC");
+
+        let same = settings.update(c, map("device_name", "Studio-PC"));
+        assert(same["ok"]);
+        assert_eq(len(same["changed"]), 0);
+
+        let empty = settings.update(c, map("device_name", "   "));
+        assert(not empty["ok"]);
+        assert_eq(empty["error"], "bad_request");
+        let long = settings.update(c, map("device_name", "x".repeat(65)));
+        assert(not long["ok"]);
+        let ctrl = settings.update(c, map("device_name", "bad\nname"));
+        assert(not ctrl["ok"]);
+        let num = settings.update(c, map("device_name", 42));
+        assert(not num["ok"]);
+        assert_eq(settings.get_device_name(c), "Studio-PC");
+        let db = c["db"];
+        db.close();
+    });
+
+    ts.case("shared roots must be absolute, existing, real folders", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "s3"));
+        let good = path_join(ctx["dir"], "shared-a");
+        dir_create(good);
+        let good2 = path_join(ctx["dir"], "shared-b");
+        dir_create(good2);
+        let a_file = path_join(ctx["dir"], "not-a-folder.txt");
+        write_text(a_file, "x");
+
+        let ok = settings.update(c, map("shared_roots", [good, good2, good]));
+        assert(ok["ok"]);
+        assert_eq(len(ok["settings"]["shared_roots"]), 2, "duplicates collapse");
+        assert_eq(settings.get_shared_roots(c)[0], good);
+
+        let rel = settings.update(c, map("shared_roots", ["relative\\dir"]));
+        assert(not rel["ok"]);
+        assert_eq(rel["error"], "bad_request");
+        let missing = settings.update(c, map("shared_roots", [path_join(ctx["dir"], "missing")]));
+        assert(not missing["ok"]);
+        assert(missing["hint"].contains("missing"));
+        let file = settings.update(c, map("shared_roots", [a_file]));
+        assert(not file["ok"]);
+        assert(file["hint"].contains("not_a_dir"));
+        let not_list = settings.update(c, map("shared_roots", "C:\\x"));
+        assert(not not_list["ok"]);
+        // A failed update must not clobber the saved roots.
+        assert_eq(len(settings.get_shared_roots(c)), 2);
+
+        let cleared = settings.update(c, map("shared_roots", []));
+        assert(cleared["ok"]);
+        assert_eq(len(settings.get_shared_roots(c)), 0);
+        let db = c["db"];
+        db.close();
+    });
+
+    ts.case("trusted_lan and start_minimized validate their values", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "s4"));
+        let bad = settings.update(c, map("trusted_lan", "yes"));
+        assert(not bad["ok"]);
+        assert_eq(bad["error"], "bad_request");
+        let bad2 = settings.update(c, map("start_minimized", "maybe"));
+        assert(not bad2["ok"]);
+        let ok = settings.update(c, map("start_minimized", true));
+        assert(ok["ok"]);
+        assert_eq(ok["settings"]["start_minimized"], "on");
+        let off = settings.update(c, map("start_minimized", "off"));
+        assert(off["ok"]);
+        assert_eq(off["settings"]["start_minimized"], "off");
+        // trusted_lan is stored by update; transport side effects live in actions.
+        let on = settings.update(c, map("trusted_lan", "on"));
+        assert(on["ok"]);
+        assert_eq(on["previous_trusted_lan"], "off");
+        assert_eq(settings.get_trusted_lan(c), "on");
+        let db = c["db"];
+        db.close();
+    });
+
+    ts.case("preview context refuses settings writes", fn(_ctx) {
+        let p = actions.preview_ctx();
+        let r = settings.update(p, map("device_name", "X"));
+        assert(not r["ok"]);
+        assert_eq(r["error"], "internal");
+        let s = actions.handle_settings_set(p, map("device_name", "X"));
+        assert(not s["ok"]);
+        assert_eq(settings.get_device_name(p), os_hostname());
+    });
+
+    ts.case("settings.set toggles the plain gateway live and cuts ws sessions", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "s5"));
+        c["ws_port"] = 47950;
+        let on = actions.handle_settings_set(c, map("trusted_lan", "on"));
+        assert(on["ok"], "trusted_lan on: " + json_write(on));
+        assert_eq(on["gateway"]["ws"], true);
+        assert_eq(c["gateway"]["ws"], true);
+        assert_eq(c["gateway"]["wss"], false);
+        assert(json_write(on["changed"]).contains("trusted_lan"));
+
+        // Simulate an open plain-WS session that must be cut when turning off.
+        c["sessions"]["sess_fake"] = map("id", "sess_fake", "device_id", "dev_x", "scopes", "files", "kind", "ws", "conn", null, "active", true, "created_at", 0, "last_seen", 0);
+        let off = actions.handle_settings_set(c, map("trusted_lan", "off"));
+        assert(off["ok"], "trusted_lan off: " + json_write(off));
+        assert_eq(off["gateway"]["ws"], false);
+        assert_eq(c["gateway"]["ws"], false);
+        assert_eq(off["closed_sessions"], 1);
+        assert(not c["sessions"].has("sess_fake"), "ws session removed");
+
+        let audit = store.recent_audit(c["db"], 5);
+        let actions_seen = [];
+        for r in audit { actions_seen.push(r["action"]); }
+        assert(actions_seen.contains("settings.set"), "audit written");
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- power -------------------------------------------------------------
+
+    let tp = test_suite("power");
+
+    tp.case("request starts a countdown; cancel stops it without executing", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "p1"));
+        c["power_ttl_ms"] = 800;
+        let ran = [];
+        c["power_executor"] = fn(action) { ran.push(action); return "ran " + action; };
+        let ticks = [];
+        let dones = [];
+        c["on_power_tick"] = fn(p) { ticks.push(p); return null; };
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+
+        let r = actions.handle_power_request(c, map("action", "lock"));
+        assert(r["ok"], "request ok: " + json_write(r));
+        assert_eq(r["pending"], true);
+        assert(r["id"].starts_with("pw_"));
+        assert_eq(r["ttl_ms"], 800);
+        assert_eq(r["action"], "lock");
+        assert(r["warning"].contains("screen will lock"));
+        let v = power.view(c);
+        assert(v != null and v["action"] == "lock" and v["remaining_ms"] > 0);
+        assert_eq(r["view"]["id"], v["id"]);
+
+        let cancelled = actions.handle_power_cancel(c, map());
+        assert(cancelled["ok"]);
+        assert_eq(cancelled["cancelled"], true);
+        assert_eq(cancelled["id"], r["id"]);
+        sleep_ms(1100);
+        assert_eq(len(ran), 0, "executor never called after cancel");
+        assert_eq(len(dones), 1);
+        assert_eq(dones[0]["cancelled"], true);
+        assert_eq(dones[0]["executed"], false);
+        assert(power.view(c) == null, "no pending action left");
+        // Cancelling again is a no-op.
+        let again = actions.handle_power_cancel(c, map());
+        assert(again["ok"]);
+        assert_eq(again["cancelled"], false);
+        // Audit: requested + cancelled.
+        let audit = store.recent_audit(c["db"], 6);
+        let acts = [];
+        for a in audit { acts.push(a["action"] + ":" + a["detail"]); }
+        assert(acts.contains("power.lock:requested"), "audit requested");
+        assert(acts.contains("power.lock:cancelled"), "audit cancelled");
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("countdown reaching zero executes through the injected executor", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "p2"));
+        c["power_ttl_ms"] = 450;
+        let ran = [];
+        c["power_executor"] = fn(action) { ran.push(action); return "simulated-ok"; };
+        let dones = [];
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let r = actions.handle_power_request(c, map("action", "shutdown"));
+        assert(r["ok"]);
+        assert(wait_until(fn() { return len(dones) > 0; }, 4000), "done event fired");
+        let d = dones[0];
+        assert_eq(d["cancelled"], false);
+        assert_eq(d["confirmed"], false);
+        assert_eq(d["executed"], true);
+        assert_eq(d["simulated"], false);
+        assert_eq(d["action"], "shutdown");
+        assert_eq(json_write(ran), json_write(["shutdown"]));
+        assert(power.view(c) == null);
+        let audit = store.recent_audit(c["db"], 3);
+        assert_eq(audit[0]["action"], "power.shutdown");
+        assert(audit[0]["detail"].contains("simulated-ok"));
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("execution is simulated when power_exec is off", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "p3"));
+        c["power_ttl_ms"] = 350;
+        let dones = [];
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let r = actions.handle_power_request(c, map("action", "restart"));
+        assert(r["ok"]);
+        assert(wait_until(fn() { return len(dones) > 0; }, 4000), "done event fired");
+        assert_eq(dones[0]["executed"], false);
+        assert_eq(dones[0]["simulated"], true);
+        assert(dones[0]["detail"].contains("simulated"));
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("active transfers require confirm_active for sleep/restart/shutdown", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "p4"));
+        c["power_ttl_ms"] = 600;
+        c["plans"]["tr_busy"] = map("state", "transferring");
+        c["plans"]["tr_idle"] = map("state", "done");
+        assert_eq(power.active_transfers(c), 1);
+
+        let blocked = actions.handle_power_request(c, map("action", "shutdown"));
+        assert(not blocked["ok"]);
+        assert_eq(blocked["error"], "conflict");
+        assert_eq(blocked["need_confirm"], true);
+        assert_eq(blocked["active_transfers"], 1);
+        assert_eq(blocked["hint"], "1 transfer is still running");
+        assert(power.view(c) == null, "no countdown started while blocked");
+
+        // Lock is harmless and never needs a second confirmation.
+        let lock = actions.handle_power_request(c, map("action", "lock"));
+        assert(lock["ok"]);
+        assert(actions.handle_power_cancel(c, map())["cancelled"]);
+
+        // Explicit second confirmation goes through and warns in the message.
+        let forced = actions.handle_power_request(c, map("action", "shutdown", "confirm_active", true));
+        assert(forced["ok"], json_write(forced));
+        assert_eq(forced["active_transfers"], 1);
+        assert(forced["warning"].contains("1 transfer(s) still running"));
+        assert(actions.handle_power_cancel(c, map())["cancelled"]);
+
+        let unknown = actions.handle_power_request(c, map("action", "explode"));
+        assert(not unknown["ok"]);
+        assert_eq(unknown["error"], "bad_request");
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("confirm runs immediately, a second confirm reports not_found", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "p5"));
+        let ran = [];
+        c["power_executor"] = fn(action) { ran.push(action); return "ok"; };
+        let dones = [];
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let r = actions.handle_power_request(c, map("action", "sleep"));
+        assert(r["ok"]);
+        assert_eq(r["seconds"], 10);
+        let cf = actions.handle_power_confirm(c, map());
+        assert(cf["ok"]);
+        assert_eq(cf["executed"], true);
+        assert_eq(cf["action"], "sleep");
+        assert_eq(json_write(ran), json_write(["sleep"]));
+        assert_eq(len(dones), 1);
+        assert_eq(dones[0]["confirmed"], true);
+        assert(power.view(c) == null);
+        let again = actions.handle_power_confirm(c, map());
+        assert(not again["ok"]);
+        assert_eq(again["error"], "not_found");
+        sleep_ms(300);
+        assert_eq(len(ran), 1, "executor ran once");
+        let db = c["db"];
+        db.close();
+    });
+
+    tp.case("replacing a pending action cancels the old one", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "p6"));
+        c["power_ttl_ms"] = 5000;
+        let ran = [];
+        c["power_executor"] = fn(action) { ran.push(action); return "ok"; };
+        let dones = [];
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let a = actions.handle_power_request(c, map("action", "lock"));
+        let b = actions.handle_power_request(c, map("action", "sleep"));
+        assert(a["ok"] and b["ok"]);
+        assert_eq(len(dones), 1);
+        assert_eq(dones[0]["id"], a["id"]);
+        assert_eq(dones[0]["cancelled"], true);
+        assert_eq(power.view(c)["id"], b["id"]);
+        assert(actions.handle_power_cancel(c, map())["cancelled"]);
+        sleep_ms(200);
+        assert_eq(len(ran), 0);
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- local send --------------------------------------------------------
+
+    let tx = test_suite("local send");
+
+    tx.case("collect_sources expands folders, dedups names and rejects bad input", fn(ctx) {
+        let root = path_join(ctx["dir"], "drop");
+        dir_create(path_join(root, "day-01/sub"));
+        write_text(path_join(root, "day-01/a.txt"), "aaaa");
+        write_text(path_join(root, "day-01/sub/b.txt"), "bb");
+        write_text(path_join(root, "notes.txt"), "note");
+
+        let folder = send.collect_sources([path_join(root, "day-01")]);
+        assert(folder["ok"], json_write(folder));
+        assert_eq(folder["count"], 2);
+        assert_eq(folder["total"], 6);
+        let ff = folder["files"];
+        assert_eq(ff[0]["path"], "day-01/a.txt");
+        assert_eq(ff[1]["path"], "day-01/sub/b.txt");
+        assert(ff[0]["abs"].ends_with("a.txt"));
+
+        let single = send.collect_sources([path_join(root, "notes.txt")]);
+        assert(single["ok"]);
+        let sf = single["files"];
+        assert_eq(sf[0]["path"], "notes.txt");
+        assert_eq(single["total"], 4);
+
+        // Two files with the same basename: the second gets a keep-both suffix.
+        dir_create(path_join(root, "other"));
+        write_text(path_join(root, "other/notes.txt"), "zz");
+        let dup = send.collect_sources([path_join(root, "notes.txt"), path_join(root, "other/notes.txt")]);
+        assert(dup["ok"]);
+        assert_eq(dup["count"], 2);
+        let df = dup["files"];
+        assert(df[1]["path"] != df[0]["path"], "names deduplicated");
+        assert(df[1]["path"].contains("notes"), "keeps the base name");
+
+        let missing = send.collect_sources([path_join(root, "nope")]);
+        assert(not missing["ok"]);
+        assert_eq(missing["error"], "not_found");
+        dir_create(path_join(root, "empty-dir"));
+        let empty = send.collect_sources([path_join(root, "empty-dir")]);
+        assert(not empty["ok"]);
+        assert_eq(empty["error"], "bad_request");
+        let el = [];
+        let none = send.collect_sources(el);
+        assert(not none["ok"]);
+        assert_eq(none["error"], "bad_request");
+    });
+
+    tx.case("device targets are refused with an honest hint", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "x0"));
+        seed_device(c, "dev_phone", "Pixel 9", ["files"]);
+        let r = actions.handle_transfer_offer(c, map("target", "dev_phone", "paths", ["C:\\whatever"]));
+        assert(not r["ok"]);
+        assert_eq(r["error"], "not_supported");
+        assert(r["hint"].contains("pull from this PC"));
+        assert(r["hint"].contains("Pixel 9"));
+        let missing = actions.handle_transfer_offer(c, map("target", "dev_ghost", "paths", ["C:\\whatever"]));
+        assert(not missing["ok"]);
+        assert_eq(missing["error"], "not_found");
+        let db = c["db"];
+        db.close();
+    });
+
+    tx.case("offer validates destination, policy and paths", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "x1"));
+        let src = path_join(ctx["dir"], "x1-src.txt");
+        write_text(src, "hello");
+        let rel_dest = actions.handle_transfer_offer(c, map("paths", [src], "dest_root", "relative\\dest"));
+        assert(not rel_dest["ok"]);
+        assert_eq(rel_dest["error"], "bad_request");
+        let missing_dest = actions.handle_transfer_offer(c, map("paths", [src], "dest_root", path_join(ctx["dir"], "no-such-dest")));
+        assert(not missing_dest["ok"]);
+        assert_eq(missing_dest["error"], "not_found");
+        let bad_policy = actions.handle_transfer_offer(c, map("paths", [src], "dest_root", ctx["dir"], "policy", "explode"));
+        assert(not bad_policy["ok"]);
+        assert_eq(bad_policy["error"], "bad_request");
+        let missing_src = actions.handle_transfer_offer(c, map("paths", [path_join(ctx["dir"], "ghost.bin")], "dest_root", ctx["dir"]));
+        assert(not missing_src["ok"]);
+        assert_eq(missing_src["error"], "not_found");
+        let db = c["db"];
+        db.close();
+    });
+
+    tx.case("a remote session cannot choose the receiver's destination root", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "x2"));
+        let chosen = path_join(ctx["dir"], "chosen-dest");
+        dir_create(chosen);
+        let phone = sessions.new_session("dev_phone", "files", 0, "wss", unix_ms());
+        let off = transfer.handle_offer(c, phone, map(
+            "id", ids.new_transfer_id(), "policy", "keep_both", "chunk", framing.CHUNK,
+            "files", [map("path", "x.txt", "size", 1, "mtime", 1)], "total", 1,
+            "_dest_root", chosen
+        ), unix_ms());
+        assert(off["ok"], json_write(off));
+        let row = store.get_transfer(c["db"], off["id"]);
+        assert_eq(row["dest_root"], c["dest_root"], "remote session keeps the default root");
+        // The synthetic desktop session is the only one allowed to override.
+        let local = transfer.handle_offer(c, send.local_sess(), map(
+            "id", ids.new_transfer_id(), "policy", "keep_both", "chunk", framing.CHUNK,
+            "files", [map("path", "y.txt", "size", 1, "mtime", 1)], "total", 1,
+            "_dest_root", chosen
+        ), unix_ms());
+        assert(local["ok"], json_write(local));
+        assert_eq(store.get_transfer(c["db"], local["id"])["dest_root"], chosen);
+        let db = c["db"];
+        db.close();
+    });
+
+    tx.case("local send: pause keeps staging, resume finishes, files verify", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = actions.make_ctx(path_join(ctx["dir"], "x3"));
+        c["certs_dir"] = CERT_DIR;
+        c["bulk_port"] = 47960;
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+
+        let src_root = path_join(ctx["dir"], "x3-src");
+        let folder = path_join(src_root, "day-01");
+        // 4 MiB + 1 MiB + 1 MiB + tail: at least 2 chunks, so pause lands mid-way.
+        write_big(path_join(folder, "a.bin"), 6, 3000);
+        write_text(path_join(folder, "notes.txt"), "hello desktop");
+        let src_size = int(fs_stat(path_join(folder, "a.bin")).unwrap()["size"]);
+        let dest = path_join(ctx["dir"], "x3-dest");
+        dir_create(dest);
+
+        let events = [];
+        c["on_progress"] = fn(payload) { events.push(payload["params"]); return null; };
+        let done_events = [];
+        c["on_local_done"] = fn(p) { done_events.push(p); return null; };
+
+        let r = actions.handle_transfer_offer(c, map("target", "local", "paths", [folder], "dest_root", dest, "policy", "keep_both"));
+        assert(r["ok"], "offer accepted: " + json_write(r));
+        let tid = r["id"];
+        assert(tid.starts_with("tr_"));
+        assert_eq(r["dest_root"], dest);
+        assert_eq(r["files"], 2);
+        assert_eq(r["total"], src_size + 13);
+
+        // Pause immediately: the sender stops after the chunk in flight.
+        let p = actions.handle_transfer_pause(c, map("id", tid));
+        assert(p["ok"], "pause ok: " + json_write(p));
+        assert_eq(p["state"], "paused");
+        assert(wait_state(c, tid, "paused", 8000), "plan settles in paused");
+        assert(wait_until(fn() { return c["local_sends"][tid]["state"] == "paused"; }, 8000), "sender task settled");
+        let pv = transfer.plan_view(c, tid);
+        assert(pv["done_bytes"] > 0, "some bytes landed before the pause");
+        assert(pv["done_bytes"] < r["total"], "did not finish before pausing");
+        assert(not file_exists(path_join(dest, "day-01/a.bin")), "nothing committed while paused");
+        assert(is_dir(transfer.staging_dir(dest, tid)), "staging kept while paused");
+
+        // A view row exists with controls while paused.
+        let views = actions.transfer_views(c);
+        let paused_row = null;
+        for v in views { if v["id"] == tid { paused_row = v; } }
+        assert(paused_row != null);
+        assert_eq(paused_row["state"], "paused");
+        assert_eq(paused_row["can_resume"], true);
+        assert_eq(paused_row["can_pause"], false);
+        assert_eq(paused_row["name"], "day-01");
+        assert_eq(paused_row["dest_root"], dest);
+        assert_eq(paused_row["sources"][0], folder);
+
+        // Resume from the journaled offset and wait for completion.
+        let resumed = actions.handle_transfer_resume(c, map("id", tid));
+        assert(resumed["ok"], "resume ok: " + json_write(resumed));
+        assert(wait_state(c, tid, "done", 15000), "transfer completes after resume");
+        assert(wait_until(fn() { return c["local_sends"][tid]["state"] == "done"; }, 8000), "sender reports done");
+        assert(wait_until(fn() { return len(done_events) > 0; }, 4000), "on_local_done fired");
+        assert_eq(done_events[0]["state"], "done");
+
+        // Files landed with matching bytes and hashes.
+        let dest_a = path_join(dest, "day-01/a.bin");
+        let dest_b = path_join(dest, "day-01/notes.txt");
+        assert(file_exists(dest_a) and file_exists(dest_b), "both files committed");
+        assert_eq(int(fs_stat(dest_a).unwrap()["size"]), src_size);
+        assert_eq(sha256(read_file(dest_a).unwrap()), sha256(read_file(path_join(folder, "a.bin")).unwrap()), "a.bin hash matches");
+        assert_eq(read_file(dest_b).unwrap(), "hello desktop");
+        assert(not is_dir(transfer.staging_dir(dest, tid)), "staging removed after commit");
+
+        // DB, audit and views agree.
+        let tr = store.get_transfer(c["db"], tid);
+        assert_eq(tr["state"], "done");
+        assert_eq(tr["done"], r["total"]);
+        let audit = store.recent_audit(c["db"], 8);
+        let acts = [];
+        for a in audit { acts.push(a["action"]); }
+        assert(acts.contains("transfer.done"), "done audited");
+        assert(acts.contains("transfer.pause"), "pause audited");
+        assert(acts.contains("transfer.resume"), "resume audited");
+        let views2 = actions.transfer_views(c);
+        let done_row = null;
+        for v in views2 { if v["id"] == tid { done_row = v; } }
+        assert(done_row != null and done_row["state"] == "done");
+        assert_eq(done_row["can_pause"], false);
+        assert_eq(done_row["can_resume"], false);
+        assert_eq(done_row["can_cancel"], false);
+
+        // Progress stream ended at done with full totals.
+        let last = events[len(events) - 1];
+        assert_eq(last["state"], "done");
+        assert_eq(last["done"], r["total"]);
+        assert_eq(last["total"], r["total"]);
+
+        // Resuming a finished transfer is a conflict, not a crash.
+        let late = actions.handle_transfer_resume(c, map("id", tid));
+        assert(not late["ok"]);
+        assert_eq(late["error"], "conflict");
+        stop_ctx(c);
+    });
+
+    tx.case("local send: cancel cleans staging and removes the partial file", fn(ctx) {
+        if not certs_present() { return null; }
+        let c = actions.make_ctx(path_join(ctx["dir"], "x4"));
+        c["certs_dir"] = CERT_DIR;
+        c["bulk_port"] = 47962;
+        assert(bulk.start_bulk_listener(c), "bulk listener starts");
+        let src_root = path_join(ctx["dir"], "x4-src");
+        let folder = path_join(src_root, "big-folder");
+        write_big(path_join(folder, "big.bin"), 6, 0);
+        let dest = path_join(ctx["dir"], "x4-dest");
+        dir_create(dest);
+
+        let r = actions.handle_transfer_offer(c, map("target", "local", "paths", [folder], "dest_root", dest));
+        assert(r["ok"], json_write(r));
+        let tid = r["id"];
+        // Let the sender get a chunk (or two) in so staging actually exists.
+        assert(wait_until(fn() { return plan_done(c, tid) > 0; }, 8000), "sender started");
+        let cancelled = actions.handle_transfer_cancel(c, map("id", tid));
+        assert(cancelled["ok"], json_write(cancelled));
+        assert_eq(cancelled["state"], "cancelled");
+        assert_eq(cancelled["staging_removed"], true);
+        assert(wait_state(c, tid, "cancelled", 8000), "plan cancelled");
+        assert(wait_until(fn() { return c["local_sends"][tid]["state"] == "cancelled"; }, 8000), "sender settled");
+        sleep_ms(200);
+        assert(not file_exists(path_join(dest, "big-folder/big.bin")), "nothing committed");
+        assert(not is_dir(transfer.staging_dir(dest, tid)), "staging removed by cleanup");
+        let views = actions.transfer_views(c);
+        let row = null;
+        for v in views { if v["id"] == tid { row = v; } }
+        assert(row != null and row["state"] == "cancelled");
+        assert_eq(row["can_cancel"], false);
+        let late_pause = actions.handle_transfer_pause(c, map("id", tid));
+        assert(not late_pause["ok"]);
+        assert_eq(late_pause["error"], "conflict");
+        stop_ctx(c);
+    });
+
+    tx.case("unknown transfer ids fail cleanly", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "x5"));
+        let p = actions.handle_transfer_pause(c, map("id", "tr_missing"));
+        assert(not p["ok"]);
+        assert_eq(p["error"], "not_found");
+        let r = actions.handle_transfer_resume(c, map("id", "tr_missing"));
+        assert(not r["ok"]);
+        assert_eq(r["error"], "not_found");
+        let x = actions.handle_transfer_cancel(c, map("id", "tr_missing"));
+        assert(not x["ok"]);
+        assert_eq(x["error"], "not_found");
+        let bad = actions.handle_transfer_pause(c, map());
+        assert(not bad["ok"]);
+        assert_eq(bad["error"], "bad_request");
+        let db = c["db"];
+        db.close();
+    });
+
+    // ---- devices + activity + app.state ------------------------------------
+
+    let tm = test_suite("devices and state");
+
+    tm.case("device.list shows scopes, fingerprint and offline state", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "d1"));
+        seed_device(c, "dev_a", "Pixel 9", ["files", "power"]);
+        seed_device(c, "dev_b", "Old Phone", ["files"]);
+        store.revoke_device(c["db"], "dev_b");
+        let r = actions.handle_device_list(c);
+        assert(r["ok"]);
+        assert_eq(len(r["devices"]), 1, "revoked devices are hidden");
+        let d = r["devices"][0];
+        assert_eq(d["id"], "dev_a");
+        assert_eq(d["name"], "Pixel 9");
+        assert_eq(d["platform"], "android");
+        assert_eq(json_write(d["scopes"]), json_write(["files", "power"]));
+        assert(d["fp"].contains(":"), "grouped fingerprint");
+        assert_eq(d["online"], false);
+        assert_eq(d["addr"], "");
+        let db = c["db"];
+        db.close();
+    });
+
+    tm.case("device.scopes replaces scopes, drops unknown names, cuts sessions", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "d2"));
+        seed_device(c, "dev_a", "Pixel 9", ["files", "power"]);
+        c["sessions"]["sess_1"] = map("id", "sess_1", "device_id", "dev_a", "scopes", "files,power", "kind", "wss", "conn", null, "active", true, "created_at", 0, "last_seen", 0);
+
+        let r = actions.handle_device_scopes(c, map("id", "dev_a", "scopes", ["files", "remote", "bogus"]));
+        assert(r["ok"], json_write(r));
+        assert_eq(r["changed"], true);
+        assert_eq(json_write(r["scopes"]), json_write(["files", "remote"]));
+        assert_eq(json_write(r["unknown"]), json_write(["bogus"]));
+        assert_eq(r["closed_sessions"], 1);
+        assert(not c["sessions"].has("sess_1"), "session closed on scope change");
+        let row = store.get_device(c["db"], "dev_a");
+        assert_eq(row["scopes"], "files,remote");
+
+        // Same set again → no change, no session cut.
+        let same = actions.handle_device_scopes(c, map("id", "dev_a", "scopes", ["remote", "files"]));
+        assert(same["ok"]);
+        assert_eq(same["changed"], false);
+        assert_eq(same["closed_sessions"], 0);
+
+        let missing = actions.handle_device_scopes(c, map("id", "dev_zzz", "scopes", ["files"]));
+        assert(not missing["ok"]);
+        assert_eq(missing["error"], "not_found");
+        let bad = actions.handle_device_scopes(c, map("id", "dev_a", "scopes", "files"));
+        assert(not bad["ok"]);
+        assert_eq(bad["error"], "bad_request");
+        let db = c["db"];
+        db.close();
+    });
+
+    tm.case("device.revoke removes access immediately and is audited", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "d3"));
+        seed_device(c, "dev_a", "Pixel 9", ["files"]);
+        c["sessions"]["sess_1"] = map("id", "sess_1", "device_id", "dev_a", "scopes", "files", "kind", "wss", "conn", null, "active", true, "created_at", 0, "last_seen", 0);
+
+        let r = actions.handle_device_revoke(c, map("id", "dev_a"));
+        assert(r["ok"], json_write(r));
+        assert_eq(r["revoked"], true);
+        assert_eq(r["name"], "Pixel 9");
+        assert_eq(r["closed_sessions"], 1);
+        assert(not c["sessions"].has("sess_1"), "sessions closed");
+        assert_eq(store.get_device(c["db"], "dev_a")["revoked"], 1, "row kept for audit");
+        assert_eq(len(actions.handle_device_list(c)["devices"]), 0, "hidden from the list");
+
+        let again = actions.handle_device_revoke(c, map("id", "dev_a"));
+        assert(again["ok"]);
+        assert_eq(again["revoked"], false);
+        assert_eq(again["already"], true);
+        let missing = actions.handle_device_revoke(c, map("id", "dev_nope"));
+        assert(not missing["ok"]);
+        assert_eq(missing["error"], "not_found");
+        let no_id = actions.handle_device_revoke(c, map());
+        assert(not no_id["ok"]);
+        assert_eq(no_id["error"], "bad_request");
+
+        let audit = store.recent_audit(c["db"], 5);
+        assert_eq(audit[0]["action"], "device.revoke");
+        assert(audit[0]["actor"], "desktop");
+        let db = c["db"];
+        db.close();
+    });
+
+    tm.case("activity.list returns newest-first rows and respects limit", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "d4"));
+        store.log_audit(c["db"], "desktop", "pair.open", "w1", 100);
+        store.log_audit(c["db"], "dev_a", "auth.ok", "wss", 101);
+        store.log_audit(c["db"], "desktop", "transfer.done", "tr_1", 102);
+        let all = actions.handle_activity_list(c, map("limit", 10));
+        assert(all["ok"]);
+        assert_eq(len(all["rows"]), 3);
+        assert_eq(all["rows"][0]["action"], "transfer.done");
+        assert_eq(all["rows"][2]["action"], "pair.open");
+        let two = actions.handle_activity_list(c, map("limit", 2));
+        assert_eq(len(two["rows"]), 2);
+        let empty = actions.handle_activity_list(actions.preview_ctx(), map());
+        assert(empty["ok"]);
+        assert_eq(len(empty["rows"]), 0);
+        let db = c["db"];
+        db.close();
+    });
+
+    tm.case("app.state preview and live payloads stay secret-free and consistent", fn(ctx) {
+        let p = actions.handle_pair_open(actions.preview_ctx(), map());
+        assert(p["url"].starts_with("http://127.0.0.1:47880/#pair="), "preview pairing still works");
+        let ps = actions.app_state(actions.preview_ctx());
+        assert_eq(ps["preview"], true);
+        assert_eq(ps["device_count"], 0);
+        assert_eq(ps["running_count"], 0);
+        assert_eq(ps["drives"]["source"], "preview");
+        assert_eq(ps["settings"]["trusted_lan"], "off");
+        assert_eq(ps["power"] == null, true);
+        assert(ps.has("inbox"));
+
+        let c = actions.make_ctx(path_join(ctx["dir"], "d5"));
+        seed_device(c, "dev_a", "Pixel 9", ["files", "power"]);
+        let good = path_join(ctx["dir"], "d5-shared");
+        dir_create(good);
+        assert(actions.handle_settings_set(c, map("device_name", "Studio-Main", "shared_roots", [good]))["ok"]);
+        store.log_audit(c["db"], "desktop", "pair.allow", "scopes=files,power", unix_time() + 5);
+
+        // Fake a fresh drive probe cache so the test never waits on PowerShell.
+        let fake = map("ok", true, "source", "test", "error", "", "drives", [map("name", "C:", "root", "C:\\", "used", 3, "free", 1, "total", 4, "pct", 75, "kind", "drive")]);
+        c["drives_cache"] = map("at", now_ms(), "data", fake);
+
+        let s = actions.app_state(c);
+        assert_eq(s["preview"], false);
+        assert_eq(s["name"], "Studio-Main");
+        assert_eq(s["settings"]["device_name"], "Studio-Main");
+        assert_eq(json_write(s["settings"]["shared_roots"]), json_write([good]));
+        assert_eq(s["device_count"], 1);
+        assert_eq(s["online_count"], 0);
+        assert_eq(s["devices"][0]["name"], "Pixel 9");
+        assert_eq(len(s["drives"]["drives"]), 1);
+        assert_eq(s["running_count"], 0);
+        assert_eq(s["active_transfers"], 0);
+        assert_eq(s["audit"][0]["action"], "pair.allow");
+        assert_eq(s["inbox"], path_join(path_join(ctx["dir"], "d5"), "inbox"));
+        assert(not json_write(s).contains(c["identity"]["secret"]), "secret never serialized");
+
+        // A live plan shows up in transfers and counts as running.
+        c["plans"]["tr_live"] = map(
+            "id", "tr_live", "state", "transferring", "policy", "keep_both",
+            "total", 1000, "done_bytes", 250, "speed", 100.0,
+            "files", [map("idx", 0, "source", "clip/a.mp4", "size", 1000, "skipped", false, "done", false)],
+            "dest_root", path_join(ctx["dir"], "d5-dest"), "device_id", "local",
+            "error", null, "created_at", 600, "updated_at", 601
+        );
+        let s2 = actions.app_state(c);
+        assert_eq(s2["running_count"], 1);
+        assert_eq(s2["active_transfers"], 1);
+        let t0 = s2["transfers"][0];
+        assert_eq(t0["id"], "tr_live");
+        assert_eq(t0["name"], "clip");
+        assert_eq(t0["state"], "active");
+        assert_eq(t0["can_pause"], true);
+        assert_eq(t0["can_cancel"], true);
+        assert_eq(t0["can_resume"], false);
+        let db = c["db"];
+        db.close();
+    });
+
+    let a = tc.done();
+    let b = td.done();
+    let c1 = ts.done();
+    let d = tp.done();
+    let e = tx.done();
+    let f = tm.done();
+    if a != 0 or b != 0 or c1 != 0 or d != 0 or e != 0 or f != 0 { return 1; }
+    return 0;
+}

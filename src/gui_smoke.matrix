@@ -1,0 +1,12 @@
+fn on_ready(event, payload) {
+    gui_eval("document.body.dataset.bridge = 'ready';");
+    return null;
+}
+
+fn main() {
+    gui_title("YConnect — GUI smoke");
+    gui_size(760, 480);
+    gui_bg_color("#F2EFE6");
+    gui_on("ready", on_ready);
+    return 0;
+}

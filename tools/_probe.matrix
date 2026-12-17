@@ -1,0 +1,12 @@
+import "src/gui/send.matrix" as send;
+import "src/gui/drives.matrix" as drives;
+
+fn main() {
+    let el = [];
+    let n3 = send.collect_sources(el);
+    println("A " + string(n3["ok"]) + " " + string(n3["error"]));
+    let d = drives.fallback(el, "x");
+    let dl = d["drives"];
+    println("B " + string(len(dl)));
+    return 0;
+}

@@ -1,0 +1,213 @@
+// Gate 04 manual run: 10 GiB transfer over the real bulk TLS port with a
+// simulated drop at ~40% (after 1024 of 2560 chunks), resume, root-hash
+// verification, and an independent streaming re-hash of the destination.
+//
+// Prerequisite (once):
+//   fsutil file createnew data\gate_src\big.bin 10737418240
+// Run:
+//   spidr run tools/gate_10gb.matrix
+// Cleans up data/gate_home and data/gate_src at the end to reclaim ~20 GiB.
+
+import "src/core/framing.matrix" as framing;
+import "src/core/ids.matrix" as ids;
+import "src/core/manifest.matrix" as manifest;
+import "src/gui/actions.matrix" as actions;
+import "src/node/bulk.matrix" as bulk;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+const SRC_ROOT = "data/gate_src";
+const GATE_HOME = "data/gate_home";
+const CA = "data/certs/server.cer";
+const BULK_ADDR = "127.0.0.1:47801";
+
+fn walk_parts(dir: string) -> int {
+    if not is_dir(dir) { return 0; }
+    let n = 0;
+    let ld = list_dir(dir);
+    if ld.is_err() { return 0; }
+    for name in ld.unwrap() {
+        let p = path_join(dir, name);
+        let st = fs_stat(p);
+        if st.is_err() { continue; }
+        if st.unwrap()["is_dir"] == true {
+            n = n + walk_parts(p);
+        } else {
+            let lower = name.lower();
+            if lower.ends_with(".part") or lower.ends_with(".journal") { n = n + 1; }
+        }
+    }
+    return n;
+}
+
+// Streams the destination file in CHUNK blocks and recomputes the root the
+// same way sender and receiver do: sha256(concat(hex digests of each chunk)).
+fn independent_root(path: string, size: int) -> map {
+    let fh_r = file_open(path, "rb");
+    if fh_r.is_err() { return map("ok", false, "error", string(fh_r.unwrap_err())); }
+    let fh = fh_r.unwrap();
+    let digests = [];
+    let read_total = 0;
+    let chunks = 0;
+    while read_total < size {
+        let rd = file_read(fh, framing.CHUNK);
+        if rd.is_err() { file_close(fh); return map("ok", false, "error", string(rd.unwrap_err())); }
+        let chunk = rd.unwrap();
+        if len(chunk) == 0 { break; }
+        digests.push(sha256(chunk));
+        read_total = read_total + len(chunk);
+        chunks = chunks + 1;
+    }
+    file_close(fh);
+    return map("ok", read_total == size, "root", sha256(digests.join("")), "chunks", chunks, "read", read_total);
+}
+
+fn main() {
+    let tally = [0, 0];
+    let src_file = path_join(SRC_ROOT, "big.bin");
+    if not file_exists(src_file) {
+        println("gate: missing " + src_file + " — run: fsutil file createnew data\\gate_src\\big.bin 10737418240");
+        return 1;
+    }
+    let src_size = int(file_size(src_file).unwrap());
+    if src_size != 10737418240 {
+        println("gate: expected a 10737418240-byte source, found " + string(src_size));
+        return 1;
+    }
+    if not file_exists("data/certs/server.p12") or not file_exists(CA) or not file_exists("data/certs/pass.txt") {
+        println("gate: certs missing — run tools/make-cert.ps1 first");
+        return 1;
+    }
+    if is_dir(GATE_HOME) { dir_remove(GATE_HOME); }
+    let c = actions.make_ctx(GATE_HOME);
+    c["certs_dir"] = "data/certs";
+    c["bulk_port"] = 47801;
+    store.add_device(c["db"], "dev_gate", "Gate Laptop", "windows", sha256("gate-device"), ["files"], null, 1000);
+    let s = sessions.new_session("dev_gate", "files", 0, "wss", unix_ms());
+    if not bulk.start_bulk_listener(c) {
+        println("gate: could not start bulk listener on 47801");
+        return 1;
+    }
+    let events = [];
+    c["on_progress"] = fn(p) { events.push(p["params"]); return null; };
+
+    let m = manifest.build_manifest(SRC_ROOT);
+    if not m["ok"] or m["count"] != 1 {
+        println("gate: unexpected manifest: " + json_write(m));
+        return 1;
+    }
+    let total = int(m["total"]);
+    let total_chunks = (total + framing.CHUNK - 1) / framing.CHUNK;
+    println("gate: manifest total=" + string(total) + " chunks=" + string(total_chunks) + " chunk_size=" + string(framing.CHUNK));
+
+    // ---- phase 1: stream until a simulated drop at 40% ----------------------
+    let tid = ids.new_transfer_id();
+    let t0 = now_ms();
+    let off = transfer.handle_offer(c, s, map("id", tid, "policy", "keep_both", "chunk", framing.CHUNK, "files", m["files"], "total", total), unix_ms());
+    let acc = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+    if not off["ok"] or not acc["ok"] {
+        println("gate: offer/accept failed: " + json_write(off));
+        return 1;
+    }
+    let drop_after = 1024; // 4 GiB = 40% of 10 GiB
+    let r1 = bulk.send_bulk(BULK_ADDR, CA, tid, acc["ticket"], acc["files"], SRC_ROOT, map("drop_after", drop_after, "timeout_ms", 60000));
+    let phase1_ms = now_ms() - t0;
+    let dropped_ok = r1["ok"] == false and r1["state"] == "dropped" and int(r1["sent_chunks"]) == drop_after and int(r1["done_bytes"]) == drop_after * framing.CHUNK;
+    println("gate: phase1 state=" + string(r1["state"]) + " sent_chunks=" + string(r1["sent_chunks"]) + " done_bytes=" + string(r1["done_bytes"]) + " ms=" + string(phase1_ms));
+    if dropped_ok { tally[0] = tally[0] + 1; println("PASS dropped at ~40% after " + string(drop_after) + " chunks"); }
+    else { tally[1] = tally[1] + 1; println("FAIL drop phase: " + json_write(r1)); }
+
+    sleep_ms(500);
+    let part = transfer.part_path(c["dest_root"], tid, 0);
+    let part_sz = 0;
+    if file_exists(part) { part_sz = int(file_size(part).unwrap()); }
+    let db_row = store.get_file(c["db"], tid, 0);
+    let jlines = len(transfer.read_journal(transfer.journal_path(c["dest_root"], tid, 0)));
+    let staged_ok = part_sz == drop_after * framing.CHUNK and int(db_row["received"]) == drop_after * framing.CHUNK and jlines == drop_after;
+    println("gate: staged part=" + string(part_sz) + " db_received=" + string(db_row["received"]) + " journal_lines=" + string(jlines));
+    if staged_ok { tally[0] = tally[0] + 1; println("PASS staged .part, DB offset and digest journal agree at the drop point"); }
+    else { tally[1] = tally[1] + 1; println("FAIL staged state mismatch"); }
+
+    // ---- phase 2: re-offer with resume_of and finish -----------------------
+    let off2 = transfer.handle_offer(c, s, map("id", ids.new_transfer_id(), "policy", "keep_both", "chunk", framing.CHUNK, "files", m["files"], "total", total, "resume_of", tid), unix_ms());
+    let resume_from = 0;
+    if off2["ok"] { resume_from = int(off2["files"][0]["resume_from"]); }
+    println("gate: re-offer resume_from=" + string(resume_from) + " digests=" + string(len(off2["files"][0]["digests"])));
+    let acc2 = transfer.handle_accept(c, s, map("id", tid), unix_ms());
+    if not off2["ok"] or not acc2["ok"] {
+        println("gate: resume offer/accept failed: " + json_write(off2));
+        return 1;
+    }
+    if resume_from == drop_after * framing.CHUNK and len(off2["files"][0]["digests"]) == drop_after {
+        tally[0] = tally[0] + 1; println("PASS resume_from > 0 and equals the acknowledged offset");
+    } else {
+        tally[1] = tally[1] + 1; println("FAIL resume_from wrong");
+    }
+    let t1 = now_ms();
+    let r2 = bulk.send_bulk(BULK_ADDR, CA, tid, acc2["ticket"], acc2["files"], SRC_ROOT, map("timeout_ms", 60000));
+    let phase2_ms = now_ms() - t1;
+    let expect_sent = total - drop_after * framing.CHUNK;
+    println("gate: phase2 state=" + string(r2["state"]) + " sent_chunks=" + string(r2["sent_chunks"]) + " bytes_sent=" + string(r2["bytes_sent"]) + " ms=" + string(phase2_ms));
+    let resumed_ok = r2["ok"] == true and r2["state"] == "done" and int(r2["bytes_sent"]) == expect_sent and int(r2["sent_chunks"]) == total_chunks - drop_after;
+    if resumed_ok { tally[0] = tally[0] + 1; println("PASS resumed transfer finished without resending the " + string(drop_after * framing.CHUNK) + "-byte prefix"); }
+    else { tally[1] = tally[1] + 1; println("FAIL resume phase: " + json_write(r2)); }
+
+    // receiver finalizes right after the last VERIFIED
+    let waited = 0;
+    while waited < 15000 {
+        let pv = transfer.plan_view(c, tid);
+        if pv != null and pv["state"] == "done" { break; }
+        sleep_ms(50);
+        waited = waited + 50;
+    }
+    let dest = path_join(c["dest_root"], "big.bin");
+    let dest_size = 0;
+    if file_exists(dest) { dest_size = int(file_size(dest).unwrap()); }
+    let verified_root = "";
+    for v in r2["verified"] { if v["idx"] == 0 { verified_root = v["root"]; } }
+    let row_done = store.get_file(c["db"], tid, 0);
+    let tr = store.get_transfer(c["db"], tid);
+    let roots_ok = dest_size == total and verified_root != "" and row_done["root_hash"] == verified_root and row_done["state"] == "done" and tr["state"] == "done" and int(tr["done"]) == total;
+    println("gate: dest_size=" + string(dest_size) + " root=" + verified_root + " db_state=" + string(tr["state"]) + " db_done=" + string(tr["done"]));
+    if roots_ok { tally[0] = tally[0] + 1; println("PASS destination committed with matching sender/receiver root hash"); }
+    else { tally[1] = tally[1] + 1; println("FAIL root/state mismatch"); }
+
+    let parts_left = walk_parts(c["dest_root"]);
+    let staging_gone = not is_dir(transfer.staging_dir(c["dest_root"], tid));
+    if parts_left == 0 and staging_gone { tally[0] = tally[0] + 1; println("PASS no .part/.journal files remain in the destination"); }
+    else { tally[1] = tally[1] + 1; println("FAIL leftovers: parts=" + string(parts_left) + " staging_gone=" + string(staging_gone)); }
+
+    // Independent streaming re-hash of the destination (10 GiB read).
+    let t2 = now_ms();
+    let ind = independent_root(dest, total);
+    println("gate: independent re-hash chunks=" + string(ind["chunks"]) + " read=" + string(ind["read"]) + " ms=" + string(now_ms() - t2));
+    if ind["ok"] == true and ind["root"] == verified_root {
+        tally[0] = tally[0] + 1; println("PASS independent streaming re-hash matches the root hash");
+    } else {
+        tally[1] = tally[1] + 1; println("FAIL independent re-hash: " + json_write(ind));
+    }
+
+    println("gate: progress events=" + string(len(events)) + " last_state=" + string(events[len(events) - 1]["state"]));
+    if len(events) >= 2 and events[len(events) - 1]["state"] == "done" and int(events[len(events) - 1]["done"]) == total {
+        tally[0] = tally[0] + 1; println("PASS progress emitted and ended at done");
+    } else {
+        tally[1] = tally[1] + 1; println("FAIL progress events");
+    }
+
+    // ---- cleanup to reclaim ~20 GiB ----------------------------------------
+    c["stop"] = true;
+    sleep_ms(700);
+    let db = c["db"];
+    db.close();
+    try { dir_remove(GATE_HOME); } catch (_e) { }
+    try { dir_remove(SRC_ROOT); } catch (_e) { }
+    let src_gone = not is_dir(SRC_ROOT);
+    let home_gone = not is_dir(GATE_HOME);
+    if src_gone and home_gone { tally[0] = tally[0] + 1; println("PASS gate artifacts removed (source + receiver home)"); }
+    else { tally[1] = tally[1] + 1; println("FAIL cleanup: src_gone=" + string(src_gone) + " home_gone=" + string(home_gone)); }
+
+    println("gate_10gb: " + string(tally[0]) + " passed, " + string(tally[1]) + " failed (phase1 " + string(phase1_ms) + " ms, phase2 " + string(phase2_ms) + " ms)");
+    if tally[1] > 0 { return 1; }
+    return 0;
+}

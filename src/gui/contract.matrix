@@ -1,0 +1,68 @@
+// Desktop bridge contract (Phase 5, step 01).
+// Single source of truth for the two sides of the window bridge:
+//   invoke (JS -> Spid3r): window.spid3r.invoke("<name>", args) -> Promise
+//                          handled by gui_ipc_handle_async("<name>", ...) in
+//                          src/gui/bridge.matrix
+//   event  (Spid3r -> JS): gui_send("<name>", payload) -> window.spid3r.on(name, fn)
+//
+// invoke (JS → Spid3r)                        event (Spid3r → JS)
+// app.state                                   app.state (first push on ready)
+// pair.open / pair.allow / pair.cancel        state.changed
+// device.list / device.revoke / device.scopes pair.pending / pair.closed
+// transfer.offer / pause / resume / cancel    device.seen / device.gone
+// fs.pick_folder / fs.pick_files              transfer.progress / transfer.done
+// power.request / power.cancel / power.confirm  transfer.error
+// settings.get / settings.set                 power.tick / power.done
+// activity.list / drives.list                 audit.appended / files.dropped / toast
+//
+// Additions to the Phase 5 table (all live in bridge.matrix):
+//   device.scopes  - toggle the scopes granted to an already paired device
+//   power.confirm  - run the pending power action now instead of waiting
+//   activity.list  - recent_audit rows for the Activity panel
+//   drives.list    - refresh the drive probe on demand
+//   files.dropped  - OS file_drop paths forwarded to the UI so it can open the
+//                    destination picker before any offer is made
+//   audit.appended - a new audit row was written; payload is the row
+//
+// Every invoke handler spawns its work and settles with gui_ipc_reply /
+// gui_ipc_reject; no handler blocks the window thread on disk, network, or
+// process calls. `tests/desktop_test.matrix` checks that both lists below stay
+// in sync with the strings registered in bridge.matrix.
+
+public const INVOKES = [
+    "app.state",
+    "pair.open", "pair.allow", "pair.cancel",
+    "device.list", "device.revoke", "device.scopes",
+    "transfer.offer", "transfer.pause", "transfer.resume", "transfer.cancel",
+    "fs.pick_folder", "fs.pick_files",
+    "power.request", "power.cancel", "power.confirm",
+    "settings.get", "settings.set",
+    "activity.list", "drives.list"
+];
+
+public const EVENTS = [
+    "app.state",
+    "state.changed",
+    "pair.pending", "pair.closed",
+    "device.seen", "device.gone",
+    "transfer.progress", "transfer.done", "transfer.error",
+    "power.tick", "power.done",
+    "audit.appended", "files.dropped", "toast"
+];
+
+public fn is_invoke(name: string) -> bool {
+    return INVOKES.contains(name);
+}
+
+public fn is_event(name: string) -> bool {
+    return EVENTS.contains(name);
+}
+
+// Event names that are also valid invoke names (the initial state push).
+public fn shared_names() -> list {
+    let out = [];
+    for n in INVOKES {
+        if EVENTS.contains(n) { out.push(n); }
+    }
+    return out;
+}

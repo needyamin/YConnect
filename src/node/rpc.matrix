@@ -1,0 +1,260 @@
+// RPC router + scope guard.
+// The router checks the method's required scope BEFORE dispatch and returns a
+// typed error envelope otherwise. Every response is a protocol envelope string.
+//
+// env map: {db, name, version, ctx, revoke_sessions (closure, optional)}
+
+import "src/core/ids.matrix" as ids;
+import "src/core/paths.matrix" as paths;
+import "src/core/protocol.matrix" as proto;
+import "src/node/sessions.matrix" as sessions;
+import "src/node/store.matrix" as store;
+import "src/node/transfer.matrix" as transfer;
+
+// Method -> required scope. "" means public. Unknown methods also return ""
+// and are rejected as not_found by the router.
+public fn required_scope(method: string) -> string {
+    if method == "system.hello" or method == "system.info" or method == "pair.begin" or method == "auth.response" {
+        return "";
+    }
+    if method == "device.list" or method == "fs.list" or method == "fs.mkdir" or method.starts_with("transfer.") {
+        return "files";
+    }
+    if method.starts_with("remote.") or method == "input.event" or method.starts_with("clipboard.") {
+        return "remote";
+    }
+    if method.starts_with("screen.") {
+        return "screen_view";
+    }
+    if method.starts_with("power.") {
+        return "power";
+    }
+    if method == "pair.open" or method == "pair.allow" or method == "pair.cancel" or method == "device.revoke" or method.starts_with("settings.") {
+        return "admin";
+    }
+    return "";
+}
+
+// ---- handlers --------------------------------------------------------------
+
+fn h_system_hello(_sess, _params, env) {
+    return map("name", env["name"], "proto", 1, "version", env["version"]);
+}
+
+fn h_system_info(sess, _params, env) {
+    let pairing_open = false;
+    if env.has("ctx") and env["ctx"] != null {
+        let c = env["ctx"];
+        if c.has("window") { pairing_open = c["window"] != null; }
+    }
+    return map(
+        "name", env["name"], "version", env["version"], "os", os_name(), "proto", 1,
+        "device_id", sess["device_id"],
+        "scopes", store.scopes_from_list(sess["scopes"]),
+        "pairing_open", pairing_open,
+        "now", unix_time()
+    );
+}
+
+fn h_device_list(_sess, _params, env) {
+    let out = [];
+    for d in store.list_devices(env["db"]) {
+        out.push(map(
+            "id", d["id"], "name", d["name"], "platform", d["platform"],
+            "scopes", store.scopes_from_list(d["scopes"]),
+            "paired_at", d["paired_at"], "last_seen", d["last_seen"],
+            "revoked", d["revoked"], "fp", ids.fingerprint_groups(d["pubkey"])
+        ));
+    }
+    return map("devices", out);
+}
+
+fn h_device_revoke(sess, params, env) {
+    let target = "";
+    if params != null and type_of(params) == "map" and params.has("device") {
+        target = string(params["device"]);
+    }
+    if target == "" {
+        return map("ok", false, "error", "bad_request", "hint", "device is required");
+    }
+    let db = env["db"];
+    if not store.revoke_device(db, target) {
+        return map("ok", false, "error", "not_found", "hint", "No such device");
+    }
+    if env.has("revoke_sessions") and env["revoke_sessions"] != null {
+        let f = env["revoke_sessions"];
+        try { f(target); } catch (_e) { }
+    }
+    store.log_audit(db, sess["device_id"], "device.revoke", target, unix_time());
+    return map("ok", true, "device", target, "revoked", true);
+}
+
+fn h_settings_get(_sess, params, env) {
+    let key = "";
+    if params != null and type_of(params) == "map" and params.has("key") {
+        key = string(params["key"]);
+    }
+    if key == "" {
+        return map("ok", false, "error", "bad_request", "hint", "key is required");
+    }
+    return map("key", key, "value", store.get_setting(env["db"], key, ""));
+}
+
+fn h_settings_set(sess, params, env) {
+    let key = "";
+    let value = "";
+    if params != null and type_of(params) == "map" {
+        if params.has("key") { key = string(params["key"]); }
+        if params.has("value") { value = string(params["value"]); }
+    }
+    if key == "" {
+        return map("ok", false, "error", "bad_request", "hint", "key is required");
+    }
+    store.set_setting(env["db"], key, value);
+    store.log_audit(env["db"], sess["device_id"], "settings.set", key, unix_time());
+    return map("ok", true, "key", key, "value", value);
+}
+
+// ---- transfers + shared folder ---------------------------------------------
+
+fn transfer_ctx(env) {
+    if not env.has("ctx") or env["ctx"] == null { return null; }
+    let ctx = env["ctx"];
+    if not ctx.has("plans_lock") or ctx["plans_lock"] == null { return null; }
+    return ctx;
+}
+
+fn h_transfer_offer(sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Transfer engine is unavailable"); }
+    return transfer.handle_offer(ctx, sess, params, unix_ms());
+}
+
+fn h_transfer_accept(sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Transfer engine is unavailable"); }
+    return transfer.handle_accept(ctx, sess, params, unix_ms());
+}
+
+fn h_transfer_pause(sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Transfer engine is unavailable"); }
+    return transfer.handle_pause(ctx, sess, params, unix_ms());
+}
+
+fn h_transfer_resume(sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Transfer engine is unavailable"); }
+    return transfer.handle_resume(ctx, sess, params, unix_ms());
+}
+
+fn h_transfer_cancel(sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null { return map("ok", false, "error", "internal", "hint", "Transfer engine is unavailable"); }
+    return transfer.handle_cancel(ctx, sess, params, unix_ms());
+}
+
+// fs.list / fs.mkdir browse the receiver's shared inbox root (ctx.dest_root)
+// through the path jail; the sender never chooses the root.
+fn h_fs_list(_sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null or ctx["db"] == null { return map("ok", false, "error", "internal", "hint", "Store is unavailable"); }
+    let root = ctx["dest_root"];
+    let rel = "";
+    if params != null and type_of(params) == "map" and params.has("path") and params["path"] != null {
+        if type_of(params["path"]) != "string" { return map("ok", false, "error", "bad_request", "hint", "path must be a string"); }
+        rel = params["path"].replace("\\", "/");
+        while rel.ends_with("/") { rel = rel.slice(0, len(rel) - 1); }
+    }
+    let abs = root;
+    if rel != "" {
+        let r = paths.resolve_under(root, rel);
+        if not r["ok"] { return map("ok", false, "error", string(r["error"]), "hint", "Rejected path"); }
+        abs = r["path"];
+    }
+    let st = fs_stat(abs);
+    if st.is_err() { return map("ok", false, "error", "not_found", "hint", "No such folder"); }
+    let info = st.unwrap();
+    if info["is_symlink"] == true { return map("ok", false, "error", "symlink", "hint", "Symlinks are not browsable"); }
+    if info["is_dir"] != true { return map("ok", false, "error", "bad_request", "hint", "Not a folder"); }
+    let ld = list_dir(abs);
+    if ld.is_err() { return map("ok", false, "error", "io_error", "hint", string(ld.unwrap_err())); }
+    let names = ld.unwrap();
+    names.sort();
+    let entries = [];
+    let truncated = false;
+    for name in names {
+        if len(entries) >= 1000 { truncated = true; break; }
+        let child = path_join(abs, name);
+        let cst = fs_stat(child);
+        if cst.is_err() { continue; }
+        let ci = cst.unwrap();
+        if ci["is_symlink"] == true { continue; }
+        let child_rel = name;
+        if rel != "" { child_rel = rel + "/" + name; }
+        entries.push(map(
+            "name", name, "path", child_rel,
+            "is_dir", ci["is_dir"], "size", int(ci["size"]), "mtime", int(ci["mtime"])
+        ));
+    }
+    return map("ok", true, "path", rel, "entries", entries, "truncated", truncated);
+}
+
+fn h_fs_mkdir(_sess, params, env) {
+    let ctx = transfer_ctx(env);
+    if ctx == null or ctx["db"] == null { return map("ok", false, "error", "internal", "hint", "Store is unavailable"); }
+    let rel = "";
+    if params != null and type_of(params) == "map" and params.has("path") and type_of(params["path"]) == "string" {
+        rel = params["path"].replace("\\", "/");
+    }
+    if rel == "" { return map("ok", false, "error", "bad_request", "hint", "path is required"); }
+    let r = paths.resolve_under(ctx["dest_root"], rel);
+    if not r["ok"] { return map("ok", false, "error", string(r["error"]), "hint", "Rejected path"); }
+    if is_dir(r["path"]) { return map("ok", true, "path", rel, "created", false); }
+    let dc = dir_create(r["path"]);
+    if dc.is_err() { return map("ok", false, "error", "io_error", "hint", string(dc.unwrap_err())); }
+    return map("ok", true, "path", rel, "created", true);
+}
+
+// ---- dispatch --------------------------------------------------------------
+
+public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
+    if msg == null or not msg.has("id") or not msg.has("method") {
+        return proto.err_res("", "bad_request", "Message needs id and method");
+    }
+    let id = msg["id"];
+    if type_of(msg["method"]) != "string" {
+        return proto.err_res(id, "bad_request", "method must be a string");
+    }
+    let method = msg["method"];
+    if sess == null or not sess["active"] {
+        return proto.err_res(id, "auth_failed", "Not authenticated");
+    }
+    if now_ms - sess["last_seen"] >= sessions.SESSION_IDLE_MS {
+        return proto.err_res(id, "token_expired", "Session expired — reconnect");
+    }
+    let need = required_scope(method);
+    if need != "" and not store.has_scope(sess["scopes"], need) {
+        return proto.err_res(id, "scope_denied", "Grant " + need + " on the PC");
+    }
+    let params = null;
+    if msg.has("params") { params = msg["params"]; }
+    try {
+        if method == "system.hello" { return proto.ok_res(id, h_system_hello(sess, params, env)); }
+        if method == "system.info" { return proto.ok_res(id, h_system_info(sess, params, env)); }
+        if method == "device.list" { return proto.ok_res(id, h_device_list(sess, params, env)); }
+        if method == "device.revoke" { return proto.ok_res(id, h_device_revoke(sess, params, env)); }
+        if method == "settings.get" { return proto.ok_res(id, h_settings_get(sess, params, env)); }
+        if method == "settings.set" { return proto.ok_res(id, h_settings_set(sess, params, env)); }
+        if method == "transfer.offer" { return proto.ok_res(id, h_transfer_offer(sess, params, env)); }
+        if method == "transfer.accept" { return proto.ok_res(id, h_transfer_accept(sess, params, env)); }
+        if method == "transfer.pause" { return proto.ok_res(id, h_transfer_pause(sess, params, env)); }
+        if method == "transfer.resume" { return proto.ok_res(id, h_transfer_resume(sess, params, env)); }
+        if method == "transfer.cancel" { return proto.ok_res(id, h_transfer_cancel(sess, params, env)); }
+        if method == "fs.list" { return proto.ok_res(id, h_fs_list(sess, params, env)); }
+        if method == "fs.mkdir" { return proto.ok_res(id, h_fs_mkdir(sess, params, env)); }
+    } catch (_e) {
+        return proto.err_res(id, "internal", "Handler failed");
+    }
+    return proto.err_res(id, "not_found", "Unknown method: " + method);
+}

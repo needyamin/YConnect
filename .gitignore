@@ -1,0 +1,12 @@
+vendor/
+!ui/desktop/vendor/
+target/
+*.matrixc
+dist/
+data/
+bin/
+*.p12
+*.pfx
+*.key
+*.log
+.yconnect/
