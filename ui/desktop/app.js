@@ -163,10 +163,10 @@
     return Math.max(0, Math.min(100, Math.round((d / t) * 100)));
   }
   function actionLabel(action) {
-    return { 'pair.open': 'Pairing window opened', 'pair.allow': 'Device paired', 'pair.cancel': 'Pairing cancelled', 'auth.ok': 'Device connected', 'device.revoke': 'Device revoked', 'device.scopes': 'Scopes changed', 'settings.set': 'Setting changed', 'transfer.offer': 'Transfer offered', 'transfer.accept': 'Transfer started', 'transfer.pause': 'Transfer paused', 'transfer.resume': 'Transfer resumed', 'transfer.cancel': 'Transfer cancelled', 'transfer.done': 'Transfer finished', 'power.request': 'Power requested', 'power.cancel': 'Power cancelled', 'power.lock': 'Lock', 'power.sleep': 'Sleep', 'power.restart': 'Restart', 'power.shutdown': 'Shut down', 'power.wol': 'Wake-on-LAN', 'screen.start': 'Screen view started', 'screen.stop': 'Screen view stopped', 'screen.consent': 'Screen view consent', 'screen.session': 'Screen view session', 'screen.worker_died': 'Screen capture worker stopped' };
+    var labels = { 'pair.open': 'Pairing window opened', 'pair.allow': 'Device paired', 'pair.cancel': 'Pairing cancelled', 'auth.ok': 'Device connected', 'device.revoke': 'Device revoked', 'device.scopes': 'Scopes changed', 'settings.set': 'Setting changed', 'transfer.offer': 'Transfer offered', 'transfer.accept': 'Transfer started', 'transfer.pause': 'Transfer paused', 'transfer.resume': 'Transfer resumed', 'transfer.cancel': 'Transfer cancelled', 'transfer.done': 'Transfer finished', 'power.request': 'Power requested', 'power.cancel': 'Power cancelled', 'power.lock': 'Lock', 'power.sleep': 'Sleep', 'power.restart': 'Restart', 'power.shutdown': 'Shut down', 'power.wol': 'Wake-on-LAN', 'screen.start': 'Screen view started', 'screen.stop': 'Screen view stopped', 'screen.consent': 'Screen view consent', 'screen.session': 'Screen view session', 'screen.worker_died': 'Screen capture worker stopped' };
     var a = String(action || '');
     if (a.indexOf('power.') === 0) { return 'Power · ' + a.slice(6); }
-    return actionLabel[a] || a;
+    return labels[a] || a;
   }
   function actorLabel(a) {
     var s = String(a || '');
