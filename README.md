@@ -62,23 +62,6 @@ PC dashboard (WebView2 window)
    Start with Windows, close-button behaviour, firewall rules and **Quit
    YConnect**.
 
-## Video walkthrough (1:40, English narration)
-
-[docs/media/yconnect-overview.mp4](docs/media/yconnect-overview.mp4) — 1280×720,
-H.264/AAC, built from the real screenshots below with a neural English voice.
-
-| Time | Chapter |
-|------|---------|
-| 0:00 | Intro — what YConnect is |
-| 0:12 | How it works — PC as server, phone as client, ports |
-| 0:29 | Pairing — QR / 6-digit code, scopes, Allow |
-| 0:40 | Files — send, download, resume, verification |
-| 0:51 | Remote control — trackpad, keys, paste, limits |
-| 1:03 | Screen view — opt-in, PC consent, instant stop |
-| 1:13 | Power — 10 s cancelable countdown, Wake-on-LAN |
-| 1:22 | Install, startup, firewall, uninstall |
-| 1:34 | Outro |
-
 ## Screenshots
 
 ### Pairing a phone
