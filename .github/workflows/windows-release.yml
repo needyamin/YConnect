@@ -59,6 +59,37 @@ jobs:
           foreach ($need in @("spid3r_lang.lib", "LLVM-C.dll")) {
             if (-not (Test-Path (Join-Path $dir $need))) { throw "$need missing from the Spid3r install" }
           }
+
+          # Spid3r's db driver loads sqlite3.dll at runtime and the toolchain
+          # installer does not ship it. Put one next to spid3r.exe (its search
+          # order is SPID3R_SQLITE_PATH, exe dir, %LOCALAPPDATA%\Programs\Spid3r,
+          # system dirs): prefer Python's bundled SQLite DLL, else the official
+          # sqlite.org precompiled Windows DLL zip.
+          $sqlite = Join-Path $dir "sqlite3.dll"
+          if (-not (Test-Path $sqlite)) {
+            try {
+              $py = Get-Command python -ErrorAction SilentlyContinue
+              if ($py) {
+                $base = & python -c "import sys; print(sys.base_prefix)"
+                $cand = Join-Path $base "DLLs\sqlite3.dll"
+                if ($base -and (Test-Path $cand)) { Copy-Item $cand $sqlite -Force }
+              }
+            } catch { }
+          }
+          if (-not (Test-Path $sqlite)) {
+            $page = (Invoke-WebRequest -UseBasicParsing "https://www.sqlite.org/download.html").Content
+            $m = [regex]::Match($page, '(\d{4}/sqlite-dll-win-x64-\d+\.zip)')
+            if (-not $m.Success) { throw "sqlite3.dll not found locally and no sqlite.org DLL link on the download page" }
+            $zip = Join-Path $env:RUNNER_TEMP "sqlite-dll.zip"
+            $ex = Join-Path $env:RUNNER_TEMP "sqlite-dll"
+            curl.exe -fsSL --retry 3 --retry-delay 5 -o $zip ("https://www.sqlite.org/" + $m.Groups[1].Value)
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download the SQLite DLL zip" }
+            Expand-Archive -Path $zip -DestinationPath $ex -Force
+            Copy-Item (Join-Path $ex "sqlite3.dll") $sqlite -Force
+          }
+          if (-not (Test-Path $sqlite)) { throw "sqlite3.dll could not be provisioned next to spid3r.exe" }
+          Write-Host ("sqlite3.dll: " + (Get-Item $sqlite).Length + " bytes")
+
           $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           & $exe version 2>&1 | Select-Object -First 6
 
