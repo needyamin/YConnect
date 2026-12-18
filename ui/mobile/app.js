@@ -1438,7 +1438,7 @@
       st.hidden = false;
       st.className = 'pairstatus waiting';
       var extra = S.pairingOpen === false ? ' No pairing window looks open on the PC right now — press Pair phone on the PC first.' : '';
-      st.innerHTML = '<span class="spinner"></span><div><b>Waiting for approval on ' + esc(S.pendingPair.host) + '</b><small>Tap “Allow this phone” in the YConnect window on the PC. The pairing window closes after 60 seconds.' + extra + '</small></div>';
+      st.innerHTML = '<span class="spinner"></span><div><b>Waiting for approval on ' + esc(S.pendingPair.host) + '</b><small>Tap “Allow this device” in the YConnect window on the PC. The pairing window closes after 60 seconds.' + extra + '</small></div>';
     } else if (S.pairFailed) {
       st.hidden = false;
       st.className = 'pairstatus error';

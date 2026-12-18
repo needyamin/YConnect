@@ -1,9 +1,11 @@
 # YConnect phone PWA (Phase 6)
 
 Served by the PC node on **http://&lt;pc-lan-ip&gt;:47880**. Open that URL in
-Chrome (Android) or Safari (iOS); on the PC, open *Pair phone* and scan the QR
-with the **system camera** (or type the PC address + 6-digit code on the Pair
-screen).
+Chrome (Android) or Safari (iOS), or in any desktop browser on the same
+network. On the PC, open *Pair a device* and either scan the QR with the
+**system camera** or press **Copy link** and paste the link into the browser
+(it carries the one-time token in the `#pair=…` fragment). Without the link,
+type the PC address + 6-digit code on the Pair screen.
 
 ## What runs where
 

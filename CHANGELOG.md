@@ -4,6 +4,16 @@
 
 ### Features
 
+- **Pair from any browser on the LAN**: the Pair a device modal now shows the
+  one-time pairing link next to the QR code with a **Copy link** button (and
+  select-on-focus input). Paste it into Chrome, Edge, Safari or Firefox on
+  another PC, tablet or phone on the same network — the phone PWA is a plain
+  web page at `http://<pc-ip>:47880/`, so the same link pairs and controls the
+  PC from a desktop browser (remote control still needs the `remote` scope
+  and **Trusted LAN** mode on). The modal also shows the base address to
+  type with the 6-digit code, and the Allow button is now **Allow this
+  device**.
+
 - **Windows system tray**: a YConnect icon now lives in the notification area
   (`tools/tray.ps1`, a hidden PowerShell/WinForms helper started next to the
   window and kept in sync through tiny flag files in the data folder — no

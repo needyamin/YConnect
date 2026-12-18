@@ -995,7 +995,11 @@
     else if (S.modal === 'screen') { html = modalScreenConsent(); }
     if (!fresh) { html = html.replace('class="modal-back"', 'class="modal-back still"'); }
     host.innerHTML = html;
-    if (S.modal === 'pair') { paintQr(); updatePairCountdown(); }
+    if (S.modal === 'pair') {
+      paintQr(); updatePairCountdown();
+      var linkInput = $('pairLinkUrl');
+      if (linkInput) { linkInput.addEventListener('focus', function () { try { linkInput.select(); } catch (e) { } }); }
+    }
     if (S.modal === 'power') { updatePowerDom(); }
     if (S.modal === 'screen') { updateScreenConsentDom(); }
   }
@@ -1021,6 +1025,49 @@
     var c = String(code || '');
     return c.length === 6 ? c.slice(0, 3) + ' ' + c.slice(3) : c;
   }
+  // Copies through the async Clipboard API when the page is a secure context,
+  // otherwise falls back to a hidden textarea + execCommand('copy') (WebView2
+  // loads the dashboard from a local file, so navigator.clipboard is absent).
+  function copyWithSelection(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.left = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    var ok = false;
+    try {
+      ta.focus();
+      ta.select();
+      try { ta.setSelectionRange(0, text.length); } catch (e) { }
+      ok = document.execCommand('copy');
+    } catch (e) { ok = false; }
+    if (ta.parentNode) { ta.parentNode.removeChild(ta); }
+    return ok;
+  }
+  function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return copyWithSelection(text); });
+    }
+    return Promise.resolve(copyWithSelection(text));
+  }
+  function copyPairLink() {
+    if (!pairIsOpen() || !S.pair.win || !S.pair.win.url) { return; }
+    var url = String(S.pair.win.url);
+    copyText(url).then(function (ok) {
+      if (ok) {
+        var btn = $('pairCopyBtn');
+        if (btn) { btn.innerHTML = ic('i-check') + ' Copied'; }
+        toast('Pairing link copied — paste it into a browser on the same network', 'ok');
+      } else {
+        var inp = $('pairLinkUrl');
+        if (inp) { inp.focus(); inp.select(); }
+        toast('Could not copy automatically — the link is selected, press Ctrl+C', 'err');
+      }
+    });
+  }
 
   function modalPair() {
     var p = S.pair;
@@ -1036,9 +1083,21 @@
     }).join('');
 
     var codeText = open ? formatCode(p.win.code) : '— — —';
+    var linkUrl = (open && p.win && p.win.url) ? String(p.win.url) : '';
+    var baseUrl = (open && p.win && p.win.ip && p.win.ui_port) ? ('http://' + p.win.ip + ':' + p.win.ui_port + '/') : '';
+    var linkHtml = linkUrl
+      ? '<div class="pair-link" id="pairLink">' +
+          '<label for="pairLinkUrl">No phone? Copy this link into any browser on the same network</label>' +
+          '<div class="pair-link-row">' +
+            '<input class="pair-link-url" id="pairLinkUrl" type="text" readonly spellcheck="false" value="' + esc(linkUrl) + '" aria-label="Pairing link">' +
+            '<button class="btn ghost sm" id="pairCopyBtn" type="button" data-action="pair-copy-link">' + ic('i-link') + ' Copy link</button>' +
+          '</div>' +
+          '<p class="pair-link-note">Opens the same YConnect page in Chrome, Edge, Safari or Firefox on a PC, tablet or phone on this Wi-Fi. Remote control needs <b>Trusted LAN</b> mode on. Or type ' + esc(baseUrl || 'the PC address') + ' and enter the code above.</p>' +
+        '</div>'
+      : '';
     var hint;
     if (open) {
-      hint = 'Scan with your phone camera. The token stays in the link fragment and never reaches a server log.';
+      hint = 'Scan with your phone camera, or copy the link and open it in any browser on the same network. The token stays in the link fragment and never reaches a server log.';
     } else if (p.success) {
       hint = 'Window closed. Open a new window to pair another device.';
     } else if (p.expired) {
@@ -1046,11 +1105,11 @@
     } else {
       hint = 'Open a window to generate a one-time QR and a 6-digit code.';
     }
-    var statusText = open ? (pending ? 'Request received — confirm below' : 'Waiting for a phone to scan…') : (p.expired ? 'Window expired' : 'No active window');
+    var statusText = open ? (pending ? 'Request received — confirm below' : 'Waiting for a device to scan or open the link…') : (p.expired ? 'Window expired' : 'No active window');
 
     return '<div class="modal-back" data-action="modal-back" data-modal="pair">' +
       '<div class="modal" role="dialog" aria-modal="true" aria-label="Pair a device">' +
-      '<div class="modal-head"><div><h3>Pair a device</h3><p>Open the 60-second window, scan the QR on the phone, then confirm here. Reconnects are silent after this.</p></div>' +
+      '<div class="modal-head"><div><h3>Pair a device</h3><p>Open the 60-second window, scan the QR or open the link on any device on the same network, then confirm here. Reconnects are silent after this.</p></div>' +
       '<button class="icon-btn" type="button" data-action="pair-close" aria-label="Close pairing">' + ic('i-x') + '</button></div>' +
       '<div class="pair-grid">' +
       '<div class="qr-wrap"><div class="qr empty" id="qr" role="img" aria-label="Pairing QR code"></div>' +
@@ -1060,6 +1119,7 @@
       '<div class="code' + (open ? '' : ' dim') + '" id="pairCode">' + esc(codeText) + '</div>' +
       '<p id="pairHint">' + esc(hint) + '</p>' +
       '<span class="waiting' + (open ? '' : ' off') + '" id="pairWaiting"><i></i><span id="pairStatus" aria-live="polite">' + esc(statusText) + '</span></span>' +
+      linkHtml +
       '</div></div>' +
       '<div class="bar' + (open && pairRemaining() <= 10000 ? ' warn' : '') + '" id="pairBar" aria-hidden="true"><i id="pairBarFill" style="width:' + (open ? Math.round(pairRemaining() / p.ttlMs * 100) : 0) + '%"></i></div>' +
       (open && pending
@@ -1067,13 +1127,13 @@
         : '') +
       '<div class="perms" role="group" aria-label="Scopes granted to this device">' + perms + '</div>' +
       '<div class="actions">' +
-      '<button class="btn primary" id="pairAllowBtn" type="button" data-action="pair-allow"' + ((open && pending && selectedScopes().length && !p.busy) ? '' : ' disabled') + '>' + (p.busy ? 'Working…' : 'Allow this phone') + '</button>' +
+      '<button class="btn primary" id="pairAllowBtn" type="button" data-action="pair-allow"' + ((open && pending && selectedScopes().length && !p.busy) ? '' : ' disabled') + '>' + (p.busy ? 'Working…' : 'Allow this device') + '</button>' +
       (open ? '' : '<button class="btn ghost" id="pairOpenBtn" type="button" data-action="pair-open-window"' + (p.busy ? ' disabled' : '') + '>' + ((p.expired || p.success) ? 'Open new window' : 'Open 60-second window') + '</button>') +
       (open ? '<button class="btn ghost" id="pairCancelBtn" type="button" data-action="pair-cancel-window"' + (p.busy ? ' disabled' : '') + '>Cancel window</button>' : '') +
       '</div>' +
       (p.error ? '<p class="msg err" role="alert">' + esc(p.error) + '</p>' : '') +
       (p.success ? '<p class="msg ok" role="status">' + esc(p.success) + '</p>' : '') +
-      '<p class="modal-note"><b>Ed25519</b> · keys are generated on-device and never leave it. The token is single-use and the window closes on first use, cancel, or expiry. Allow pins the phone key and signs the transcript so the phone can verify this PC.</p>' +
+      '<p class="modal-note"><b>Ed25519</b> · keys are generated on-device and never leave it. The token is single-use and the window closes on first use, cancel, or expiry. Allow pins the device key and signs the transcript so the device can verify this PC.</p>' +
       '</div></div>';
   }
 
@@ -1731,6 +1791,9 @@
         break;
       case 'pair-allow':
         allowPairing();
+        break;
+      case 'pair-copy-link':
+        copyPairLink();
         break;
 
       case 'send-files':

@@ -385,6 +385,14 @@
     .code { font-family: var(--font-mono); font-size: clamp(30px, 4vw, 38px); font-weight: 700; letter-spacing: .1em; line-height: 1.1; margin: 5px 0 6px; color: var(--ink); }
     .code.dim { color: var(--muted-2); letter-spacing: .08em; }
     .pair-side p { margin: 0 0 8px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .pair-link { margin: 10px 0 4px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .55); }
+    .pair-link > label { display: block; font-family: var(--font-mono); font-size: 9px; letter-spacing: .1em; line-height: 1.4; color: var(--muted-2); text-transform: uppercase; margin-bottom: 6px; }
+    .pair-link-row { display: flex; gap: 6px; align-items: center; }
+    .pair-link-url { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 10.5px; color: var(--ink); background: var(--card); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 8px; text-overflow: ellipsis; }
+    .pair-link-url:focus { outline: 2px solid var(--ink); outline-offset: 1px; }
+    .pair-link .btn.sm { flex: none; white-space: nowrap; }
+    .pair-side .pair-link-note { margin: 6px 0 0; font-size: 11px; line-height: 1.45; color: var(--muted); }
+    .pair-side .pair-link-note b { font-weight: 700; color: var(--ink); }
     .chip { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .04em; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; }
     .chip.open { background: var(--lime-soft); border-color: rgba(169, 221, 37, .55); color: #3F5308; }
     .chip.warn { background: var(--danger-soft); border-color: rgba(180, 55, 31, .25); color: var(--danger); }
@@ -585,6 +593,7 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7 14h10"/></symbol>
     <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5V3h6v1.5M9 10h6M9 14h6"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1.2 1.2"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1.2-1.2"/></symbol>
     <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6l-5 4zM16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>

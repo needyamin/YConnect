@@ -43,10 +43,13 @@ PC dashboard (WebView2 window)
    the portable folder, or the Start Menu shortcut after `install.ps1`.
    First run creates a TLS certificate and an Ed25519 identity in the data
    folder; the dashboard window opens.
-2. **Pair a phone** — click **Pair a phone** on the PC. A 60-second window
-   shows a QR code and a 6-digit code. On the phone open
-   `http://<pc-ip>:47880/`, type the code (or scan the QR with the system
-   camera app), then tick the scopes on the PC and press **Allow this phone**.
+2. **Pair a device** — click **Pair a device** on the PC. A 60-second window
+   shows a QR code, a copyable pairing link and a 6-digit code. On the phone
+   scan the QR with the system camera app, or open the link in any browser on
+   the same network (another PC, tablet or phone — the link opens
+   `http://<pc-ip>:47880/#pair=…` directly); or open `http://<pc-ip>:47880/`
+   and type the code. Then tick the scopes on the PC and press **Allow this
+   device**.
 3. **Send files** — phone: **Files → Send to PC** picks files and uploads
    them to the PC inbox with resume. Phone: **Files → On the PC** downloads
    files the phone sent (or that are shared). On the PC: **Transfers → Send
@@ -71,8 +74,8 @@ PC dashboard (WebView2 window)
 | ![Pair a device dialog with QR code and 6-digit code](docs/screenshots/dashboard-pairing.png) | ![Phone pair screen waiting for approval](docs/screenshots/phone-pairing.png) |
 
 The QR link and the 6-digit code are single-use and expire after 60 seconds.
-The phone shows up on the PC as a pending request; nothing is trusted until
-you press **Allow this phone**.
+The device shows up on the PC as a pending request; nothing is trusted until
+you press **Allow this device**.
 
 ### Phone web app
 
