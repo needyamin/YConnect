@@ -1,17 +1,19 @@
-# YConnect release build (Phase 10, steps 02, 03, 09 + NSIS installer).
+# YConnect release build (Phase 10, steps 02, 03, 09 + NSIS installer + Store MSIX).
 # Produces:
 #   dist/YConnect-<version>-win-x64/            portable folder (run YConnect.exe)
 #   dist/YConnect-<version>-portable-win-x64.zip
 #   dist/YConnect-<version>-setup-win-x64.exe   NSIS installer (when makensis is found)
+#   dist/YConnect-<version>-x64.msix            Microsoft Store package (tools\msix.ps1, Windows SDK makeappx)
 #   dist/SHA256SUMS.txt
 #
-# Usage:  powershell -ExecutionPolicy Bypass -File tools\build.ps1 [-Version 0.1.0] [-SkipTests] [-NoInstaller]
+# Usage:  powershell -ExecutionPolicy Bypass -File tools\build.ps1 [-Version 0.1.0] [-SkipTests] [-NoInstaller] [-NoMsix]
 param(
   [string]$Version = "",
   [string]$OutDir = "",
   [switch]$SkipTests,
   [switch]$NoZip,
-  [switch]$NoInstaller
+  [switch]$NoInstaller,
+  [switch]$NoMsix
 )
 
 $ErrorActionPreference = "Stop"
@@ -186,6 +188,23 @@ if (-not $NoInstaller) {
   }
 }
 
+# 8. Microsoft Store MSIX package (makeappx.exe from the Windows SDK; identity
+#    from store\AppxManifest.xml.in -> Partner Center product ANSNEWTECH.YConnect).
+$msixPath = Join-Path $OutDir ("YConnect-" + $Version + "-x64.msix")
+$msixHash = ""
+if (-not $NoMsix) {
+  $msixScript = Join-Path $root "tools\msix.ps1"
+  if (-not (Test-Path $msixScript)) { throw ("Missing MSIX builder: " + $msixScript) }
+  if (Test-Path $msixPath) { Remove-Item -Force $msixPath }
+  Invoke-Step "build Microsoft Store MSIX" {
+    & $msixScript -Version $Version -AppDir $appDir -OutDir $OutDir
+  }
+  if (-not (Test-Path $msixPath)) { throw ("MSIX build did not produce " + $msixPath) }
+  $msixHash = (Get-FileHash -Algorithm SHA256 $msixPath).Hash.ToLower()
+  $hashLines += ($msixHash + "  " + (Split-Path -Leaf $msixPath))
+  Write-Host ("msix: " + $msixPath + " (" + [math]::Round((Get-Item $msixPath).Length / 1MB, 1) + " MB)")
+}
+
 $eh = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
 $hashLines += ($eh + "  YConnect-" + $Version + "-win-x64/YConnect.exe")
 Set-Content -Path (Join-Path $OutDir "SHA256SUMS.txt") -Value ($hashLines -join "`n") -Encoding ascii
@@ -197,6 +216,9 @@ Write-Host ("YConnect.exe:    " + $exeMb + " MB")
 Write-Host ("SHA-256:         " + $eh)
 if ($setupHash) {
   Write-Host ("setup SHA-256:   " + $setupHash)
+}
+if ($msixHash) {
+  Write-Host ("msix SHA-256:    " + $msixHash)
 }
 Write-Host ("checksums:       " + (Join-Path $OutDir "SHA256SUMS.txt"))
 Write-Host "Done."

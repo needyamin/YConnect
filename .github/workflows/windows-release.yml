@@ -1,0 +1,138 @@
+name: Windows build & Microsoft Store MSIX
+
+# Builds, tests and packages YConnect on every push (and pull request / manual
+# run): YConnect.exe, the portable zip, the NSIS setup and the Microsoft Store
+# MSIX package (dist/YConnect-<version>-x64.msix). The MSIX is uploaded as the
+# `yconnect-windows-x64` artifact. When a GitHub release is published, the
+# same workflow attaches the MSIX, setup, portable zip and SHA256SUMS.txt to
+# that release.
+#
+# The Store package identity matches the Partner Center product reserved for
+# YConnect (store/README.md): ANSNEWTECH.YConnect, publisher
+# CN=087A9974-75CB-44FC-B893-8D3999E5E5E5, display name ANSNEW TECH.,
+# Store ID 9PFJSCDWZKQS. The package is left unsigned - Microsoft Store signs
+# Store packages during certification.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SPID3R_VERSION: "1.7.3"
+  MSIX_IDENTITY_NAME: "ANSNEWTECH.YConnect"
+  MSIX_PUBLISHER: "CN=087A9974-75CB-44FC-B893-8D3999E5E5E5"
+  MSIX_PUBLISHER_DISPLAY_NAME: "ANSNEW TECH."
+
+jobs:
+  windows:
+    name: Build, test & package (Windows x64 + MSIX)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Spid3r toolchain
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP "Spid3r-Setup-$env:SPID3R_VERSION.exe"
+          $url = "https://github.com/needyamin/spid3r/releases/download/v$env:SPID3R_VERSION/Spid3r-Setup-$env:SPID3R_VERSION.exe"
+          curl.exe -fsSL --retry 3 --retry-delay 5 -o $setup $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download $url" }
+          $dir = Join-Path $env:RUNNER_TEMP "spid3r"
+          $p = Start-Process -FilePath $setup -ArgumentList "/S", "/NOPATH", "/NOEDITOR", "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Spid3r silent install failed with exit $($p.ExitCode)" }
+          $exe = Join-Path $dir "spid3r.exe"
+          if (-not (Test-Path $exe)) { throw "spid3r.exe not found in $dir" }
+          foreach ($need in @("spid3r_lang.lib", "LLVM-C.dll")) {
+            if (-not (Test-Path (Join-Path $dir $need))) { throw "$need missing from the Spid3r install" }
+          }
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $exe version 2>&1 | Select-Object -First 6
+
+      - name: Build the Windows input helper (bin\yconnect-input.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
+          spid3r build src/adapters/input_agent.matrix -o bin/yconnect-input.exe --link-lib user32 --release
+          if ($LASTEXITCODE -ne 0) { throw "input helper build failed with exit $LASTEXITCODE" }
+          if (-not (Test-Path bin/yconnect-input.exe)) { throw "bin/yconnect-input.exe was not produced" }
+
+      - name: Install NSIS (for the setup.exe; optional)
+        continue-on-error: true
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Build, test and package (exe, zip, setup, MSIX)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "tools\build.ps1 failed with exit $LASTEXITCODE" }
+
+      - name: Verify the Store MSIX
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem dist -Filter "YConnect-*-x64.msix" | Select-Object -First 1
+          if (-not $msix) { throw "no YConnect-*-x64.msix was produced" }
+          if ($msix.Length -lt 10MB) { throw "MSIX is only $($msix.Length) bytes - payload missing" }
+          $sha = (Get-FileHash -Algorithm SHA256 $msix.FullName).Hash.ToLower()
+          Write-Host ("Store MSIX: " + $msix.Name + " (" + [math]::Round($msix.Length / 1MB, 1) + " MB) sha256=" + $sha)
+          $sums = Get-Content dist\SHA256SUMS.txt -Raw
+          if (-not $sums.Contains($sha)) { throw "MSIX sha256 is missing from dist\SHA256SUMS.txt" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
+          try {
+            $names = @($zip.Entries | ForEach-Object { $_.FullName })
+            $entry = $zip.Entries | Where-Object { $_.FullName -eq "AppxManifest.xml" } | Select-Object -First 1
+            if (-not $entry) { throw "MSIX has no AppxManifest.xml" }
+            $reader = New-Object System.IO.StreamReader($entry.Open())
+            $xml = [xml]$reader.ReadToEnd()
+            $reader.Dispose()
+            $id = $xml.Package.Identity
+            if ($id.Name -ne $env:MSIX_IDENTITY_NAME) { throw "Identity Name is $($id.Name)" }
+            if ($id.Publisher -ne $env:MSIX_PUBLISHER) { throw "Identity Publisher is $($id.Publisher)" }
+            if ($id.ProcessorArchitecture -ne "x64") { throw "Architecture is $($id.ProcessorArchitecture)" }
+            Write-Host ("Identity: " + $id.Name + " " + $id.Version + " " + $id.ProcessorArchitecture + " (" + $names.Count + " entries)")
+          } finally {
+            $zip.Dispose()
+          }
+          Get-ChildItem dist | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: yconnect-windows-x64
+          path: |
+            dist/YConnect-*-x64.msix
+            dist/YConnect-*-setup-win-x64.exe
+            dist/YConnect-*-portable-win-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Attach packages to the published release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.event.release.tag_name }}"
+          $files = @()
+          $files += (Get-ChildItem dist -Filter "YConnect-*-x64.msix" | ForEach-Object { $_.FullName })
+          $files += (Get-ChildItem dist -Filter "YConnect-*-setup-win-x64.exe" | ForEach-Object { $_.FullName })
+          $files += (Get-ChildItem dist -Filter "YConnect-*-portable-win-x64.zip" | ForEach-Object { $_.FullName })
+          $files += (Join-Path (Get-Location) "dist\SHA256SUMS.txt")
+          gh release upload $tag @files --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit $LASTEXITCODE" }
+          Write-Host ("Attached " + $files.Count + " files to release " + $tag)

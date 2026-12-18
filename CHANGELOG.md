@@ -4,6 +4,25 @@
 
 ### Features
 
+- **Microsoft Store MSIX package**: `tools\build.ps1` now also produces
+  `dist\YConnect-0.1.0-x64.msix` through `tools\msix.ps1` (Windows SDK
+  `makeappx.exe`), built from `store\AppxManifest.xml.in` and the Store tiles
+  in `store\Assets\` (generated from `ui\desktop\icon.png` by
+  `tools\msix\make_assets.py`). The manifest identity matches the Partner
+  Center product reserved for YConnect — `ANSNEWTECH.YConnect`, publisher
+  `CN=087A9974-75CB-44FC-B893-8D3999E5E5E5`, display name `ANSNEW TECH.`,
+  PFN `ANSNEWTECH.YConnect_7gnedkmjvvvj0`, Store ID `9PFJSCDWZKQS` — declares
+  `runFullTrust` and ships an install marker so data goes to the package's
+  virtualized `%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect`.
+  The package is unsigned (Microsoft Store signs Store packages during
+  certification); `-PfxPath`/`-PfxPassword` signs it with `signtool` for
+  local sideload testing. New `.github/workflows/windows-release.yml` builds
+  and tests on every push, uploads `yconnect-windows-x64` (MSIX, setup,
+  portable zip, `SHA256SUMS.txt`) and attaches those files to a published
+  GitHub release. `store\README.md` records the Partner Center identity,
+  submission notes and MSIX limitations; `tools\build.ps1 -NoMsix` skips the
+  package.
+
 - **Trusted LAN mode is on by default**: a fresh install (or any data folder
   where the setting was never toggled) starts the plain-WebSocket listener on
   47802, so phone and desktop-browser remote control work out of the box.

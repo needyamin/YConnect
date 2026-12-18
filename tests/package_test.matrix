@@ -955,6 +955,55 @@ fn main() -> int {
         assert(main_src.contains("tray.claim_instance(boot_home, own_pid)"), "main claims the data home first");
     });
 
+    ts.case("Microsoft Store MSIX: manifest, identity, assets and CI wiring", fn(ctx) {
+        let tpl = read_file("store/AppxManifest.xml.in").unwrap();
+        assert(tpl.contains("Name=\"@MSIX_IDENTITY_NAME@\""), "identity name token");
+        assert(tpl.contains("Publisher=\"@MSIX_PUBLISHER@\""), "publisher token");
+        assert(tpl.contains("Version=\"@MSIX_VERSION@\""), "version token");
+        assert(tpl.contains("ProcessorArchitecture=\"@MSIX_ARCH@\""), "arch token");
+        assert(tpl.contains("DisplayName>@MSIX_PUBLISHER_DISPLAY@<"), "publisher display token");
+        assert(tpl.contains("Executable=\"YConnect.exe\""), "launches YConnect.exe");
+        assert(tpl.contains("EntryPoint=\"Windows.FullTrustApplication\""), "full-trust entry point");
+        assert(tpl.contains("Name=\"runFullTrust\""), "runFullTrust capability");
+        assert(tpl.contains("TargetDeviceFamily Name=\"Windows.Desktop\""), "Windows.Desktop target");
+        assert(tpl.contains("Square150x150Logo=\"Assets\\Square150x150Logo.png\""), "150 tile");
+        assert(tpl.contains("Square44x44Logo=\"Assets\\Square44x44Logo.png\""), "44 tile");
+        assert(tpl.contains("Wide310x150Logo=\"Assets\\Wide310x150Logo.png\""), "wide tile");
+        assert(tpl.contains("Square310x310Logo=\"Assets\\Square310x310Logo.png\""), "310 tile");
+        assert(tpl.contains("Square71x71Logo=\"Assets\\Square71x71Logo.png\""), "71 tile");
+        assert(tpl.contains("<DisplayName>YConnect</DisplayName>"), "display name");
+        assert(tpl.contains("<Logo>Assets\\StoreLogo.png</Logo>"), "store logo");
+        for a in ["StoreLogo.png", "Square44x44Logo.png", "Square71x71Logo.png", "Square150x150Logo.png", "Square310x310Logo.png", "Wide310x150Logo.png"] {
+            assert(file_exists("store/Assets/" + a), "asset " + a);
+        }
+        assert(file_exists("tools/msix/make_assets.py"), "asset generator");
+        // Partner Center product identity (Product identity / supplemental info).
+        let doc = read_file("store/README.md").unwrap();
+        for want in ["ANSNEWTECH.YConnect", "CN=087A9974-75CB-44FC-B893-8D3999E5E5E5", "ANSNEW TECH.", "ANSNEWTECH.YConnect_7gnedkmjvvvj0", "S-1-15-2-1182293509-836463576-4222349552-950717737-3726623739-2142785578-782886131", "9PFJSCDWZKQS", "In draft"] {
+            assert(doc.contains(want), "store README lists " + want);
+        }
+        let msix = read_file("tools/msix.ps1").unwrap();
+        assert(msix.contains("ANSNEWTECH.YConnect"), "msix.ps1 default identity name");
+        assert(msix.contains("CN=087A9974-75CB-44FC-B893-8D3999E5E5E5"), "msix.ps1 default publisher");
+        assert(msix.contains("ANSNEW TECH."), "msix.ps1 default publisher display name");
+        assert(msix.contains("makeappx"), "msix.ps1 uses makeappx");
+        assert(msix.contains("store\\AppxManifest.xml.in"), "msix.ps1 reads the manifest template");
+        assert(msix.contains("yconnect-install.json"), "msix.ps1 writes the install marker");
+        assert(msix.contains("Windows.FullTrustApplication"), "msix.ps1 checks the entry point");
+        assert(msix.contains("runFullTrust"), "msix.ps1 checks runFullTrust");
+        assert(msix.contains("signtool"), "msix.ps1 supports optional signing");
+        let build = read_file("tools/build.ps1").unwrap();
+        assert(build.contains("tools\\msix.ps1"), "build.ps1 calls msix.ps1");
+        assert(build.contains("-x64.msix"), "build.ps1 names the msix");
+        assert(build.contains("NoMsix"), "build.ps1 can skip the msix");
+        let ci = read_file(".github/workflows/windows-release.yml").unwrap();
+        assert(ci.contains("tools\\build.ps1"), "CI runs build.ps1");
+        assert(ci.contains("gh release upload"), "CI attaches assets to releases");
+        assert(ci.contains("YConnect-*-x64.msix"), "CI uploads the msix");
+        assert(ci.contains("release:"), "CI listens for releases");
+        assert(ci.contains("actions/upload-artifact"), "CI uploads build artifacts");
+    });
+
     let a = tf.done();
     let b = ti.done();
     let c1 = ta.done();

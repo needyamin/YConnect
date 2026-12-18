@@ -29,6 +29,17 @@ shortcut and the data folder, and exits non-zero if anything is left.
 `uninstall.ps1 -KeepData` leaves `%LOCALAPPDATA%\YConnect` (identity,
 database, inbox) in place. Reinstalling reuses it.
 
+**Microsoft Store (MSIX) build: where is my data, and how do I add firewall rules?**
+The Store package keeps everything in its virtualized data folder,
+`%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect`,
+not in `%LOCALAPPDATA%\YConnect`. It does not request elevation, so
+**Settings → Windows Firewall** reports `needs_admin` and lists the exact
+`netsh` commands to run once from an administrator prompt. The **Start with
+Windows** toggle cannot register a logon entry from inside the package — use
+a Startup-folder shortcut to
+`shell:AppsFolder\ANSNEWTECH.YConnect_7gnedkmjvvvj0!YConnect` instead. See
+[store/README.md](store/README.md).
+
 ## Starting and autostart
 
 **"Start with Windows" is greyed out ("Install first")**

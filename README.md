@@ -116,6 +116,10 @@ carries three Windows x64 files (checksums in `SHA256SUMS.txt`):
 | `YConnect-0.1.0-portable-win-x64.zip` | Portable folder + `install.ps1` / `uninstall.ps1` scripts |
 | `YConnect-0.1.0-win-x64\YConnect.exe` | Single executable (inside the portable zip) |
 
+A fourth file, `YConnect-0.1.0-x64.msix`, is the Microsoft Store package — it
+is built by `tools\build.ps1` and by CI, and attached to releases published
+from now on (see [Microsoft Store (MSIX)](#microsoft-store-msix)).
+
 ### Option A — NSIS installer (recommended)
 
 1. Download `YConnect-0.1.0-setup-win-x64.exe` and verify it against
@@ -158,6 +162,37 @@ Run `YConnect.exe` straight from the extracted folder (or double-click
 copy and starts it). Data lives in `.\data` next to the exe (handy for a USB
 stick or a quick test). Nothing is registered except the firewall rules you
 add from Settings.
+
+### Microsoft Store (MSIX)
+
+YConnect is being listed on the Microsoft Store (listing **in draft**,
+Store ID `9PFJSCDWZKQS`). The package identity reserved in Partner Center is:
+
+| Field | Value |
+|-------|-------|
+| Package/Identity/Name | `ANSNEWTECH.YConnect` |
+| Package/Identity/Publisher | `CN=087A9974-75CB-44FC-B893-8D3999E5E5E5` |
+| Package/Properties/PublisherDisplayName | `ANSNEW TECH.` |
+| Package Family Name (PFN) | `ANSNEWTECH.YConnect_7gnedkmjvvvj0` |
+| Package SID | `S-1-15-2-1182293509-836463576-4222349552-950717737-3726623739-2142785578-782886131` |
+| Store ID | `9PFJSCDWZKQS` |
+| Store deep link / Web Store URL | available after the product is live |
+
+`tools\build.ps1` builds `dist\YConnect-0.1.0-x64.msix` with the Windows SDK
+`makeappx.exe` (`tools\msix.ps1`) from `store\AppxManifest.xml.in` and the
+Store tiles in `store\Assets\` (generated from `ui\desktop\icon.png` by
+`tools\msix\make_assets.py`). The package is left unsigned — Microsoft Store
+signs Store packages during certification. The GitHub Actions workflow
+`.github/workflows/windows-release.yml` builds and tests on every push,
+uploads the MSIX as the `yconnect-windows-x64` artifact, and attaches the
+MSIX (with the setup, portable zip and `SHA256SUMS.txt`) when a GitHub release
+is published.
+
+The Store build keeps data in the package's virtualized
+`%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect`
+folder and does not request elevation (firewall rules are added from an
+administrator prompt with the `netsh` commands Settings shows). Full details,
+submission notes and sideload signing: [store/README.md](store/README.md).
 
 ### First launch
 
@@ -267,6 +302,7 @@ include the :47802 rule by default (`-NoTrustedLan` skips it).
 | Database | `<data>\yconnect.db` (devices, transfers, audit) | same |
 | Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YConnect` | — |
 | Firewall | 4 rules named `YConnect *`, private profile only | — |
+| MSIX (Store) build | data in `%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect`, app in `C:\Program Files\WindowsApps\ANSNEWTECH.YConnect_…` | — |
 
 `YCONNECT_HOME` overrides the data folder; `YCONNECT_APP_DIR` overrides the
 app folder (used by tests).
@@ -297,7 +333,7 @@ The release artifacts are Windows x64 only.
 ## Build from source
 
 ```powershell
-# requires Spid3r 1.7.2 on PATH (or %LOCALAPPDATA%\Programs\Spid3r\spid3r.exe)
+# requires Spid3r 1.7.2 or newer on PATH (or %LOCALAPPDATA%\Programs\Spid3r\spid3r.exe)
 spid3r check src
 spid3r run tests/desktop_test.matrix
 powershell -ExecutionPolicy Bypass -File tools\build.ps1
@@ -310,7 +346,17 @@ from `ui\desktop\icon.ico`), stages the files the node reads from disk (`ui/`,
 writes `dist\SHA256SUMS.txt` and — when `makensis.exe` (NSIS 3) is installed —
 compiles `tools\installer.nsi` into `dist\YConnect-<ver>-setup-win-x64.exe`
 (skip with `-NoInstaller`). The installer's welcome/header bitmaps are
-regenerated from the icon by `tools\nsis\make_branding.py`.
+regenerated from the icon by `tools\nsis\make_branding.py`. It then packs the
+Microsoft Store package `dist\YConnect-<ver>-x64.msix` with `tools\msix.ps1`
+(needs the Windows SDK `makeappx.exe`; skip with `-NoMsix`; sign a local test
+copy with `-PfxPath`/`-PfxPassword`).
+
+CI: `.github/workflows/windows-release.yml` runs the same build on
+`windows-latest` for every push to `main`, pull request and manual run
+(installing the Spid3r toolchain from its GitHub release and building
+`bin\yconnect-input.exe` from `src/adapters/input_agent.matrix` first),
+uploads `yconnect-windows-x64` (MSIX, setup, zip, `SHA256SUMS.txt`), and
+attaches those files to a GitHub release when it is published.
 
 Dev run without building: `spid3r gui src/main.matrix --html ui/desktop/index.html`
 (or add `--dry-run` for the sandboxed preview context, which needs no disk,

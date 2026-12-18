@@ -362,6 +362,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
 .dl .dl-link{margin-top:auto;display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:700;color:var(--ink)}
 .dl .dl-link .ic{width:15px;height:15px}
 .dl .dl-link:hover{text-decoration:underline}
+.dl code,.table-note code{white-space:normal;overflow-wrap:anywhere;word-break:break-word}
 .hash{display:flex;align-items:center;gap:8px;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-family:var(--font-mono);font-size:10.5px;line-height:1.5;color:var(--ink-2)}
 .hash code{flex:1;min-width:0;white-space:normal;word-break:break-all;background:none;padding:0;font-size:inherit;font-family:inherit}
 .copy{flex:none;display:inline-flex;align-items:center;gap:5px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:11px;font-weight:700;color:var(--ink);transition:background .15s ease,color .15s ease;white-space:nowrap}
@@ -1191,10 +1192,16 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
     <div class="sec-head rv">
       <span class="sec-tag"><b>13</b>Install</span>
       <h2 id="install-title">Running in under a minute. No admin needed.</h2>
-      <p class="sec-lede">Four ways to get it: the Windows installer (NSIS), the portable zip, the single executable, or the source. Everything is checksummed in <code>dist\SHA256SUMS.txt</code> and attached to the <a href="https://github.com/needyamin/YConnect/releases" target="_blank" rel="noopener">v0.1.0 GitHub release</a>.</p>
+      <p class="sec-lede">Five ways to get it: the Microsoft Store package (MSIX), the Windows installer (NSIS), the portable zip, the single executable, or the source. Everything is checksummed in <code>dist\SHA256SUMS.txt</code>; the release assets live on the <a href="https://github.com/needyamin/YConnect/releases" target="_blank" rel="noopener">v0.1.0 GitHub release</a>, and the MSIX is built by CI on every push and attached when a release is published.</p>
     </div>
 
     <div class="dl-grid" id="download">
+      <article class="dl rv" style="grid-column:1/-1">
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg></span><div><h3>Microsoft Store package (MSIX)</h3><div class="dl-meta">YConnect-0.1.0-x64.msix · x64 · Store ID 9PFJSCDWZKQS · listing in draft</div></div></div>
+        <p>Full-trust MSIX for the Microsoft Store: package identity <code>ANSNEWTECH.YConnect</code>, publisher <b>ANSNEW TECH.</b> (<code>CN=087A9974-75CB-44FC-B893-8D3999E5E5E5</code>), PFN <code>ANSNEWTECH.YConnect_7gnedkmjvvvj0</code>. Built by <code>tools\build.ps1</code> with the Windows SDK <code>makeappx.exe</code> and by GitHub Actions on every push; the Store signs the package during certification. Data lives in the package's virtualized <code>%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect</code>.</p>
+        <div class="hash"><code>ANSNEWTECH.YConnect · 9PFJSCDWZKQS</code><button type="button" class="copy" data-copy="ANSNEWTECH.YConnect">Copy</button></div>
+        <a class="dl-link" href="../store/README.md" target="_blank" rel="noopener">Store identity, submission notes &amp; MSIX details <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </article>
       <article class="dl rv" style="grid-column:1/-1">
         <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></span><div><h3>Windows installer (NSIS)</h3><div class="dl-meta">YConnect-0.1.0-setup-win-x64.exe · 21.6 MB · per-user, no admin</div></div></div>
         <p>Double-click, pick <b>Install</b>, done. Installs to <code>%LOCALAPPDATA%\Programs\YConnect</code>, adds the Start Menu shortcut and an <b>Apps &amp; Features</b> entry, and offers optional desktop shortcut, Start with Windows and firewall rules (one UAC prompt). Uninstall from Settings → Apps. Silent: <code>/S</code>.</p>
@@ -1315,10 +1322,12 @@ YConnect.exe --minimized   :: start hidden in the system tray</code></div>
               <tr><td><b>Database</b></td><td><code>&lt;data&gt;\yconnect.db</code> — devices, transfers, audit</td><td>same</td></tr>
               <tr><td><b>Autostart</b></td><td><code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YConnect</code></td><td>—</td></tr>
               <tr><td><b>Firewall</b></td><td>Rules named <code>YConnect *</code>, private profile only</td><td>—</td></tr>
+              <tr><td><b>Microsoft Store (MSIX) build</b></td><td><code>%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect</code></td><td>—</td></tr>
             </tbody>
           </table>
         </div>
       </div>
+      <p class="table-note" style="margin-top:12px"><b>Microsoft Store (MSIX) build:</b> the app lives in <code>C://Program Files\WindowsApps\ANSNEWTECH.YConnect_…</code>; the package does not request elevation, so firewall rules are added once from an administrator prompt with the <code>netsh</code> commands Settings shows.</p>
     </div>
   </div>
 </section>
@@ -1364,7 +1373,7 @@ YConnect.exe --minimized   :: start hidden in the system tray</code></div>
             </tbody>
           </table>
         </div>
-        <p class="table-note"><b>Release artifacts (built on Windows x64):</b> <code>YConnect-0.1.0-setup-win-x64.exe</code> (NSIS installer), <code>YConnect-0.1.0-portable-win-x64.zip</code> and <code>YConnect-0.1.0-win-x64\YConnect.exe</code>. The Linux and macOS packaging scripts are written for those hosts and have not been run on them yet — pick <b>AppImage</b> on Linux (single file, no root, no store sandbox that would block LAN ports) and a <b>.dmg</b> with a <code>.app</code> bundle on macOS.</p>
+        <p class="table-note"><b>Release artifacts (built on Windows x64):</b> <code>YConnect-0.1.0-setup-win-x64.exe</code> (NSIS installer), <code>YConnect-0.1.0-portable-win-x64.zip</code>, <code>YConnect-0.1.0-win-x64\YConnect.exe</code> and <code>YConnect-0.1.0-x64.msix</code> (Microsoft Store package — built by <code>tools\build.ps1</code> and CI, signed by the Store on certification). The Linux and macOS packaging scripts are written for those hosts and have not been run on them yet — pick <b>AppImage</b> on Linux (single file, no root, no store sandbox that would block LAN ports) and a <b>.dmg</b> with a <code>.app</code> bundle on macOS.</p>
       </div>
       <div class="limits rv d1">
         <h3><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>Known limitations (v0.1.0)</h3>
@@ -1375,6 +1384,7 @@ YConnect.exe --minimized   :: start hidden in the system tray</code></div>
           <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Firewall rules need an elevated prompt;</b> the app reports this and shows the exact <code>netsh</code> commands when it cannot add them.</span></li>
           <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>macOS:</b> remote control and screen view are hidden in 0.1.0.</span></li>
           <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Only Windows x64 release builds</b> are produced.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Microsoft Store (MSIX) build:</b> data lives in the package's virtualized LocalCache folder, the Start with Windows toggle cannot register a logon entry from inside the package, and firewall rules still need an elevated prompt.</span></li>
         </ul>
       </div>
     </div>
