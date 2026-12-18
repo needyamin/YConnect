@@ -97,7 +97,7 @@ fn boot_ctx() -> map {
             }
         }
 
-        // Plain-WS fallback is off unless trusted_lan == "on".
+        // Plain-WS control on 47802 runs while trusted_lan is on (the default).
         if gateway.trusted_lan_on(ctx) {
             ctx["gateway"]["ws"] = gateway.start_plain_gateway(ctx);
         }

@@ -4,6 +4,17 @@
 
 ### Features
 
+- **Trusted LAN mode is on by default**: a fresh install (or any data folder
+  where the setting was never toggled) starts the plain-WebSocket listener on
+  47802, so phone and desktop-browser remote control work out of the box.
+  The installer's firewall step adds the private-profile `YConnect Trusted
+  LAN` rule by default (`tools\firewall.ps1 add`, `install.ps1` and the NSIS
+  firewall component include :47802; pass `-NoTrustedLan` to skip it).
+  Turning the switch off in Settings still closes the port, cuts every
+  plain-WS session immediately and removes the rule; turning it back on asks
+  for confirmation. Installs that explicitly stored `trusted_lan=off` keep it
+  off.
+
 - **Pair from any browser on the LAN**: the Pair a device modal now shows the
   one-time pairing link next to the QR code with a **Copy link** button (and
   select-on-focus input). Paste it into Chrome, Edge, Safari or Firefox on

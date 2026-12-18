@@ -227,11 +227,11 @@ fn main() {
 
     let ts = test_suite("settings");
 
-    ts.case("defaults: hostname, trusted LAN off, no shared roots", fn(ctx) {
+    ts.case("defaults: hostname, trusted LAN on, no shared roots", fn(ctx) {
         let c = actions.make_ctx(path_join(ctx["dir"], "s1"));
         let all = settings.get_all(c);
         assert_eq(all["device_name"], os_hostname());
-        assert_eq(all["trusted_lan"], "off");
+        assert_eq(all["trusted_lan"], "on");
         assert_eq(all["start_minimized"], "off");
         assert_eq(len(all["shared_roots"]), 0);
         let db = c["db"];
@@ -313,9 +313,14 @@ fn main() {
         assert(off["ok"]);
         assert_eq(off["settings"]["start_minimized"], "off");
         // trusted_lan is stored by update; transport side effects live in actions.
-        let on = settings.update(c, map("trusted_lan", "on"));
-        assert(on["ok"]);
-        assert_eq(on["previous_trusted_lan"], "off");
+        // It defaults to "on", so turning it off is the first real change.
+        let tl_off = settings.update(c, map("trusted_lan", "off"));
+        assert(tl_off["ok"]);
+        assert_eq(tl_off["previous_trusted_lan"], "on");
+        assert_eq(settings.get_trusted_lan(c), "off");
+        let tl_on = settings.update(c, map("trusted_lan", "on"));
+        assert(tl_on["ok"]);
+        assert_eq(tl_on["previous_trusted_lan"], "off");
         assert_eq(settings.get_trusted_lan(c), "on");
         let db = c["db"];
         db.close();
@@ -334,6 +339,11 @@ fn main() {
     ts.case("settings.set toggles the plain gateway live and cuts ws sessions", fn(ctx) {
         let c = actions.make_ctx(path_join(ctx["dir"], "s5"));
         c["ws_port"] = 47950;
+        // Trusted LAN is on by default, so turn it off first and back on to
+        // exercise the real transition (make_ctx alone does not bind ports).
+        let off0 = actions.handle_settings_set(c, map("trusted_lan", "off"));
+        assert(off0["ok"], "trusted_lan off: " + json_write(off0));
+        assert_eq(off0["gateway"]["ws"], false);
         let on = actions.handle_settings_set(c, map("trusted_lan", "on"));
         assert(on["ok"], "trusted_lan on: " + json_write(on));
         assert_eq(on["gateway"]["ws"], true);
@@ -915,7 +925,7 @@ fn main() {
         assert_eq(ps["device_count"], 0);
         assert_eq(ps["running_count"], 0);
         assert_eq(ps["drives"]["source"], "preview");
-        assert_eq(ps["settings"]["trusted_lan"], "off");
+        assert_eq(ps["settings"]["trusted_lan"], "on");
         assert_eq(ps["power"] == null, true);
         assert(ps.has("inbox"));
 

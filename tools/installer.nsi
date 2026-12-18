@@ -153,7 +153,7 @@ Section /o "Start YConnect when I sign in (minimized)" SecAutostart
 SectionEnd
 
 Section /o "Add Windows Firewall rules now (asks for administrator approval)" SecFirewall
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\run_elevated.ps1" -Script "$INSTDIR\tools\firewall.ps1" -Action "add"'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\run_elevated.ps1" -Script "$INSTDIR\tools\firewall.ps1" -Action "add" -TrustedLan'
   Pop $0
   ${If} $0 != 0
     DetailPrint "Firewall rules were not added (cancelled or not elevated). Add them later from Settings > Windows Firewall."

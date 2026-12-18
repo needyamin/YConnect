@@ -691,7 +691,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
         <span class="idx">08</span>
         <div class="feat-ic ink"><svg class="ic" aria-hidden="true"><use href="#i-cloud-off"/></svg></div>
         <h3>No cloud, by construction</h3>
-        <p>No account, no relay, no port forwarding, no telemetry. Firewall rules are private-profile only, and Trusted LAN's plain-WebSocket mode is off until you confirm it.</p>
+        <p>No account, no relay, no port forwarding, no telemetry. Firewall rules are private-profile only, and Trusted LAN's plain-WebSocket mode can be switched off in Settings — turning it back on asks for confirmation.</p>
       </article>
       <article class="feat rv d2">
         <span class="idx">09</span>
@@ -766,7 +766,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
           <rect x="450" y="284" width="250" height="40" rx="10" fill="#1F2419"/>
           <text x="466" y="309" font-size="13" font-weight="600" fill="#E8EADF">Discovery :47810 · UDP</text>
           <rect x="450" y="332" width="250" height="40" rx="10" fill="rgba(245,185,59,.14)" stroke="rgba(245,185,59,.4)"/>
-          <text x="466" y="357" font-size="13" font-weight="600" fill="#F5C46B">Trusted LAN :47802 · opt-in</text>
+          <text x="466" y="357" font-size="13" font-weight="600" fill="#F5C46B">Trusted LAN :47802 · default on</text>
 
           <text x="452" y="398" font-size="11" fill="#9BA08F">identity · certs · inbox</text>
           <text x="452" y="414" font-size="11" fill="#9BA08F">yconnect.db · audit log</text>
@@ -1099,7 +1099,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
     <div class="sec-head rv">
       <span class="sec-tag"><b>11</b>Architecture</span>
       <h2 id="arch-title">Five ports. Private profile only.</h2>
-      <p class="sec-lede">Everything runs on the PC and talks over the LAN. The phone talks HTTP to the PWA server and — only when you turn on Trusted LAN — a plain WebSocket for control. There is no server on the internet.</p>
+      <p class="sec-lede">Everything runs on the PC and talks over the LAN. The phone talks HTTP to the PWA server and — while Trusted LAN mode is on, the default — a plain WebSocket for control. There is no server on the internet.</p>
     </div>
     <div class="arch-grid">
       <div class="table-card rv">
@@ -1111,7 +1111,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
               <tr><td class="port">47801</td><td>TCP</td><td>Bulk file transfer (TLS)</td><td><span class="pill">YConnect Control (private)</span></td></tr>
               <tr><td class="port">47880</td><td>TCP</td><td>Phone UI + HTTP upload / download API</td><td><span class="pill">YConnect UI (private)</span></td></tr>
               <tr><td class="port">47810</td><td>UDP</td><td>Signed discovery beacons</td><td><span class="pill">YConnect Discovery (private)</span></td></tr>
-              <tr><td class="port">47802</td><td>TCP</td><td>Plain-WS control — <b>only while Trusted LAN is on</b></td><td><span class="pill warn">YConnect Trusted LAN (private)</span></td></tr>
+              <tr><td class="port">47802</td><td>TCP</td><td>Plain-WS control — <b>on by default; only while Trusted LAN is on</b></td><td><span class="pill warn">YConnect Trusted LAN (private)</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -1129,8 +1129,8 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
     <div class="warnbox rv">
       <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
       <div>
-        <b>Trusted LAN mode is off by default — turn it on only on a network you trust.</b>
-        <p>Turning it on opens plain, unencrypted WebSocket port 47802 so phones that cannot validate the self-signed TLS certificate can still control the PC. Anyone on the same network can then read and inject that traffic. Turning it off closes the port, cuts every plain-WS session immediately and removes the 47802 firewall rule.</p>
+        <b>Trusted LAN mode is on by default — turn it off on a network you do not trust.</b>
+        <p>It opens plain, unencrypted WebSocket port 47802 so phones and browsers that cannot validate the self-signed TLS certificate can still control the PC. Anyone on the same network can read and inject that traffic. Turning it off in Settings closes the port, cuts every plain-WS session immediately and removes the 47802 firewall rule; turning it back on asks for confirmation.</p>
       </div>
     </div>
   </div>
@@ -1153,7 +1153,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
           <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Revoked devices — sessions, remote control, screen view, unfinished transfers, staging files and HTTP tokens all die immediately.</span></li>
           <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Path traversal and symlink escapes in file offers, manifests and downloads.</span></li>
           <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>A phone silently watching the screen or running power actions — consent per session, cancelable countdown.</span></li>
-          <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Accidental exposure on public networks — private-profile firewall rules, Trusted LAN off by default with explicit confirmation.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Accidental exposure on public networks — private-profile firewall rules, Trusted LAN on by default but switchable off in one toggle that cuts every plain-WS session, and explicit confirmation before turning it back on.</span></li>
         </ul>
       </div>
       <div class="ncard rv d1">
@@ -1179,7 +1179,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
     <div class="gap-grid">
       <div class="gap rv"><span class="gn">GAP 01</span><b>Plain HTTP phone UI</b><p>The PWA shell, upload and download API on :47880 are unencrypted. TLS with a trusted certificate is the next planned step.</p></div>
       <div class="gap rv d1"><span class="gn">GAP 02</span><b>30-day bearer tokens</b><p>HTTP tokens live in memory only — cleared on restart and revoked with the device — but are not hashed at rest because they never reach disk.</p></div>
-      <div class="gap rv d2"><span class="gn">GAP 03</span><b>Trusted LAN is unencrypted</b><p>Plain WebSocket on 47802 is protected only by being off by default and requiring an explicit confirmation with warning.</p></div>
+      <div class="gap rv d2"><span class="gn">GAP 03</span><b>Trusted LAN is unencrypted</b><p>Plain WebSocket on 47802 is on by default for fresh installs; it is protected only by the private-profile firewall rule, paired-device keys and scoped RPCs, and can be turned off in Settings.</p></div>
       <div class="gap rv d3"><span class="gn">GAP 04</span><b>Firewall needs admin</b><p>A non-elevated session cannot add rules; the app reports <code>needs_admin</code> with the exact <code>netsh</code> commands to run.</p></div>
     </div>
   </div>
@@ -1243,7 +1243,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
             <thead><tr><th scope="col">Switch (install.ps1)</th><th scope="col">What it does</th></tr></thead>
             <tbody>
               <tr><td>-Autostart</td><td>Start with Windows, minimized (writes the per-user Run entry).</td></tr>
-              <tr><td>-TrustedLan</td><td>Also add the 47802 plain-WebSocket firewall rule.</td></tr>
+              <tr><td>-NoTrustedLan</td><td>Leave out the 47802 plain-WebSocket firewall rule (Trusted LAN mode is on by default, so the rule is added unless you skip it).</td></tr>
               <tr><td>-NoFirewall</td><td>Skip adding firewall rules entirely.</td></tr>
               <tr><td>-NoStartMenu</td><td>Do not create the Start Menu shortcut.</td></tr>
               <tr><td>-Dir &lt;path&gt;</td><td>Install to a custom folder instead of <code>%LOCALAPPDATA%\Programs\YConnect</code>.</td></tr>
@@ -1282,7 +1282,7 @@ YConnect.exe --minimized   :: start hidden in the system tray</code></div>
         <p>Private-profile rules named <code>YConnect *</code>: Control (47800 + 47801), UI (47880), Discovery (47810) and Trusted LAN (47802, only while Trusted LAN is on).</p>
         <ul>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Settings → Windows Firewall</b> has Check, Add rules and Remove, shows the exact <code>netsh</code> preview, and tells you when elevation is needed.</span></li>
-          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Scriptable too:</b> <code>tools\firewall.ps1 status | add [-TrustedLan] | remove</code>.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Scriptable too:</b> <code>tools\firewall.ps1 status | add [-NoTrustedLan] | remove</code>.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Never public:</b> rules are created for the private profile only and tests assert it.</span></li>
         </ul>
       </div>

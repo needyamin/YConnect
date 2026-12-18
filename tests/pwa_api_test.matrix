@@ -172,10 +172,14 @@ fn main() {
         assert_eq(pj["ui_port"], 47981);
         assert_eq(pj["proto"], 1);
         assert(pj.has("name"));
-        assert_eq(pj["trusted_lan"], false);
-        store.set_setting(c["db"], "trusted_lan", "on");
+        // Trusted LAN is on by default; only an explicit "off" reports false.
+        assert_eq(pj["trusted_lan"], true);
+        store.set_setting(c["db"], "trusted_lan", "off");
         let ping2 = json_parse(hget(base + "/api/ping", map())["body"]);
-        assert_eq(ping2["trusted_lan"], true);
+        assert_eq(ping2["trusted_lan"], false);
+        store.set_setting(c["db"], "trusted_lan", "on");
+        let ping3 = json_parse(hget(base + "/api/ping", map())["body"]);
+        assert_eq(ping3["trusted_lan"], true);
         assert_eq(hpost(base + "/api/ping", map(), bytes("x"))["status"], 405);
 
         assert(pwa.stop_pwa_server(c), "server stopped");

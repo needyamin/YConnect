@@ -147,7 +147,8 @@ optional components).
 
    Same layout as the NSIS installer (marker, Start Menu shortcut, data in
    `%LOCALAPPDATA%\YConnect`). Optional switches: `-Autostart` (start with
-   Windows, minimized), `-TrustedLan` (also add the 47802 firewall rule),
+   Windows, minimized), `-NoTrustedLan` (leave out the 47802 firewall rule
+   — Trusted LAN is on by default, so the rule is added unless you skip it),
    `-NoFirewall`, `-NoStartMenu`, `-Dir <path>`.
 
 ### Option C — portable
@@ -238,18 +239,21 @@ not been executed on a Linux or macOS host yet.
 | 47801 | TCP | Bulk file transfer (TLS) | YConnect Control (private) |
 | 47880 | TCP | Phone UI + HTTP upload/download API | YConnect UI (private) |
 | 47810 | UDP | Signed discovery beacons | YConnect Discovery (private) |
-| 47802 | TCP | Plain-WS control — **only while Trusted LAN is on** | YConnect Trusted LAN (private) |
+| 47802 | TCP | Plain-WS control — **on by default; only while Trusted LAN is on** | YConnect Trusted LAN (private) |
 
 Outbound: UDP 9/7 for Wake-on-LAN magic packets. No other ports.
 
 ## Trusted LAN warning
 
-**Trusted LAN mode is off by default.** Turning it on opens plain,
-unencrypted WebSocket port 47802 so phones that cannot validate the
-self-signed TLS certificate can still control the PC. Anyone on the same
-network can then read and inject that traffic. Only enable it on a network
-you trust, and turn it off when you leave. Turning it off closes the port,
-cuts every plain-WS session immediately and removes the 47802 firewall rule.
+**Trusted LAN mode is on by default.** A fresh install opens plain,
+unencrypted WebSocket port 47802 so phones and browsers on the LAN that
+cannot validate the self-signed TLS certificate can still control the PC.
+Anyone on the same network can read and inject that traffic, so turn it off
+in **Settings → Trusted LAN mode** when you are on a network you do not
+trust. Turning it off closes the port, cuts every plain-WS session
+immediately and removes the 47802 firewall rule; turning it back on asks for
+confirmation. The installer's firewall step and `tools\firewall.ps1 add`
+include the :47802 rule by default (`-NoTrustedLan` skips it).
 
 ## Where things live
 

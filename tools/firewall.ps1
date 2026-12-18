@@ -4,13 +4,17 @@
 #
 # Usage (elevated for add/remove):
 #   powershell -ExecutionPolicy Bypass -File tools\firewall.ps1 status
-#   powershell -ExecutionPolicy Bypass -File tools\firewall.ps1 add [-TrustedLan]
+#   powershell -ExecutionPolicy Bypass -File tools\firewall.ps1 add [-NoTrustedLan]
 #   powershell -ExecutionPolicy Bypass -File tools\firewall.ps1 remove
+# "add" installs all four rules: Trusted LAN mode is on by default, so the
+# :47802 rule is included unless -NoTrustedLan is passed (-TrustedLan is still
+# accepted for older scripts and means the same as the default).
 param(
   [Parameter(Position = 0)]
   [ValidateSet("status", "add", "remove")]
   [string]$Action = "status",
-  [switch]$TrustedLan
+  [switch]$TrustedLan,
+  [switch]$NoTrustedLan
 )
 
 $ErrorActionPreference = "Continue"
@@ -98,13 +102,14 @@ if (-not (Test-Elevated)) {
 
 if ($Action -eq "add") {
   Write-Host "Adding YConnect firewall rules (private profile only):"
+  $includeTrustedLan = -not $NoTrustedLan
   $ok = $true
   foreach ($r in $Rules) {
-    if ($r.Name -eq "YConnect Trusted LAN" -and -not $TrustedLan) { continue }
+    if ($r.Name -eq "YConnect Trusted LAN" -and -not $includeTrustedLan) { continue }
     if (-not (Add-Rule $r)) { $ok = $false }
   }
-  if (-not $TrustedLan) {
-    Write-Host "  (YConnect Trusted LAN :47802 is added only while Trusted LAN mode is on: add -TrustedLan)"
+  if (-not $includeTrustedLan) {
+    Write-Host "  (YConnect Trusted LAN :47802 skipped: -NoTrustedLan; Trusted LAN mode is on by default)"
   }
   if ($ok) { Write-Host "Done."; exit 0 }
   Write-Host "Some rules could not be added - see the messages above."

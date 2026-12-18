@@ -6,12 +6,16 @@
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File install.ps1 [-Dir <path>] [-NoFirewall]
-#                                                         [-TrustedLan] [-Autostart] [-NoStartMenu]
+#                                                         [-NoTrustedLan] [-Autostart] [-NoStartMenu]
+# Trusted LAN mode is on by default (plain WS 47802); the firewall rules added
+# at install include the :47802 rule unless -NoTrustedLan is passed. -TrustedLan
+# is still accepted for older scripts and matches the default.
 param(
   [string]$Dir = "",
   [string]$Source = "",
   [switch]$NoFirewall,
   [switch]$TrustedLan,
+  [switch]$NoTrustedLan,
   [switch]$Autostart,
   [switch]$NoStartMenu
 )
@@ -103,7 +107,7 @@ $marker | ConvertTo-Json | Set-Content -Path (Join-Path $Dir "yconnect-install.j
 if (-not $NoFirewall) {
   Write-Host "Firewall rules (private profile only):"
   $fwArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $Dir "tools\firewall.ps1"), "add")
-  if ($TrustedLan) { $fwArgs += "-TrustedLan" }
+  if ($NoTrustedLan) { $fwArgs += "-NoTrustedLan" } else { $fwArgs += "-TrustedLan" }
   & powershell.exe @fwArgs
   $fwExit = $LASTEXITCODE
   if ($fwExit -eq 2) {
@@ -146,6 +150,7 @@ Write-Host ""
 Write-Host ("Installed YConnect " + $version + " to " + $Dir)
 Write-Host ("Data folder (created on first launch): " + $dataDir)
 Write-Host ("Launch: " + (Join-Path $Dir "YConnect.exe"))
+Write-Host "Trusted LAN mode: on by default (plain WS :47802; turn it off in Settings > Trusted LAN mode)."
 Write-Host "First launch generates the TLS certificate (tools\make-cert.ps1, current user only)."
 Write-Host ("Uninstall: " + (Join-Path $Dir "uninstall.ps1") + "   (add -KeepData to keep devices/transfers)")
 exit 0

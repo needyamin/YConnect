@@ -923,7 +923,7 @@ public fn app_state(ctx: map) -> map {
     let s = map(
         "device_name", os_hostname(),
         "shared_roots", [],
-        "trusted_lan", "off",
+        "trusted_lan", "on",
         "start_minimized", "off",
         "autostart", "off",
         "close_to_background", "on"

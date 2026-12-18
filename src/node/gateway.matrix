@@ -74,7 +74,9 @@ public fn cleanup_loop(ctx: map) {
 }
 
 public fn trusted_lan_on(ctx: map) -> bool {
-    return store.get_setting(ctx["db"], "trusted_lan", "off") == "on";
+    // On by default: fresh installs start the plain-WS listener on 47802
+    // without having to toggle anything; only an explicit "off" disables it.
+    return store.get_setting(ctx["db"], "trusted_lan", "on") == "on";
 }
 
 // ---- handshake -------------------------------------------------------------

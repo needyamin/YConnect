@@ -30,7 +30,10 @@ least as much as their Wi-Fi password. It defends against:
 - a phone silently watching the screen or running power actions (consent
   prompt per screen session, 10-second cancelable countdown for power);
 - accidental exposure on public networks (firewall rules are private-profile
-  only; Trusted LAN is off by default and requires an explicit confirmation).
+  only; Trusted LAN's plain-WS port 47802 is private-profile only, is on by
+  default for fresh installs, can be switched off in one toggle that cuts
+  every plain-WS session immediately, and asks for confirmation before it is
+  turned back on).
 
 It does **not** defend against: someone with access to the PC's user account
 or files, a compromised phone that was legitimately paired, or a network
@@ -53,8 +56,8 @@ HTTP by design in 0.1.0 — see gaps).
 
 | Item | Status | Notes |
 |------|--------|-------|
-| Off by default | OK | Stored setting defaults to `off`. |
-| Explicit confirmation with warning | OK | Turning it on asks for confirmation and shows the "unencrypted" chip. |
+| On by default (fresh install) | OK | Stored setting defaults to `on`; first boot binds 47802 and the installer's firewall step (`install.ps1`, `firewall.ps1 add`, NSIS firewall component) adds the private-profile :47802 rule unless `-NoTrustedLan` is passed. |
+| Explicit confirmation with warning | OK | Turning it back on asks for confirmation and the Settings row shows the "unencrypted" chip. |
 | Turning it off cuts sessions immediately | OK | Closes the listener and every plain-WS session; audited with the closed count. |
 | Firewall rule only while on | OK | `YConnect Trusted LAN` (47802) is added/removed with the setting. |
 
@@ -134,8 +137,11 @@ HTTP by design in 0.1.0 — see gaps).
 2. **HTTP bearer tokens live 30 days** in memory (cleared on restart,
    revoked with the device). They are not hashed at rest because they never
    reach disk.
-3. **Trusted LAN plain WS (47802)** is unencrypted by design and only
-   protected by being off by default and requiring a confirmation.
+3. **Trusted LAN plain WS (47802)** is unencrypted by design and on by
+   default for fresh installs (so phone and browser remote control work out
+   of the box). It is protected only by the private-profile firewall rule,
+   paired-device keys, signed and scoped RPCs, and can be turned off in
+   Settings, which cuts every plain-WS session immediately.
 4. **Firewall rules need administrator rights.** A non-elevated session
    cannot add them; the app surfaces `needs_admin` with the exact commands.
    Installing to `%LOCALAPPDATA%` does not need admin.

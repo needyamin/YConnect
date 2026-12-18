@@ -3,7 +3,7 @@
 // see the same values. Keys:
 //   device_name         default os_hostname(); shown on phones and in beacons
 //   shared_roots        JSON array of absolute folder paths phones may browse
-//   trusted_lan         "off" (default) | "on" — plain WS 47802 gate
+//   trusted_lan         "on" (default) | "off" — plain WS 47802 gate
 //   start_minimized     "off" (default) | "on" — open minimized (autostart passes --minimized too)
 //   autostart           "off" (default) | "on" — per-user Run entry (HKCU), no admin
 //   close_to_background "on" (default) | "off" — closing the window minimizes instead of quitting
@@ -62,10 +62,10 @@ public fn get_shared_roots(ctx: map) -> list {
 
 public fn get_trusted_lan(ctx: map) -> string {
     let db = ctx["db"];
-    if db == null { return "off"; }
-    let v = store.get_setting(db, "trusted_lan", "off");
-    if v == "on" { return "on"; }
-    return "off";
+    if db == null { return "on"; }
+    let v = store.get_setting(db, "trusted_lan", "on");
+    if v == "off" { return "off"; }
+    return "on";
 }
 
 public fn get_start_minimized(ctx: map) -> string {

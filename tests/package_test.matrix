@@ -563,6 +563,11 @@ fn main() -> int {
         let c = actions.make_ctx(path_join(ctx["dir"], "se4"));
         let log = [];
         fake_netsh(c, log, map());
+        // Trusted LAN is on by default: turning it off removes the rule, turning it back on adds it.
+        let off = actions.handle_settings_set(c, map("trusted_lan", "off"));
+        assert(off["ok"] == true, "trusted_lan off ok");
+        assert_eq(string(off["firewall"]["action"]), "removed");
+        assert(find_argv(log, "delete", firewall.RULE_TRUSTED_LAN) != null, "47802 rule removed");
         let on = actions.handle_settings_set(c, map("trusted_lan", "on"));
         assert(on["ok"] == true, "trusted_lan on ok");
         assert(on["firewall"] != null, "firewall result present");
@@ -571,10 +576,6 @@ fn main() -> int {
         let add = find_argv(log, "add", firewall.RULE_TRUSTED_LAN);
         assert(argv_has(add, "localport=47802"), "47802 port");
         assert(argv_has(add, "profile=private"), "private only");
-        let off = actions.handle_settings_set(c, map("trusted_lan", "off"));
-        assert(off["ok"] == true, "trusted_lan off ok");
-        assert_eq(string(off["firewall"]["action"]), "removed");
-        assert(find_argv(log, "delete", firewall.RULE_TRUSTED_LAN) != null, "47802 rule removed");
         // audit rows for the firewall sync
         let fw_rows = 0;
         for row in store.recent_audit(c["db"], 10) {
@@ -636,13 +637,21 @@ fn main() -> int {
         let s0 = actions.handle_firewall_status(c, null);
         assert(s0["ok"] == true, "status ok");
         assert(s0["firewall"]["base_present"] == false, "nothing installed yet");
-        assert_eq(len(s0["commands"]), 3, "three base commands while trusted lan is off");
+        assert_eq(len(s0["commands"]), 4, "all four commands while trusted lan is on by default");
         let a = actions.handle_firewall_apply(c, null);
         assert(a["ok"] == true, "apply ok");
-        assert_eq(len(a["added"]), 3);
+        assert_eq(len(a["added"]), 4);
         assert(c["firewall"] != null, "status cached in ctx");
         let s1 = actions.handle_firewall_status(c, null);
-        assert_eq(len(s1["commands"]), 3);
+        assert_eq(len(s1["commands"]), 4);
+        // Turning Trusted LAN off drops the 47802 rule from the suggested commands.
+        let off = actions.handle_settings_set(c, map("trusted_lan", "off"));
+        assert(off["ok"] == true, "trusted_lan off ok");
+        let s2 = actions.handle_firewall_status(c, null);
+        assert_eq(len(s2["commands"]), 3, "three base commands while trusted lan is off");
+        let a2 = actions.handle_firewall_apply(c, null);
+        assert(a2["ok"] == true, "apply off ok");
+        assert_eq(len(a2["added"]), 3);
         // remove: fake netsh answers delete ok
         let rm = actions.handle_firewall_remove(c, null);
         assert(rm["ok"] == true, "remove ok");

@@ -903,7 +903,7 @@
       '</div>' +
 
       '<div class="set-card">' +
-      '<div class="set-row"><div><h5>Trusted LAN mode</h5><p>Off by default. Turning it on opens plain, unencrypted WebSocket port ' + esc(st.ws_port) + ' for phones on this network. Turning it off closes the port and cuts those sessions immediately. The firewall rule for :47802 (private profile only) follows the setting.</p></div>' +
+      '<div class="set-row"><div><h5>Trusted LAN mode</h5><p>On by default. It opens plain, unencrypted WebSocket port ' + esc(st.ws_port) + ' for phones and browsers on this network. Turning it off closes the port and cuts those sessions immediately; turning it back on asks for confirmation. The firewall rule for :47802 (private profile only) follows the setting.</p></div>' +
       '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="trustedToggle"' + (trusted ? ' checked' : '') + ' aria-label="Trusted LAN mode"><span class="switch"></span></label>' +
       '<span class="chip-xs' + (trusted ? ' warn' : '') + '">' + (trusted ? 'Listening on :' + esc(st.ws_port) + ' · unencrypted' : 'Off') + '</span></div></div>' +
       '</div>' +
@@ -1092,7 +1092,7 @@
             '<input class="pair-link-url" id="pairLinkUrl" type="text" readonly spellcheck="false" value="' + esc(linkUrl) + '" aria-label="Pairing link">' +
             '<button class="btn ghost sm" id="pairCopyBtn" type="button" data-action="pair-copy-link">' + ic('i-link') + ' Copy link</button>' +
           '</div>' +
-          '<p class="pair-link-note">Opens the same YConnect page in Chrome, Edge, Safari or Firefox on a PC, tablet or phone on this Wi-Fi. Remote control needs <b>Trusted LAN</b> mode on. Or type ' + esc(baseUrl || 'the PC address') + ' and enter the code above.</p>' +
+          '<p class="pair-link-note">Opens the same YConnect page in Chrome, Edge, Safari or Firefox on a PC, tablet or phone on this Wi-Fi. Remote control needs <b>Trusted LAN</b> mode, which is on by default. Or type ' + esc(baseUrl || 'the PC address') + ' and enter the code above.</p>' +
         '</div>'
       : '';
     var hint;

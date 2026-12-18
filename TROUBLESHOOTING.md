@@ -12,7 +12,8 @@ finished. Either:
 - open YConnect → **Settings → Windows Firewall → Add rules**, or
 - run from an administrator PowerShell:
   `powershell -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\YConnect\tools\firewall.ps1" add`
-  (add `-TrustedLan` if you want the 47802 rule now), or
+  (includes the 47802 Trusted LAN rule by default; add `-NoTrustedLan` to
+  leave it out), or
 - run `install.ps1` from an elevated prompt.
 
 **Settings → Windows Firewall shows "missing" or "needs administrator"**
@@ -104,8 +105,10 @@ That phone is still paired (not revoked). Revoke it from the Devices page
 first; a revoked phone can pair again normally.
 
 **Trusted LAN switch fails with "port 47802 in use"**
-Another process holds 47802. Close it and try again; the setting stays off
-when the port cannot be opened.
+Trusted LAN mode is on by default, so YConnect binds 47802 on startup. If
+another process holds the port, the listener stays off and the switch
+reports the conflict. Close that process and toggle the switch again; the
+setting stays off when the port cannot be opened.
 
 ## Transfers
 
