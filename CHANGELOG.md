@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **Pairing approval prompt is never missed**: the desktop dashboard now
+  handles `pair.pending` whatever the current dialog is — it pops the
+  **Pair a device** dialog back up with the "Allow <device>?" prompt, shows a
+  clickable lime banner when another dialog is open, and adopts an open window
+  / pending request from `app.state` (so a reloaded UI still shows the prompt).
+  Closing the dialog no longer cancels the pairing window (only **Cancel
+  window** does), so a link that was just copied keeps working.
+- **Pairing window extended from 60 seconds to 3 minutes** so copying the link
+  to another PC, opening it there and approving on the PC fits comfortably;
+  `pair.pending` now carries the window's `expires_at` for an accurate
+  countdown.
+- **Phone pairing status is honest**: the phone shows "Connecting to <PC>…"
+  until `pair.begin` is actually sent, then "Waiting for approval…" (window
+  copy says 3 minutes), and its RPC timeout outlasts the longer window.
+
 ## 0.1.0 — 2026-12-18
 
 First release. YConnect is a private LAN mesh for files, remote control, and
@@ -171,4 +190,4 @@ power between a Windows PC and a phone on the same network.
   first run. Firewall rules need an elevated prompt.
 - The "24 h idle expiry" soak was not run as a literal 24-hour wall-clock
   test; idle expiry is covered at the configured TTLs (15 min control
-  session, 10 min remote, 60 s pairing window and screen consent).
+  session, 10 min remote, 180 s pairing window and screen consent).

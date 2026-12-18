@@ -43,7 +43,7 @@ PC dashboard (WebView2 window)
    the portable folder, or the Start Menu shortcut after `install.ps1`.
    First run creates a TLS certificate and an Ed25519 identity in the data
    folder; the dashboard window opens.
-2. **Pair a device** — click **Pair a device** on the PC. A 60-second window
+2. **Pair a device** — click **Pair a device** on the PC. A 3-minute window
    shows a QR code, a copyable pairing link and a 6-digit code. On the phone
    scan the QR with the system camera app, or open the link in any browser on
    the same network (another PC, tablet or phone — the link opens
@@ -73,9 +73,11 @@ PC dashboard (WebView2 window)
 |---|---|
 | ![Pair a device dialog with QR code and 6-digit code](docs/screenshots/dashboard-pairing.png) | ![Phone pair screen waiting for approval](docs/screenshots/phone-pairing.png) |
 
-The QR link and the 6-digit code are single-use and expire after 60 seconds.
-The device shows up on the PC as a pending request; nothing is trusted until
-you press **Allow this device**.
+The QR link and the 6-digit code are single-use and expire after 3 minutes.
+The device shows up on the PC as a pending request — the **Pair a device**
+dialog pops back up (or a banner appears) the moment a device asks to pair —
+and nothing is trusted until you press **Allow this device**. Closing the
+dialog keeps the window open; **Cancel window** closes it.
 
 ### Phone web app
 
@@ -267,7 +269,7 @@ not been executed on a Linux or macOS host yet.
 
 ## Pairing a phone (details)
 
-1. On the PC click **Pair a phone**. A 60-second window opens with a QR code
+1. On the PC click **Pair a device**. A 3-minute window opens with a QR code
    and a 6-digit code.
 2. On the phone (same Wi-Fi/LAN) open `http://<pc-ip>:47880/` and enter the
    6-digit code (or scan the QR — camera access needs HTTPS, so on plain

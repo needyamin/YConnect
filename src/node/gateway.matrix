@@ -170,6 +170,9 @@ public fn pair_begin_flow(ctx: map, ws, id, params, nonce: string) {
         return null;
     }
     let pending = b["pending"];
+    // Tell the PC UI when this window expires so its prompt can show the real
+    // remaining time even if the page never saw pair.open (reload, drift).
+    pending["expires_at"] = w["expires_at"];
     if ctx["on_pending"] != null {
         let cb = ctx["on_pending"];
         try { cb(pending); } catch (_e) { }

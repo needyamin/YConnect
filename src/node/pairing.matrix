@@ -9,7 +9,8 @@ import "src/core/ids.matrix" as ids;
 import "src/core/protocol.matrix" as proto;
 import "src/node/store.matrix" as store;
 
-public const WINDOW_TTL_MS = 60000;
+// 3 minutes: long enough to copy the link to another PC, open it and approve.
+public const WINDOW_TTL_MS = 180000;
 public const MAX_ATTEMPTS = 5;
 
 fn pad6(n: int) -> string {

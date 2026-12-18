@@ -152,6 +152,7 @@
     id: null,
     pc: null,              // persisted pairing {host, port, pcPub, name, deviceId, token, scopes}
     pendingPair: null,     // {token, code, host, port, pub}
+    pairSent: false,       // pair.begin is in flight (PC is holding the request)
     pairFailed: null,
     pairingOpen: null,
     authFailed: null,
@@ -1437,8 +1438,12 @@
     if (S.pendingPair && !S.pairFailed) {
       st.hidden = false;
       st.className = 'pairstatus waiting';
-      var extra = S.pairingOpen === false ? ' No pairing window looks open on the PC right now — press Pair phone on the PC first.' : '';
-      st.innerHTML = '<span class="spinner"></span><div><b>Waiting for approval on ' + esc(S.pendingPair.host) + '</b><small>Tap “Allow this device” in the YConnect window on the PC. The pairing window closes after 60 seconds.' + extra + '</small></div>';
+      if (S.pairSent) {
+        var extra = S.pairingOpen === false ? ' No pairing window looks open on the PC right now — press Pair device on the PC first.' : '';
+        st.innerHTML = '<span class="spinner"></span><div><b>Waiting for approval on ' + esc(S.pendingPair.host) + '</b><small>Tap “Allow this device” in the YConnect window on the PC. The pairing window stays open for 3 minutes.' + extra + '</small></div>';
+      } else {
+        st.innerHTML = '<span class="spinner"></span><div><b>Connecting to ' + esc(S.pendingPair.host) + '…</b><small>Sending the pairing request to YConnect on the PC. Keep the pairing window open there.</small></div>';
+      }
     } else if (S.pairFailed) {
       st.hidden = false;
       st.className = 'pairstatus error';
@@ -1462,6 +1467,7 @@
     var pub = String(q.get('pub') || '').trim().toLowerCase();
     S.pendingPair = { token: token, code: code, host: host, port: String(port), pub: pub };
     S.pairFailed = null;
+    S.pairSent = false;
     S.pairTries = 0;
     // The token lives in the fragment; clear it so it is not left in the bar.
     try { history.replaceState(null, '', location.pathname + location.search); }
@@ -1477,6 +1483,7 @@
     if (code.length !== 6) { toast('The pairing code is 6 digits'); return; }
     S.pendingPair = { token: '', code: code, host: host, port: port, pub: '' };
     S.pairFailed = null;
+    S.pairSent = false;
     S.pairTries = 0;
     S.backoff = 1000;
     setConn('pairing');
@@ -1528,6 +1535,7 @@
     var url = S.wsScheme + '://' + host + ':' + port;
     var gen = ++S.wsGen;
     if (S.ws) { try { S.ws.onclose = null; S.ws.close(); } catch (e) { } S.ws = null; S.wsOpen = false; }
+    S.pairSent = false;
     setConn(S.pendingPair ? 'pairing' : 'connecting');
     var sock;
     try { sock = new WebSocket(url); }
@@ -1548,6 +1556,7 @@
     if (S.sv.state === 'active' || S.sv.state === 'pending' || S.sv.state === 'starting') svReset('offline');
     if (S.pendingPair) {
       if (S.pairFailed) { setConn('pair_error'); return; }
+      S.pairSent = false;
       S.pairTries++;
       if (S.pairTries > 4) {
         S.pairFailed = { code: 'unreachable', hint: 'Could not reach ' + S.pendingPair.host + ':' + S.pendingPair.port + '. Check the address, that both devices are on the same Wi-Fi, and that Trusted LAN mode is on.' };
@@ -1556,6 +1565,7 @@
         return;
       }
       setConn('pairing');
+      renderPair();
       scheduleReconnect(Math.min(4000, 600 * S.pairTries));
       return;
     }
@@ -1655,6 +1665,7 @@
 
   function pairFail(e) {
     S.pairFailed = { code: (e && e.code) || 'error', hint: errText(e) };
+    S.pairSent = false;
     dropSocket();
     failAllPending({ code: 'offline', hint: 'Pairing failed' });
     setConn('pair_error');
@@ -1668,10 +1679,14 @@
     var sig;
     try { sig = signHex(nonce); }
     catch (e) { pairFail({ code: 'internal', hint: 'Could not sign the challenge on this phone' }); return; }
+    S.pairSent = true;
+    renderPair();
+    // The PC holds pair.begin until the window expires (3 min) or the user
+    // allows it, so the client timeout must outlast the window.
     rpc('pair.begin', {
       token: pp.token || '', code: pp.code, phone_pub: S.id.pubHex,
       name: phoneName(), platform: 'web', sig: sig
-    }, 90000).then(function (r) {
+    }, 210000).then(function (r) {
       if (!S.pendingPair) return;
       if (!r || r.ok === false) { pairFail(r || { code: 'error', hint: 'Pairing failed' }); return; }
       var pcPub = String(r.pc_pub || '').toLowerCase();
@@ -2238,6 +2253,7 @@
     state: function () {
       return {
         conn: S.conn, screen: S.screen, paired: !!S.pc, pcName: pcName(),
+        pairSent: S.pairSent, pairingOpen: S.pairingOpen,
         wsScheme: S.wsScheme, latency: S.latency,
         queue: S.queue.map(function (q) { return { tid: q.tid, state: q.state, done: q.done, total: q.total, paused: q.paused, error: q.error }; }),
         files: S.files.length, sheetOpen: S.sheetOpen, powerAction: S.power.action,

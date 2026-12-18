@@ -165,10 +165,11 @@ fn main() -> int {
         let msg = json_parse(raw);
         assert(msg.has("error"), "idle session is refused: " + raw);
         assert_eq(string(msg["error"]["code"]), "token_expired");
-        // The pairing window is 60 s; one ms past it the window is closed.
+        // The pairing window is 3 min; one ms past it the window is closed.
         let w = pairing.open_window(now);
-        assert(pairing.window_valid(w, now + 59999), "pairing window open at 59.999 s");
-        assert(not pairing.window_valid(w, now + 60000), "pairing window closed at 60 s");
+        assert_eq(pairing.WINDOW_TTL_MS, 180000, "pairing window: 3 min");
+        assert(pairing.window_valid(w, now + 179999), "pairing window open at 179.999 s");
+        assert(not pairing.window_valid(w, now + 180000), "pairing window closed at 180 s");
         c["db"].close();
     });
 

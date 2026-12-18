@@ -258,7 +258,7 @@ fn audit_desktop(ctx: map, action: string, detail: string) -> map {
 
 // ---- pairing ---------------------------------------------------------------
 
-// pair.open -> fresh 60-second window (replaces any previous one).
+// pair.open -> fresh 3-minute window (replaces any previous one).
 public fn handle_pair_open(ctx: map, _args) -> map {
     // A new window invalidates any approval still waiting for a phone.
     let ap = ctx["approvals"];
@@ -910,7 +910,11 @@ public fn app_state(ctx: map) -> map {
     let w = ctx["window"];
     let open = pairing.window_valid(w, unix_ms());
     let exp = null;
-    if open { exp = w["expires_at"]; }
+    let pending = null;
+    if open {
+        exp = w["expires_at"];
+        if w["pending"] != null { pending = w["pending"]; }
+    }
     let id = ctx["identity"];
     let gw = map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false);
     if ctx.has("gateway") and ctx["gateway"] != null { gw = ctx["gateway"]; }
@@ -973,6 +977,7 @@ public fn app_state(ctx: map) -> map {
         "inbox", ctx["dest_root"],
         "pairing_open", open,
         "pairing_expires_at", exp,
+        "pairing_pending", pending,
         "trusted_lan", string(s["trusted_lan"]),
         "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "cert_missing", gw["cert_missing"]),
         "peers", peers,

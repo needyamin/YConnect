@@ -32,10 +32,10 @@ fn is_hex64_local(s: string) -> bool {
 fn main() {
     let t = test_suite("pairing");
 
-    t.case("window opens with 60s TTL, 256-bit token, 6-digit code", fn(ctx) {
+    t.case("window opens with 3-minute TTL, 256-bit token, 6-digit code", fn(ctx) {
         let w = pairing.open_window(1000000);
         assert_eq(w["opened_at"], 1000000);
-        assert_eq(w["expires_at"], 1060000);
+        assert_eq(w["expires_at"], 1180000);
         assert_eq(len(w["token"]), 64);
         assert(is_hex64_local(w["token"]), "token is 64 hex chars");
         assert_eq(len(w["code"]), 6);
@@ -44,10 +44,10 @@ fn main() {
         assert_eq(w["attempts"], 0);
         assert(w["pending"] == null);
         assert(pairing.window_valid(w, 1000000));
-        assert(pairing.window_valid(w, 1059999));
-        assert(not pairing.window_valid(w, 1060000));
-        assert_eq(pairing.remaining_ms(w, 1000000), 60000);
-        assert_eq(pairing.remaining_ms(w, 1060500), 0);
+        assert(pairing.window_valid(w, 1179999));
+        assert(not pairing.window_valid(w, 1180000));
+        assert_eq(pairing.remaining_ms(w, 1000000), 180000);
+        assert_eq(pairing.remaining_ms(w, 1180500), 0);
         assert(not pairing.window_valid(null, 1000000));
         assert_eq(pairing.remaining_ms(null, 1000000), 0);
     });
@@ -56,18 +56,18 @@ fn main() {
         let a = pairing.open_window(1000);
         let b = pairing.open_window(1000);
         assert(a["token"] != b["token"], "tokens must differ");
-        assert_eq(pairing.WINDOW_TTL_MS, 60000);
+        assert_eq(pairing.WINDOW_TTL_MS, 180000);
         assert_eq(pairing.MAX_ATTEMPTS, 5);
     });
 
-    t.case("token expires after 60s", fn(ctx) {
+    t.case("token expires after 180s", fn(ctx) {
         let w = pairing.open_window(1000);
         let pub = phone_pub();
-        let late = pairing.pair_begin(w, 61000, w["token"], w["code"], pub, "Pixel 9", "android");
+        let late = pairing.pair_begin(w, 181000, w["token"], w["code"], pub, "Pixel 9", "android");
         assert(not late["ok"]);
         assert_eq(late["error"], "token_expired");
         assert(w["pending"] == null);
-        let last = pairing.pair_begin(w, 60999, w["token"], w["code"], pub, "Pixel 9", "android");
+        let last = pairing.pair_begin(w, 180999, w["token"], w["code"], pub, "Pixel 9", "android");
         assert(last["ok"], "still valid one ms before expiry");
         assert_eq(last["pending"]["name"], "Pixel 9");
     });
@@ -249,7 +249,7 @@ fn main() {
         let w = pairing.open_window(1000);
         let pub = phone_pub();
         assert(pairing.pair_begin(w, 5000, w["token"], w["code"], pub, "Pixel 9", "android")["ok"]);
-        let late = pairing.pair_allow(w, db, id, ["files"], 61000);
+        let late = pairing.pair_allow(w, db, id, ["files"], 181000);
         assert(not late["ok"]);
         assert_eq(late["error"], "token_expired");
         assert_eq(len(store.list_devices(db)), 0);
@@ -307,7 +307,7 @@ fn main() {
         assert_eq(payload["fp"], ids.fingerprint_groups(id["pub"]));
         assert_eq(payload["token"], w["token"]);
         assert_eq(payload["code"], w["code"]);
-        assert_eq(payload["expires_at"], 1765900060000);
+        assert_eq(payload["expires_at"], 1765900180000);
 
         let url = pairing.phone_url("192.168.0.14", 47880, 47802, w["token"], w["code"], id["pub"]);
         assert(url.starts_with("http://192.168.0.14:47880/#pair=" + w["token"]), "url prefix");
@@ -323,7 +323,7 @@ fn main() {
 
     let tb = test_suite("desktop bridge");
 
-    tb.case("pair.open returns payload, URL and a 60s window", fn(ctx) {
+    tb.case("pair.open returns payload, URL and a 3-minute window", fn(ctx) {
         env_set("YCONNECT_LAN_IP", "192.168.77.10");
         let home = path_join(ctx["dir"], "home");
         let c = actions.make_ctx(home);
@@ -335,8 +335,8 @@ fn main() {
         assert(file_exists(path_join(home, "yconnect.db")), "store created");
 
         let o = actions.handle_pair_open(c, map());
-        assert_eq(o["ttl_ms"], 60000);
-        assert_eq(o["expires_at"] - o["opened_at"], 60000);
+        assert_eq(o["ttl_ms"], 180000);
+        assert_eq(o["expires_at"] - o["opened_at"], 180000);
         assert_eq(len(o["code"]), 6);
         assert_eq(o["code"], c["window"]["code"]);
         assert_eq(o["token"], c["window"]["token"]);
@@ -408,7 +408,8 @@ fn main() {
         let s0 = actions.app_state(c);
         assert_eq(s0["pairing_open"], false);
         assert(s0["pairing_expires_at"] == null);
-        assert_eq(s0["trusted_lan"], "off");
+        assert(s0["pairing_pending"] == null);
+        assert_eq(s0["trusted_lan"], "on");
         assert_eq(s0["pc_pub"], c["identity"]["pub"]);
         assert_eq(s0["fp"], ids.fingerprint_groups(c["identity"]["pub"]));
         assert_eq(s0["ws_port"], 47802);
@@ -419,10 +420,25 @@ fn main() {
         let s1 = actions.app_state(c);
         assert_eq(s1["pairing_open"], true);
         assert_eq(s1["pairing_expires_at"], o["expires_at"]);
+        assert(s1["pairing_pending"] == null, "no pending request yet");
         assert(not json_write(s1).contains(c["identity"]["secret"]), "secret never serialized");
 
+        // A waiting phone shows up in app.state so a reloaded UI can still
+        // render the approval prompt.
+        let pub = phone_pub();
+        let b = pairing.pair_begin(c["window"], unix_ms(), o["token"], o["code"], pub, "Pixel 9", "android");
+        assert(b["ok"]);
+        let s2 = actions.app_state(c);
+        assert(s2["pairing_pending"] != null, "pending exposed in app.state");
+        assert_eq(s2["pairing_pending"]["id"], b["pending"]["id"]);
+        assert_eq(s2["pairing_pending"]["name"], "Pixel 9");
+        assert_eq(s2["pairing_pending"]["platform"], "android");
+        assert(not json_write(s2).contains(c["identity"]["secret"]), "secret never serialized with pending");
+
         actions.handle_pair_cancel(c, map());
-        assert_eq(actions.app_state(c)["pairing_open"], false);
+        let s3 = actions.app_state(c);
+        assert_eq(s3["pairing_open"], false);
+        assert(s3["pairing_pending"] == null, "pending cleared with the window");
         let db = c["db"];
         db.close();
     });
@@ -435,7 +451,7 @@ fn main() {
         assert_eq(o["ip"], "127.0.0.1");
         let s = actions.app_state(p);
         assert_eq(s["pairing_open"], true);
-        assert_eq(s["trusted_lan"], "off");
+        assert_eq(s["trusted_lan"], "on");
         let b = pairing.pair_begin(p["window"], unix_ms(), o["token"], o["code"], phone_pub(), "Pixel 9", "android");
         assert(b["ok"]);
         let r = actions.handle_pair_allow(p, map("id", b["pending"]["id"], "scopes", ["files"]));

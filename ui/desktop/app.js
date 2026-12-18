@@ -53,7 +53,7 @@
     state: null,
     view: 'overview',
     modal: null,
-    pair: { win: null, pending: null, selected: { files: true, remote: true, power: true }, ttlMs: 60000, expiresLocal: 0, busy: false, expired: false, closed: false, error: '', success: '' },
+    pair: { win: null, pending: null, selected: { files: true, remote: true, power: true }, ttlMs: 180000, expiresLocal: 0, busy: false, expired: false, closed: false, error: '', success: '' },
     picker: { paths: [], target: null, dest: '', customDest: null, policy: 'keep_both', busy: false, error: '' },
     power: { pending: null, busy: false, needConfirm: false, action: null, error: '', dismissedId: null },
     wake: { busy: false, targetId: null, targetName: '', sentAt: 0, until: 0, timer: null, pollTimer: null, timedOut: false, error: '', last: null },
@@ -245,6 +245,31 @@
       S.screenConsent.req = null;
       S.modal = null;
     }
+    // Adopt a pairing window / pending request that is still open on the node
+    // (page reloaded, or the dialog was dismissed while the window kept going).
+    // Never let a stale snapshot clear a request the local window still holds.
+    if (s.pairing_open === true) {
+      var pExp = Number(s.pairing_expires_at) || 0;
+      if (!S.pair.win) {
+        S.pair.win = { code: '', url: '', ip: s.ip || '', ui_port: s.ui_port || 0, expires_at: pExp, adopted: true };
+        S.pair.ttlMs = Math.max(1000, pExp ? (pExp - Date.now()) : (S.pair.ttlMs || 180000));
+        S.pair.expiresLocal = pExp || (Date.now() + S.pair.ttlMs);
+        S.pair.closed = false;
+        S.pair.expired = false;
+      } else if (pExp > S.pair.expiresLocal) {
+        S.pair.expiresLocal = pExp;
+        S.pair.closed = false;
+        S.pair.expired = false;
+      }
+      if (s.pairing_pending && typeof s.pairing_pending === 'object' && s.pairing_pending.id) {
+        if (!S.pair.pending || S.pair.pending.id !== s.pairing_pending.id) {
+          S.pair.pending = s.pairing_pending;
+        }
+        if (!S.modal) { S.modal = 'pair'; }
+      }
+    } else if (S.pair.pending && !S.pair.busy && !pairIsOpen()) {
+      S.pair.pending = null;
+    }
     renderChrome();
     renderView();
     renderModal();
@@ -349,6 +374,21 @@
         if (sbtn) { sbtn.disabled = !!S.screenStopBusy; }
       }
       sb.classList.toggle('stacked', viewing && rb && !rb.hidden);
+    }
+    var pb = $('pairBanner');
+    if (pb) {
+      var pp = S.pair.pending;
+      var showPb = !!pp && S.modal !== 'pair';
+      pb.hidden = !showPb;
+      if (showPb) {
+        var ptxt = $('pairBannerText');
+        if (ptxt) { ptxt.textContent = 'Allow ' + (pp.name || 'a device') + ' to pair with this PC?'; }
+        var above = (rb && !rb.hidden ? 1 : 0) + (sb && !sb.hidden ? 1 : 0);
+        pb.classList.toggle('stacked', above === 1);
+        pb.classList.toggle('stacked2', above >= 2);
+      } else {
+        pb.classList.remove('stacked', 'stacked2');
+      }
     }
   }
 
@@ -1019,6 +1059,12 @@
     if (!pairIsOpen()) { return 0; }
     return Math.max(0, S.pair.expiresLocal - Date.now());
   }
+  // Human label for the current window length ("3-minute" / "180-second").
+  function pairWindowLabel() {
+    var secs = Math.max(1, Math.round((Number(S.pair.ttlMs) || 180000) / 1000));
+    if (secs >= 60 && secs % 60 === 0) { return (secs / 60) + '-minute'; }
+    return secs + '-second';
+  }
   function selectedScopes() {
     return SCOPES.filter(function (s) { return S.pair.selected[s.id]; }).map(function (s) { return s.id; });
   }
@@ -1083,7 +1129,7 @@
         '<span class="switch"></span></label>';
     }).join('');
 
-    var codeText = open ? formatCode(p.win.code) : '— — —';
+    var codeText = (open && p.win && p.win.code) ? formatCode(p.win.code) : '— — —';
     var linkUrl = (open && p.win && p.win.url) ? String(p.win.url) : '';
     var baseUrl = (open && p.win && p.win.ip && p.win.ui_port) ? ('http://' + p.win.ip + ':' + p.win.ui_port + '/') : '';
     var linkHtml = linkUrl
@@ -1097,7 +1143,9 @@
         '</div>'
       : '';
     var hint;
-    if (open) {
+    if (open && p.win && p.win.adopted) {
+      hint = 'A pairing window is open on this PC. Open the link you copied from YConnect on the other device, then confirm the request below.';
+    } else if (open) {
       hint = 'Scan with your phone camera, or copy the link and open it in any browser on the same network. The token stays in the link fragment and never reaches a server log.';
     } else if (p.success) {
       hint = 'Window closed. Open a new window to pair another device.';
@@ -1110,7 +1158,7 @@
 
     return '<div class="modal-back" data-action="modal-back" data-modal="pair">' +
       '<div class="modal" role="dialog" aria-modal="true" aria-label="Pair a device">' +
-      '<div class="modal-head"><div><h3>Pair a device</h3><p>Open the 60-second window, scan the QR or open the link on any device on the same network, then confirm here. Reconnects are silent after this.</p></div>' +
+      '<div class="modal-head"><div><h3>Pair a device</h3><p>Open the ' + pairWindowLabel() + ' window, scan the QR or open the link on any device on the same network, then confirm here. Reconnects are silent after this.</p></div>' +
       '<button class="icon-btn" type="button" data-action="pair-close" aria-label="Close pairing">' + ic('i-x') + '</button></div>' +
       '<div class="pair-grid">' +
       '<div class="qr-wrap"><div class="qr empty" id="qr" role="img" aria-label="Pairing QR code"></div>' +
@@ -1129,7 +1177,7 @@
       '<div class="perms" role="group" aria-label="Scopes granted to this device">' + perms + '</div>' +
       '<div class="actions">' +
       '<button class="btn primary" id="pairAllowBtn" type="button" data-action="pair-allow"' + ((open && pending && selectedScopes().length && !p.busy) ? '' : ' disabled') + '>' + (p.busy ? 'Working…' : 'Allow this device') + '</button>' +
-      (open ? '' : '<button class="btn ghost" id="pairOpenBtn" type="button" data-action="pair-open-window"' + (p.busy ? ' disabled' : '') + '>' + ((p.expired || p.success) ? 'Open new window' : 'Open 60-second window') + '</button>') +
+      (open ? '' : '<button class="btn ghost" id="pairOpenBtn" type="button" data-action="pair-open-window"' + (p.busy ? ' disabled' : '') + '>' + ((p.expired || p.success) ? 'Open new window' : 'Open ' + pairWindowLabel() + ' window') + '</button>') +
       (open ? '<button class="btn ghost" id="pairCancelBtn" type="button" data-action="pair-cancel-window"' + (p.busy ? ' disabled' : '') + '>Cancel window</button>' : '') +
       '</div>' +
       (p.error ? '<p class="msg err" role="alert">' + esc(p.error) + '</p>' : '') +
@@ -1184,6 +1232,7 @@
       if (S.pair.win && !S.pair.closed && !S.pair.expired) {
         S.pair.expired = true;
         S.pair.pending = null;
+        renderChrome();
         renderModal();
         return;
       }
@@ -1272,10 +1321,11 @@
   }
 
   function closePairModal() {
+    // Closing the dialog only hides it: the window keeps running so a link
+    // that was just copied still works, and a pending request pops the prompt
+    // back up. "Cancel window" is the explicit way to close it.
     if (pairIsOpen()) {
-      invoke('pair.cancel').catch(function () { });
-      S.pair.closed = true;
-      S.pair.pending = null;
+      toast('Pairing window stays open for ' + Math.ceil(pairRemaining() / 1000) + 's — use Cancel window to close it', 'info');
     }
     closeModal();
   }
@@ -1781,6 +1831,12 @@
       case 'pair-open-modal':
         openPairModal();
         break;
+      case 'pair-review':
+        S.modal = 'pair';
+        S.pair.error = '';
+        renderChrome();
+        renderModal();
+        break;
       case 'pair-close':
         closePairModal();
         break;
@@ -2133,10 +2189,28 @@
     bridge.on('state.changed', function () { refresh(); });
 
     bridge.on('pair.pending', function (p) {
-      if (!p || S.modal !== 'pair' || !pairIsOpen()) { return; }
+      if (!p || !p.id) { return; }
       S.pair.pending = p;
       S.pair.error = '';
+      S.pair.success = '';
+      // The node only emits this while a pairing window is open, so adopt the
+      // window even if this page never saw pair.open (reloaded UI) or its
+      // local countdown drifted. The server stays authoritative.
+      var exp = Number(p.expires_at) || 0;
+      if (!S.pair.win) {
+        S.pair.win = { code: '', url: '', ip: '', ui_port: 0, adopted: true };
+        S.pair.ttlMs = Math.max(1000, exp ? (exp - Date.now()) : (S.pair.ttlMs || 180000));
+      }
+      S.pair.closed = false;
+      S.pair.expired = false;
+      if (exp > 0) { S.pair.expiresLocal = Math.max(S.pair.expiresLocal, exp); }
+      else if (Date.now() >= S.pair.expiresLocal) { S.pair.expiresLocal = Date.now() + 15000; }
+      var otherModal = S.modal && S.modal !== 'pair';
+      if (!otherModal) { S.modal = 'pair'; }
+      toast((p.name || 'A device') + ' wants to pair — press “Allow this device”', 'info');
+      renderChrome();
       renderModal();
+      refresh();
     });
     bridge.on('pair.closed', function (ev) {
       var reason = ev && ev.reason ? ev.reason : 'closed';
@@ -2146,6 +2220,7 @@
         if (reason === 'allowed' && !S.pair.success) { S.pair.success = 'Device paired.'; }
         if (S.modal === 'pair') { renderModal(); }
       }
+      renderChrome();
       refresh();
     });
 

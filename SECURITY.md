@@ -67,7 +67,7 @@ HTTP by design in 0.1.0 — see gaps).
 |------|--------|-------|
 | Challenge-response auth (Ed25519) | OK | No passwords; replay-protected by a per-connection nonce. |
 | Revoked device refused at auth | OK | Gateway checks `revoked` on every handshake. |
-| Idle expiry | OK | Control sessions 15 min (`SESSION_IDLE_MS`), remote control 10 min, pairing window 60 s, screen consent 60 s. |
+| Idle expiry | OK | Control sessions 15 min (`SESSION_IDLE_MS`), remote control 10 min, pairing window 180 s, screen consent 60 s. |
 | Scope check per RPC method | OK | `rpc.required_scope` table; unknown methods refused. |
 | Rate limits | OK | Pairing: 5 wrong codes per window; remote input: 120 events/s per session. |
 | Session cap per device | OK | Oldest session evicted. |
@@ -76,7 +76,7 @@ HTTP by design in 0.1.0 — see gaps).
 
 | Item | Status | Notes |
 |------|--------|-------|
-| Short-lived window | OK | 60 s, one device per window, token + 6-digit code, 256-bit token from the CSPRNG. |
+| Short-lived window | OK | 180 s, one device per window, token + 6-digit code, 256-bit token from the CSPRNG. |
 | Token mismatch does not burn code attempts | OK | Only wrong codes count toward the 5-attempt limit. |
 | Transcript signed by the PC | OK | Phone pins the PC key via the signed transcript. |
 | Revoked phone can re-pair | OK | Same key reactivates its existing row (keeps the audit history) instead of hitting the UNIQUE constraint. |

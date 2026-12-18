@@ -650,7 +650,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
         <span class="idx">01</span>
         <div class="feat-ic"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg></div>
         <h3>Pair once, never again</h3>
-        <p>A 60-second window shows a QR code and a 6-digit code. The phone proves the code, you pick its scopes, and both sides keep Ed25519 keys — no passwords, no accounts.</p>
+        <p>A 3-minute window shows a QR code and a 6-digit code. The phone proves the code, the PC asks you to allow it, you pick its scopes, and both sides keep Ed25519 keys — no passwords, no accounts.</p>
       </article>
       <article class="feat rv d1">
         <span class="idx">02</span>
@@ -714,7 +714,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
     </div>
     <div class="steps">
       <div class="step rv"><span class="sn">01</span><h3>Start the PC app</h3><p>Run <code>start.bat</code>, <code>YConnect.exe</code> or the Start Menu shortcut. First launch generates a TLS certificate and an Ed25519 identity, then opens the dashboard.</p></div>
-      <div class="step rv d1"><span class="sn">02</span><h3>Pair a device</h3><p>Click <b>Pair a device</b>. A 60-second window shows a QR code, a copyable pairing link and a 6-digit code; scan the QR, or paste the link into any browser on the same network, or open <code>http://&lt;pc-ip&gt;:47880/</code> and enter the code.</p></div>
+      <div class="step rv d1"><span class="sn">02</span><h3>Pair a device</h3><p>Click <b>Pair a device</b>. A 3-minute window shows a QR code, a copyable pairing link and a 6-digit code; scan the QR, or paste the link into any browser on the same network, or open <code>http://&lt;pc-ip&gt;:47880/</code> and enter the code. When the other device opens it, the prompt to allow it pops up on the PC.</p></div>
       <div class="step rv d2"><span class="sn">03</span><h3>Choose the scopes</h3><p>The phone appears as a pending request on the PC. Tick Files, Remote control and Power — then press <b>Allow this device</b>.</p></div>
       <div class="step rv d3"><span class="sn">04</span><h3>Send files</h3><p>Phone: <b>Files → Send to PC</b>, or <b>Files → On the PC</b> to download. PC: <b>Transfers → Send files</b>, or drop files and folders on the dashboard window.</p></div>
       <div class="step wide rv"><span class="sn">05</span><h3>Take control</h3><p>Phone: <b>Remote → Start remote control</b> gives you a trackpad, keys and clipboard paste. The PC shows a coral banner with Stop; the session ends on Stop, lock, disconnect or after 10 idle minutes.</p></div>
@@ -843,11 +843,11 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
       <div class="deep-head rv">
         <span class="sec-tag"><b>04</b>Pairing</span>
         <h2 id="pairing-title">Pair once. Nothing is trusted until you say so.</h2>
-        <p>Click <b>Pair a phone</b> on the PC and a 60-second window opens with a QR code and a 6-digit code. The phone opens the PC's web app, sends the code and waits — the PC decides what it is allowed to do.</p>
+        <p>Click <b>Pair a device</b> on the PC and a 3-minute window opens with a QR code, a copyable link and a 6-digit code. The other device opens the PC's web app, sends the code and waits — the PC shows the pending request and decides what it is allowed to do.</p>
       </div>
       <div class="deep-body">
         <ul class="blist rv">
-          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>60-second window</b>, one device per window, single-use 256-bit token plus a 6-digit code.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>3-minute window</b>, one device per window, single-use 256-bit token plus a 6-digit code.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>5 wrong codes</b> per window; a token mismatch does not burn code attempts.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Scopes chosen at Allow</b> — Files, Remote control, Power. Screen view is never granted at pairing.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Ed25519 challenge–response</b> keys with a per-connection nonce; revoked devices are refused at every handshake.</span></li>
@@ -858,7 +858,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
           <div class="m-row">
             <figure class="shot">
               <img src="screenshots/dashboard-pairing.png" width="1280" height="820" loading="lazy" alt="PC dialog titled Pair a device showing a QR code and a 6-digit pairing code with a countdown.">
-              <figcaption><b>PC — Pair a device.</b> QR code and 6-digit code, single-use, expiring after 60 seconds.</figcaption>
+              <figcaption><b>PC — Pair a device.</b> QR code, copyable link and 6-digit code, single-use, expiring after 3 minutes.</figcaption>
             </figure>
             <figure class="pfig">
               <div class="phone"><img src="screenshots/phone-pairing.png" width="780" height="1688" loading="lazy" alt="Phone screen saying waiting for the PC to approve this phone."></div>
@@ -1123,7 +1123,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
         <div class="proto rv d1"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg><h3>Identity</h3><p>An Ed25519 key pair per PC and per phone in <code>&lt;data&gt;\identity</code>; the TLS certificate is generated on first run by <code>tools\make-cert.ps1</code>.</p></div>
         <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-wifi"/></svg><h3>Discovery</h3><p>Signed UDP beacons on 47810. Tampered or foreign beacons are rejected; nothing is broadcast beyond the LAN.</p></div>
         <div class="proto rv d1"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><h3>Transfer engine</h3><p>Chunk digests, a root hash, atomic commit and resume checkpoints at 20 / 50 / 80%. Symlinks are never followed.</p></div>
-        <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><h3>Sessions</h3><p>Control idle 15 min, remote control 10 min, pairing window 60 s, screen consent 60 s. One live session per device — the oldest is evicted.</p></div>
+        <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><h3>Sessions</h3><p>Control idle 15 min, remote control 10 min, pairing window 180 s, screen consent 60 s. One live session per device — the oldest is evicted.</p></div>
         <div class="proto rv d1"><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg><h3>Limits</h3><p>Pairing: 5 wrong codes per window. Remote input: 120 events/s per session. Power: 10 s countdown. Revoking a device kills sessions, transfers and tokens.</p></div>
       </div>
     </div>

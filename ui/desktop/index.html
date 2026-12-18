@@ -153,6 +153,12 @@
     .screen-banner .btn { background: #0E1626; border-color: #0E1626; color: #fff; }
     .screen-banner .btn:hover:not(:disabled) { background: #000; }
     .screen-banner.stacked { top: 24px; }
+    .pair-banner { background: var(--lime); color: #1B2A05; border-bottom: 2px solid #8FBE1E; box-shadow: 0 10px 24px -18px rgba(120, 160, 20, .8); z-index: 70; }
+    .pair-banner #pairBannerText { flex: 1; min-width: 0; }
+    .pair-banner .btn { background: #1B2A05; border-color: #1B2A05; color: #fff; flex: none; }
+    .pair-banner .btn:hover:not(:disabled) { background: #000; }
+    .pair-banner.stacked { top: 24px; }
+    .pair-banner.stacked2 { top: 70px; }
     .screen-card.screen-live { border-color: rgba(64, 110, 200, .5); box-shadow: 0 0 0 3px rgba(64, 110, 200, .12), var(--shadow-card); }
     .screen-card.screen-live .card-head h4 { color: #2B4C8C; }
     .screen-live-line { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-family: var(--font-display); font-size: 14px; font-weight: 700; letter-spacing: -.01em; }
@@ -630,6 +636,11 @@
         <svg class="ic"><use href="#i-eye"/></svg>
         <span id="screenBannerText">Screen is being viewed by a phone</span>
         <button class="btn sm danger" type="button" data-action="screen-stop" id="screenStopBtn">Stop</button>
+      </div>
+      <div class="remote-banner pair-banner" id="pairBanner" hidden role="alert">
+        <svg class="ic"><use href="#i-qr"/></svg>
+        <span id="pairBannerText">A device wants to pair with this PC</span>
+        <button class="btn sm" type="button" data-action="pair-review" id="pairReviewBtn">Review &amp; allow</button>
       </div>
       <div class="banner info" id="bridgeBanner" hidden>
         <svg class="ic"><use href="#i-bolt"/></svg>

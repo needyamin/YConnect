@@ -591,6 +591,7 @@ fn main() {
         assert(c["notified"] != null, "pair.pending delivered");
         assert_eq(c["notified"]["name"], "Pixel 9");
         assert_eq(c["notified"]["platform"], "android");
+        assert_eq(c["notified"]["expires_at"], c["window"]["expires_at"]);
 
         let allow = actions.handle_pair_allow(c, map("id", c["notified"]["id"], "scopes", ["files", "remote"]));
         assert(allow["ok"], "allow succeeds");

@@ -428,7 +428,7 @@ td.nowrap code{white-space:nowrap;overflow-wrap:normal;word-break:normal}
         <p>Privacy without security is just a promise, so YConnect takes the local protections seriously:</p>
         <ul>
           <li>the control channel (47800) and bulk transfer channel (47801) use <b>TLS</b> with a certificate generated on your PC on first run;</li>
-          <li>every device must be <b>paired</b> — via a 60-second QR / 6-digit code window — and every request is checked against the scopes you granted;</li>
+          <li>every device must be <b>paired</b> — via a 3-minute QR / 6-digit code window — and every request is checked against the scopes you granted;</li>
           <li>discovery beacons are <b>signed</b> by the PC's Ed25519 identity, and there are no default credentials;</li>
           <li><b>revoking</b> a device immediately kills its sessions, remote control, screen view, in-flight transfers and HTTP tokens;</li>
           <li>file offers are checked against <b>path traversal and symlink escapes</b>;</li>
