@@ -132,6 +132,29 @@ power between a Windows PC and a phone on the same network.
 
 ### Fixes
 
+- **Pairing from another PC on the same LAN now works on Public networks and
+  portable copies**: the app probes the Windows network profile, the four
+  firewall rules and the listeners (`src/gui/network.matrix`), reports the
+  exact cause in the desktop UI (Overview callout, **Pair a device** dialog,
+  **Settings → Connection health**) and offers **Fix connection (admin)** —
+  one UAC prompt that runs `tools\fix-network.ps1 -Elevate` (Public profile →
+  Private, adds the private-profile rules). The firewall sync on startup now
+  runs for portable copies too, not only installed ones. `detect_lan_ip` now
+  prefers the default-route adapter when the hostname lookup only returns
+  virtual/APIPA adapters. The phone UI uses the page's own host for the
+  pairing socket, follows `/api/ping`'s `ws_port`, and its failure hint says
+  whether Trusted LAN is off or port 47802 is blocked.
+- **Browsers that stall on plain `ws://` still pair**: Chrome and Firefox on
+  Windows can finish the WebSocket handshake on port 47802 and then never
+  deliver a frame (Edge, phones and TLS are unaffected). The phone page now
+  waits 2.5 s for `hello.challenge`, then retries once over the PC's TLS
+  gateway (`wss://<pc-ip>:47800`, advertised by `/api/ping` as `wss_port` /
+  `wss_up`) and keeps the session on `wss://` once paired. If the self-signed
+  certificate is rejected it explains the one-time `https://<pc-ip>:47800`
+  accept step and suggests Edge. The gateway also writes
+  `<data>\logs\gateway.log` (accepted connections, `pair.begin`
+  pending/denied/expired/approved) so "never reached 47802" and "reached but
+  refused" can be told apart.
 - **Pairing approval prompt is never missed**: the desktop dashboard now
   handles `pair.pending` whatever the current dialog is — it pops the
   **Pair a device** dialog back up with the "Allow <device>?" prompt, shows a

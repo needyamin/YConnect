@@ -8,6 +8,7 @@ import "src/core/ids.matrix" as ids;
 import "src/gui/autostart.matrix" as autostart;
 import "src/gui/drives.matrix" as drives;
 import "src/gui/firewall.matrix" as firewall;
+import "src/gui/network.matrix" as network;
 import "src/gui/power.matrix" as power;
 import "src/gui/send.matrix" as send;
 import "src/gui/settings.matrix" as settings;
@@ -25,21 +26,10 @@ public const UI_PORT = 47880;
 public const WS_PORT = 47802;
 
 // First non-loopback IPv4 from the host's own name; YCONNECT_LAN_IP overrides.
+// Delegates to network.detect_lan_ip, which prefers the default-route adapter
+// when the hostname lookup only lists virtual / APIPA adapters.
 public fn detect_lan_ip() -> string {
-    let forced = env("YCONNECT_LAN_IP");
-    if forced.is_some() and forced.unwrap() != "" { return forced.unwrap(); }
-    let r = dns_lookup(os_hostname());
-    if r.is_err() { return "127.0.0.1"; }
-    let fallback = "";
-    for a in r.unwrap() {
-        let s = string(a);
-        if s.contains(":") { continue; }
-        if s.starts_with("127.") or s.starts_with("169.254.") { continue; }
-        if s.starts_with("192.168.") or s.starts_with("10.") { return s; }
-        if fallback == "" { fallback = s; }
-    }
-    if fallback != "" { return fallback; }
-    return "127.0.0.1";
+    return network.detect_lan_ip();
 }
 
 // Shared, mutable context captured by every bridge handler.
@@ -125,6 +115,7 @@ public fn make_ctx(home: string) -> map {
         "autostart_exec", null,
         "firewall", null,
         "autostart", null,
+        "network", null,
         "on_quit", null
     );
 }
@@ -222,6 +213,7 @@ public fn preview_ctx() -> map {
         "autostart_exec", null,
         "firewall", null,
         "autostart", null,
+        "network", null,
         "on_quit", null
     );
 }
@@ -584,6 +576,22 @@ public fn handle_firewall_remove(ctx: map, _args) -> map {
     return map("ok", true, "removed", r["removed"], "firewall", st, "needs_admin", false);
 }
 
+// network.check -> re-probe the Windows network profile, the four firewall
+// rules and the listeners; caches the result for app.state.
+public fn handle_network_check(ctx: map, _args) -> map {
+    return network.handle_network_check(ctx, _args);
+}
+
+// network.fix -> elevated repair (one UAC prompt): Public network profile to
+// Private + the four private-profile firewall rules, then re-diagnose.
+public fn handle_network_fix(ctx: map, _args) -> map {
+    let r = network.handle_network_fix(ctx, _args);
+    if ctx != null and ctx.has("db") and ctx["db"] != null {
+        audit_desktop(ctx, "network.fix", "ok=" + string(r["ok"]) + " cancelled=" + string(r["cancelled"]));
+    }
+    return r;
+}
+
 // autostart.status -> re-read the per-user startup entry.
 public fn handle_autostart_status(ctx: map, _args) -> map {
     if ctx["db"] == null {
@@ -889,6 +897,18 @@ fn firewall_view(ctx: map) -> map {
     );
 }
 
+// Cached LAN reachability diagnostics (network.matrix). Preview / tests that
+// never ran the probe report a benign "not checked" map instead of guessing.
+fn network_view(ctx: map) -> map {
+    if ctx != null and ctx.has("network") and ctx["network"] != null { return ctx["network"]; }
+    return map(
+        "ok", true, "issues", [], "lan_ip", "", "lan_alias", "", "lan_public", false,
+        "profiles", [], "profile_available", false, "trusted_lan", true,
+        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false),
+        "fixable", false, "checked_at", 0, "not_checked", true
+    );
+}
+
 fn autostart_view(ctx: map, preview: bool) -> map {
     if ctx != null and ctx.has("autostart") and ctx["autostart"] != null { return ctx["autostart"]; }
     if preview {
@@ -1003,6 +1023,7 @@ public fn app_state(ctx: map) -> map {
         "data_home", data_home,
         "minimized", minimized,
         "firewall", firewall_view(ctx),
+        "network", network_view(ctx),
         "autostart", autostart_view(ctx, preview)
     );
 }

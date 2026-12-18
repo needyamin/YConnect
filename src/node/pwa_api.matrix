@@ -121,9 +121,9 @@ fn read_file_bytes(path: string, max: int) -> result {
 
 // Allowlisted static assets only: no directory listing, no path traversal.
 fn static_asset(path: string) {
-    if path == "/" or path == "/index.html" { return map("file", "index.html", "type", "text/html; charset=utf-8", "cache", "no-cache"); }
-    if path == "/app.js" { return map("file", "app.js", "type", "text/javascript; charset=utf-8", "cache", "no-cache"); }
-    if path == "/style.css" { return map("file", "style.css", "type", "text/css; charset=utf-8", "cache", "no-cache"); }
+    if path == "/" or path == "/index.html" { return map("file", "index.html", "type", "text/html; charset=utf-8", "cache", "no-store, no-cache, must-revalidate"); }
+    if path == "/app.js" { return map("file", "app.js", "type", "text/javascript; charset=utf-8", "cache", "no-store, no-cache, must-revalidate"); }
+    if path == "/style.css" { return map("file", "style.css", "type", "text/css; charset=utf-8", "cache", "no-store, no-cache, must-revalidate"); }
     if path == "/manifest.webmanifest" { return map("file", "manifest.webmanifest", "type", "application/manifest+json; charset=utf-8", "cache", "no-cache"); }
     if path == "/sw.js" { return map("file", "sw.js", "type", "text/javascript; charset=utf-8", "cache", "no-cache"); }
     if path == "/vendor/nacl-fast.min.js" { return map("file", "vendor/nacl-fast.min.js", "type", "text/javascript; charset=utf-8", "cache", "public, max-age=86400"); }
@@ -349,27 +349,20 @@ fn stream_slice(conn, abs: string, start: int, count: int) {
     return null;
 }
 
-fn handle_download(ctx: map, conn, req: map, parts: list, query: map) {
-    if len(parts) < 5 { send_api_error(conn, 404, "not_found", "Use /api/download/<tid>/<idx>?token=..."); return null; }
-    let tid = parts[3];
-    let idx = parse_idx(parts[4]);
-    let auth = auth_http(ctx, req, query, true);
-    if not auth["ok"] { send_api_error(conn, int(auth["status"]), string(auth["error"]), string(auth["hint"])); return null; }
-    if ctx["db"] == null { send_api_error(conn, 503, "internal", "Store is unavailable"); return null; }
-    let row = store.get_transfer(ctx["db"], tid);
-    if row == null { send_api_error(conn, 404, "not_found", "No such transfer"); return null; }
-    if string(row["peer_id"]) != string(auth["device_id"]) {
-        send_api_error(conn, 403, "conflict", "That transfer belongs to another device");
-        return null;
+fn safe_inline_mime(name: string) -> string {
+    let lo = name.lower();
+    if lo.ends_with(".png") { return "image/png"; }
+    if lo.ends_with(".jpg") or lo.ends_with(".jpeg") { return "image/jpeg"; }
+    if lo.ends_with(".gif") { return "image/gif"; }
+    if lo.ends_with(".webp") { return "image/webp"; }
+    if lo.ends_with(".bmp") { return "image/bmp"; }
+    if lo.ends_with(".txt") or lo.ends_with(".md") or lo.ends_with(".log") or lo.ends_with(".csv") or lo.ends_with(".json") {
+        return "text/plain; charset=utf-8";
     }
-    let f = store.get_file(ctx["db"], tid, idx);
-    if f == null or string(f["state"]) != "done" {
-        send_api_error(conn, 404, "not_found", "File is not committed yet");
-        return null;
-    }
-    let rr = paths.resolve_under(string(row["dest_root"]), string(f["rel_path"]));
-    if not rr["ok"] { send_api_error(conn, 400, "invalid_path", "Rejected path"); return null; }
-    let abs = string(rr["path"]);
+    return "";
+}
+
+fn serve_path_download(conn, req: map, abs: string, disp_name: string, allow_inline: bool) {
     let st = fs_stat(abs);
     if st.is_err() { send_api_error(conn, 404, "not_found", "File is missing on disk"); return null; }
     let info = st.unwrap();
@@ -394,10 +387,19 @@ fn handle_download(ctx: map, conn, req: map, parts: list, query: map) {
     if size > 0 { count = end - start + 1; }
     let code = 200;
     if partial { code = 206; }
+    let ctype = "application/octet-stream";
+    let disp = "attachment";
+    if allow_inline {
+        let m = safe_inline_mime(disp_name);
+        if m != "" {
+            ctype = m;
+            disp = "inline";
+        }
+    }
     let hdr = "HTTP/1.1 " + string(code) + " " + status_text(code) + "\r\n";
-    hdr = hdr + "Content-Type: application/octet-stream\r\n";
+    hdr = hdr + "Content-Type: " + ctype + "\r\n";
     hdr = hdr + "Content-Length: " + string(count) + "\r\n";
-    hdr = hdr + "Content-Disposition: attachment; filename=\"" + safe_filename(string(f["rel_path"])) + "\"\r\n";
+    hdr = hdr + "Content-Disposition: " + disp + "; filename=\"" + safe_filename(disp_name) + "\"\r\n";
     hdr = hdr + "Accept-Ranges: bytes\r\n";
     hdr = hdr + "X-Content-Type-Options: nosniff\r\n";
     hdr = hdr + "Cache-Control: no-store\r\n";
@@ -409,6 +411,46 @@ fn handle_download(ctx: map, conn, req: map, parts: list, query: map) {
     return null;
 }
 
+// GET /api/file?path=<rel>&token=<tok>[&inline=1]
+// Streams any regular file inside ctx["dest_root"] (the PC's Downloads folder)
+// through the path jail. Defaults to Content-Disposition: attachment so
+// browsers save directly to the client device's default Downloads folder.
+fn handle_file_download(ctx: map, conn, req: map, query: map) {
+    let auth = auth_http(ctx, req, query, true);
+    if not auth["ok"] { send_api_error(conn, int(auth["status"]), string(auth["error"]), string(auth["hint"])); return null; }
+    let rel = "";
+    if query != null and query.has("path") { rel = url_decode(string(query["path"])).trim(); }
+    if rel == "" { send_api_error(conn, 400, "bad_request", "Missing path parameter"); return null; }
+    let rr = paths.resolve_under(string(ctx["dest_root"]), rel);
+    if not rr["ok"] { send_api_error(conn, 400, "invalid_path", "Rejected path"); return null; }
+    let allow_inline = false;
+    if query != null and query.has("inline") and string(query["inline"]) == "1" { allow_inline = true; }
+    return serve_path_download(conn, req, string(rr["path"]), rel, allow_inline);
+}
+
+fn handle_download(ctx: map, conn, req: map, parts: list, query: map) {
+    if len(parts) < 5 { send_api_error(conn, 404, "not_found", "Use /api/download/<tid>/<idx>?token=..."); return null; }
+    let tid = parts[3];
+    let idx = parse_idx(parts[4]);
+    let auth = auth_http(ctx, req, query, true);
+    if not auth["ok"] { send_api_error(conn, int(auth["status"]), string(auth["error"]), string(auth["hint"])); return null; }
+    if ctx["db"] == null { send_api_error(conn, 503, "internal", "Store is unavailable"); return null; }
+    let row = store.get_transfer(ctx["db"], tid);
+    if row == null { send_api_error(conn, 404, "not_found", "No such transfer"); return null; }
+    if string(row["peer_id"]) != string(auth["device_id"]) {
+        send_api_error(conn, 403, "conflict", "That transfer belongs to another device");
+        return null;
+    }
+    let f = store.get_file(ctx["db"], tid, idx);
+    if f == null or string(f["state"]) != "done" {
+        send_api_error(conn, 404, "not_found", "File is not committed yet");
+        return null;
+    }
+    let rr = paths.resolve_under(string(row["dest_root"]), string(f["rel_path"]));
+    if not rr["ok"] { send_api_error(conn, 400, "invalid_path", "Rejected path"); return null; }
+    return serve_path_download(conn, req, string(rr["path"]), string(f["rel_path"]), false);
+}
+
 // ---- router ----------------------------------------------------------------
 
 fn route_api(ctx: map, conn, method: string, path: string, query: map, req: map) {
@@ -416,15 +458,36 @@ fn route_api(ctx: map, conn, method: string, path: string, query: map, req: map)
         if method != "GET" { send_api_error(conn, 405, "method_not_allowed", "GET only"); return null; }
         let name = os_hostname();
         let trusted = false;
+        let pair_open = false;
         if ctx["db"] != null {
             name = settings.get_device_name(ctx);
             trusted = settings.get_trusted_lan(ctx) == "on";
         }
+        try {
+            if ctx.has("window") and ctx["window"] != null {
+                let w = ctx["window"];
+                if w.has("used") and w["used"] != true and unix_ms() < int(w["expires_at"]) { pair_open = true; }
+            }
+        } catch (_e) { }
+        let wss_port = 47800;
+        if ctx.has("port") and ctx["port"] != null { wss_port = int(ctx["port"]); }
+        let wss_up = true;
+        if ctx.has("gateway") and ctx["gateway"] != null {
+            let gw = ctx["gateway"];
+            if gw.has("wss") { wss_up = gw["wss"] == true; }
+        }
         send_json(conn, 200, map(
             "ok", true, "name", name, "trusted_lan", trusted,
-            "ws_port", ctx["ws_port"], "ui_port", ctx["ui_port"], "version", "0.1.0", "proto", 1
+            "pairing_open", pair_open,
+            "dest_name", basename(string(ctx["dest_root"])),
+            "ws_port", ctx["ws_port"], "wss_port", wss_port, "wss_up", wss_up,
+            "ui_port", ctx["ui_port"], "version", "0.1.0", "proto", 1
         ));
         return null;
+    }
+    if path == "/api/file" {
+        if method != "GET" { send_api_error(conn, 405, "method_not_allowed", "GET only"); return null; }
+        return handle_file_download(ctx, conn, req, query);
     }
     let parts = path.split("/");
     if len(parts) >= 3 and parts[2] == "upload" {

@@ -1,0 +1,151 @@
+// Tests for Explorer & responsive remote-control additions:
+//   - cross-platform default Downloads folder resolution
+//   - remote move_abs, down, up, dblclick & expanded key mappings
+//   - HTTP GET /api/file (auth, path jail, attachment download, safe inline, Range)
+//   - fs.list root_name and /api/ping dest_name
+// Run: spid3r run tests/explorer_api_test.matrix
+
+import "testkit";
+import "src/core/config.matrix" as config;
+import "src/gui/actions.matrix" as actions;
+import "src/node/pwa_api.matrix" as pwa;
+import "src/node/remote.matrix" as remote;
+import "src/node/rpc.matrix" as rpc;
+import "src/node/store.matrix" as store;
+
+fn rand_pub() -> string {
+    return hex_encode(random_bytes(32).unwrap());
+}
+
+fn wrap(res) -> map {
+    if res.is_err() {
+        return map("status", 0, "error", string(res), "headers", map(), "body", "", "bytes", bytes([]));
+    }
+    let r = res.unwrap();
+    let hdrs = map();
+    if r.has("headers") and r["headers"] != null and type_of(r["headers"]) == "map" { hdrs = r["headers"]; }
+    let b = "";
+    if r.has("body") and r["body"] != null { b = string(r["body"]); }
+    let bb = bytes([]);
+    if r.has("body_bytes") and r["body_bytes"] != null { bb = r["body_bytes"]; }
+    return map("status", int(r["status"]), "headers", hdrs, "body", b, "bytes", bb);
+}
+
+fn hget(url: string, headers: map) -> map {
+    return wrap(http_fetch("GET", url, headers));
+}
+
+fn main() {
+    let t = test_suite("explorer_api");
+
+    t.case("default_downloads_dir resolves OS Downloads folder or fallback", fn(ctx) {
+        let fb = path_join(ctx["dir"], "fallback_inbox");
+        let got = config.default_downloads_dir(fb);
+        assert(got != "", "returns non-empty path");
+        assert(got.lower().ends_with("downloads") or got == fb, "ends with Downloads or falls back: " + got);
+    });
+
+    t.case("remote validates move_abs, down, up, dblclick and expanded keys", fn(_ctx) {
+        let m1 = remote.validate(map("kind", "move_abs", "x", 0.5, "y", 0.25));
+        assert(m1["ok"], "move_abs float ok");
+        assert_eq(m1["op"]["x_bp"], 5000);
+        assert_eq(m1["op"]["y_bp"], 2500);
+        let w1 = remote.to_wire(m1["op"]);
+        assert_eq(w1["op"], "move_abs");
+        assert_eq(w1["x_bp"], 5000);
+        assert_eq(w1["y_bp"], 2500);
+
+        let m2 = remote.validate(map("kind", "move_abs", "x", 1.5, "y", -0.2));
+        assert(m2["ok"], "move_abs clamped ok");
+        assert_eq(m2["op"]["x_bp"], 10000);
+        assert_eq(m2["op"]["y_bp"], 0);
+
+        let d1 = remote.validate(map("kind", "down", "button", "left"));
+        assert(d1["ok"], "down ok");
+        assert_eq(remote.to_wire(d1["op"])["op"], "down");
+        assert_eq(json_write(remote.xdotool_argv(d1["op"])), json_write(["mousedown", "1"]));
+
+        let u1 = remote.validate(map("kind", "up", "button", "right"));
+        assert(u1["ok"], "up ok");
+        assert_eq(json_write(remote.xdotool_argv(u1["op"])), json_write(["mouseup", "3"]));
+
+        let dc = remote.validate(map("kind", "dblclick", "button", "left"));
+        assert(dc["ok"], "dblclick ok");
+        assert_eq(json_write(remote.xdotool_argv(dc["op"])), json_write(["click", "--repeat", "2", "1"]));
+
+        assert_eq(remote.key_name(112), "F1");
+        assert_eq(remote.key_name(36), "Home");
+        assert_eq(remote.key_name(35), "End");
+    });
+
+    t.case("GET /api/file serves jailed Downloads files with attachment/inline/Range", fn(ctx) {
+        let home = path_join(ctx["dir"], "e1");
+        let c = actions.make_ctx(home);
+        c["ui_port"] = 47991;
+        c["ws_port"] = 47802;
+        store.add_device(c["db"], "dev_exp", "Browser", "browser", rand_pub(), ["files"], null, 1000);
+        store.add_device(c["db"], "dev_nofiles", "NoFiles", "browser", rand_pub(), ["power"], null, 1000);
+        let tok = pwa.issue_http_token(c, "dev_exp");
+        let tok_nf = pwa.issue_http_token(c, "dev_nofiles");
+
+        let sub = path_join(c["dest_root"], "Docs");
+        dir_create(sub);
+        write_file(path_join(sub, "hello.txt"), "Hello YConnect Explorer!");
+        write_file(path_join(c["dest_root"], "page.html"), "<script>alert(1)</script>");
+        write_file(path_join(c["dest_root"], "pic.png"), "PNGDATA");
+
+        assert(pwa.start_pwa_server(c), "server started");
+        sleep_ms(250);
+        let base = "http://127.0.0.1:47991";
+
+        // /api/ping exposes dest_name
+        let ping = hget(base + "/api/ping", map());
+        assert_eq(ping["status"], 200);
+        let pj = json_parse(ping["body"]);
+        assert(pj.has("dest_name"), "ping has dest_name");
+
+        // Auth & scope checks
+        assert_eq(hget(base + "/api/file?path=Docs/hello.txt", map())["status"], 401);
+        assert_eq(hget(base + "/api/file?path=Docs/hello.txt&token=" + tok_nf, map())["status"], 403);
+
+        // Path traversal rejected
+        assert_eq(hget(base + "/api/file?path=../yconnect.db&token=" + tok, map())["status"], 400);
+        assert_eq(hget(base + "/api/file?path=Docs&token=" + tok, map())["status"], 404);
+
+        // Normal download -> attachment
+        let dl = hget(base + "/api/file?path=Docs%2Fhello.txt&token=" + tok, map());
+        assert_eq(dl["status"], 200);
+        assert_eq(dl["body"], "Hello YConnect Explorer!");
+        assert(string(dl["headers"]["content-disposition"]).contains("attachment"), "forces download to device Downloads");
+
+        // Range request -> 206
+        let rng = hget(base + "/api/file?path=Docs/hello.txt&token=" + tok, map("Authorization", "Bearer " + tok, "Range", "bytes=0-4"));
+        assert_eq(rng["status"], 206);
+        assert_eq(rng["body"], "Hello");
+
+        // Safe inline preview for images; HTML stays attachment (XSS safe)
+        let img = hget(base + "/api/file?path=pic.png&inline=1&token=" + tok, map());
+        assert_eq(img["status"], 200);
+        assert_eq(string(img["headers"]["content-type"]), "image/png");
+        assert(string(img["headers"]["content-disposition"]).contains("inline"), "png inline ok");
+
+        let htm = hget(base + "/api/file?path=page.html&inline=1&token=" + tok, map());
+        assert_eq(htm["status"], 200);
+        assert(string(htm["headers"]["content-disposition"]).contains("attachment"), "html stays attachment");
+
+        // fs.list includes root_name
+        let env = map("db", c["db"], "name", "PC", "version", "0.1.0", "ctx", c);
+        let sess = map("device_id", "dev_exp", "scopes", "files", "active", true, "kind", "ws", "local", false, "last_seen", unix_ms());
+        let raw = rpc.dispatch(sess, map("id", "1", "method", "fs.list", "params", map("path", "")), env, unix_ms());
+        let res = json_parse(raw)["result"];
+        assert(res["ok"], "fs.list ok");
+        assert(res.has("root_name") and res["root_name"] != "", "fs.list returns root_name");
+
+        pwa.stop_pwa_server(c);
+        let db = c["db"];
+        db.close();
+    });
+
+    t.done();
+    return 0;
+}

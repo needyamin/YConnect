@@ -93,6 +93,50 @@ No certificate (see above) or the port is already in use. Check with
 
 ## Phone cannot connect
 
+**Another PC opens the pairing link, but "Pair with code" says it cannot connect to port 47802**
+The page loaded over HTTP 47880, so the two machines are on the same network —
+the WebSocket port 47802 is being blocked on the PC. Two causes, both fixed
+by one action:
+- **Windows network profile is Public.** YConnect's firewall rules are
+  private-profile only, so Windows drops 47802/47880 on a Public network.
+- **The firewall rules are missing** (portable copy, skipped installer
+  component, or a reset firewall).
+
+Open YConnect on the PC. The Overview page (and the **Pair a device** dialog)
+shows a **Connection health** warning with the exact reason. Click
+**Fix connection (admin)** and accept the single UAC prompt: the app runs
+`tools\fix-network.ps1 -Elevate`, which switches the connected Public network
+to Private and adds the four private-profile rules. The same card lives in
+**Settings → Connection health** with a **Re-check** button. From an
+administrator PowerShell the equivalent is:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\fix-network.ps1 -Elevate
+```
+
+The phone-side message now distinguishes the cases: "Trusted LAN mode is OFF"
+(enable it in **Settings → Trusted LAN mode**) versus "port 47802 is blocked"
+(firewall / Public network).
+
+**A laptop browser says "Connected to ws://…:47802, but did not receive a pairing challenge" (phone works)**
+The TCP/WebSocket handshake succeeded but the browser never delivered a single
+frame. This is a browser-side stall seen with **Chrome and Firefox on Windows**
+on plain `ws://` (Edge, the phone, and TLS `wss://` are unaffected) — YConnect's
+server sends the challenge immediately. The page now retries once over the PC's
+TLS gateway (`wss://<pc-ip>:47800`) automatically:
+- If that succeeds, pairing continues over the encrypted socket.
+- If the browser rejects the PC's self-signed certificate, the page tells you
+  to open `https://<pc-ip>:47800` once, click **Advanced → Proceed**, then pair
+  again — or simply open the same pairing link in **Microsoft Edge**.
+
+To tell "the request never arrived" apart from "the browser got no frames",
+check `<data>\logs\gateway.log` on the PC: every accepted plain-WS connection
+logs `plain-ws connection accepted on :47802`, and pairing attempts log
+`pair.begin pending/denied/expired/approved`. If the log stays empty while the
+other device tries, the request is not reaching the PC (firewall/profile/AP
+isolation); if it shows `accepted` but no `pair.begin`, the browser stalled
+before sending anything.
+
 **`http://<pc-ip>:47880/` does not load**
 - Same Wi-Fi/LAN? Guest networks and many routers isolate clients (AP
   isolation) — put both on the same subnet.

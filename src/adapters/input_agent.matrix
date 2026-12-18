@@ -83,6 +83,19 @@ fn process(cmd: map, st: map) -> map {
         return map("ok", true, "x", x, "y", y);
     }
 
+    if op == "move_abs" {
+        let sw = int(st["sw"]);
+        let sh = int(st["sh"]);
+        let x_bp = clamp_int(num_field(cmd, "x_bp"), 0, 10000);
+        let y_bp = clamp_int(num_field(cmd, "y_bp"), 0, 10000);
+        let x = clamp_int(int((x_bp * (sw - 1)) / 10000), 0, sw - 1);
+        let y = clamp_int(int((y_bp * (sh - 1)) / 10000), 0, sh - 1);
+        st["x"] = x;
+        st["y"] = y;
+        SetCursorPos(x, y);
+        return map("ok", true, "x", x, "y", y);
+    }
+
     if op == "click" {
         let button = "left";
         if cmd.has("button") and cmd["button"] != null { button = string(cmd["button"]).trim().lower(); }
@@ -101,6 +114,37 @@ fn process(cmd: map, st: map) -> map {
             mouse_event(MOUSE_M_UP, 0, 0, 0, 0);
             return map("ok", true);
         }
+        return map("ok", false, "error", "bad_button");
+    }
+
+    if op == "dblclick" {
+        let button = "left";
+        if cmd.has("button") and cmd["button"] != null { button = string(cmd["button"]).trim().lower(); }
+        if button == "left" {
+            mouse_event(MOUSE_L_DOWN, 0, 0, 0, 0);
+            mouse_event(MOUSE_L_UP, 0, 0, 0, 0);
+            mouse_event(MOUSE_L_DOWN, 0, 0, 0, 0);
+            mouse_event(MOUSE_L_UP, 0, 0, 0, 0);
+            return map("ok", true);
+        }
+        return map("ok", false, "error", "bad_button");
+    }
+
+    if op == "down" {
+        let button = "left";
+        if cmd.has("button") and cmd["button"] != null { button = string(cmd["button"]).trim().lower(); }
+        if button == "left" { mouse_event(MOUSE_L_DOWN, 0, 0, 0, 0); return map("ok", true); }
+        if button == "right" { mouse_event(MOUSE_R_DOWN, 0, 0, 0, 0); return map("ok", true); }
+        if button == "middle" { mouse_event(MOUSE_M_DOWN, 0, 0, 0, 0); return map("ok", true); }
+        return map("ok", false, "error", "bad_button");
+    }
+
+    if op == "up" {
+        let button = "left";
+        if cmd.has("button") and cmd["button"] != null { button = string(cmd["button"]).trim().lower(); }
+        if button == "left" { mouse_event(MOUSE_L_UP, 0, 0, 0, 0); return map("ok", true); }
+        if button == "right" { mouse_event(MOUSE_R_UP, 0, 0, 0, 0); return map("ok", true); }
+        if button == "middle" { mouse_event(MOUSE_M_UP, 0, 0, 0, 0); return map("ok", true); }
         return map("ok", false, "error", "bad_button");
     }
 
@@ -144,6 +188,9 @@ fn process(cmd: map, st: map) -> map {
         for mv in [VK_CTRL, VK_ALT, VK_SHIFT, VK_WIN] {
             keybd_event(int(mv), 0, KEY_UP, 0);
         }
+        mouse_event(MOUSE_L_UP, 0, 0, 0, 0);
+        mouse_event(MOUSE_R_UP, 0, 0, 0, 0);
+        mouse_event(MOUSE_M_UP, 0, 0, 0, 0);
         return map("ok", true);
     }
 

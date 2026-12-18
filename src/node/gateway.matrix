@@ -19,6 +19,27 @@ public const PLAIN_WS_PORT = 47802;
 
 // ---- helpers ---------------------------------------------------------------
 
+// Append-only diagnostic log (<home>/logs/gateway.log) for incoming control
+// connections and pairing attempts. Used to tell "the other device never
+// reached 47802" apart from "the pairing code/token was refused".
+fn gw_log(ctx: map, line: string) {
+    try {
+        if ctx == null or not ctx.has("home") or ctx["home"] == null { return null; }
+        let dir = path_join(string(ctx["home"]), "logs");
+        try { dir_create(dir); } catch (_e) { }
+        let path = path_join(dir, "gateway.log");
+        let fr = file_open(path, "ab");
+        if fr.is_err() { return null; }
+        let fh = fr.unwrap();
+        try {
+            file_write(fh, bytes("[" + string(unix_time()) + "] " + line + "\n"));
+            try { file_flush(fh); } catch (_e) { }
+        } catch (_e) { }
+        try { file_close(fh); } catch (_e) { }
+    } catch (_e) { }
+    return null;
+}
+
 public fn make_env(ctx: map) -> map {
     let env = map(
         "db", ctx["db"],
@@ -166,13 +187,27 @@ public fn pair_begin_flow(ctx: map, ws, id, params, nonce: string) {
     let w = ctx["window"];
     let b = pairing.pair_begin(w, unix_ms(), token, code, phone_pub, name, platform);
     if not b["ok"] {
+        println("[pair] denied: " + string(b["error"]) + " from " + name);
+        gw_log(ctx, "pair.begin denied: " + string(b["error"]) + " (" + name + ", " + platform + ")");
+        try {
+            if ctx["db"] != null {
+                store.log_audit(ctx["db"], "pair", "pair.begin.denied", string(b["error"]) + " " + name, unix_time());
+            }
+        } catch (_e) { }
         send_err(ws, id, b["error"], b["hint"]);
         return null;
     }
     let pending = b["pending"];
+    println("[pair] pending approval: " + name + " (" + platform + ") id=" + string(pending["id"]));
+    gw_log(ctx, "pair.begin pending: " + name + " (" + platform + ") id=" + string(pending["id"]));
     // Tell the PC UI when this window expires so its prompt can show the real
     // remaining time even if the page never saw pair.open (reload, drift).
     pending["expires_at"] = w["expires_at"];
+    try {
+        if ctx["db"] != null {
+            store.log_audit(ctx["db"], "pair", "pair.pending", name + " (" + platform + ")", unix_time());
+        }
+    } catch (_e) { }
     if ctx["on_pending"] != null {
         let cb = ctx["on_pending"];
         try { cb(pending); } catch (_e) { }
@@ -190,9 +225,13 @@ public fn pair_begin_flow(ctx: map, ws, id, params, nonce: string) {
         sleep_ms(100);
     }
     if outcome == null {
+        println("[pair] expired/cancelled waiting for approval: " + name);
+        gw_log(ctx, "pair.begin expired/cancelled waiting for approval: " + name);
         send_err(ws, id, "token_expired", "Pairing was not approved in time");
         return null;
     }
+    println("[pair] approved: " + name + " device=" + string(outcome["device"]["id"]));
+    gw_log(ctx, "pair.approved: " + name + " device=" + string(outcome["device"]["id"]));
     let res = proto.ok_res(id, map(
         "pc_pub", outcome["pc_pub"],
         "scopes", outcome["scopes"],
@@ -342,6 +381,7 @@ public fn plain_accept_loop(ctx: map, listener) {
         if r == null { continue; }
         if r.is_ok() {
             let conn = r.unwrap();
+            gw_log(ctx, "plain-ws connection accepted on :" + string(ctx["ws_port"]));
             spawn fn() {
                 handle_peer(ctx, conn, "ws");
                 return null;

@@ -162,6 +162,7 @@ try {
     "ui\mobile\app.js",
     "tools\make-cert.ps1",
     "tools\firewall.ps1",
+    "tools\fix-network.ps1",
     "tools\tray.ps1",
     "tools\capture_worker.ps1",
     "bin\yconnect-input.exe"

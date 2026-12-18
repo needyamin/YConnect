@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#10120D">
+<meta name="theme-color" content="#f3f5f9">
 <meta name="color-scheme" content="light">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="YConnect">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="description" content="YConnect phone PWA: pair with your PC on the local network, send and fetch files, and guard power actions.">
-<title>YConnect</title>
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="description" content="YConnect responsive browser workspace: Windows File Explorer-style live PC file sharing, drag-and-drop transfers to Downloads, and real-time remote screen control.">
+<title>YConnect — PC Explorer &amp; Remote Control</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/icon-192.png">
@@ -22,7 +22,6 @@
   <defs>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 11L12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/></symbol>
     <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
-    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10.5 13.5M21 3l-6.5 18-4-8-8-4z"/></symbol>
     <symbol id="i-mouse" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 7v4"/></symbol>
     <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.8a8 8 0 1011.4 0"/></symbol>
@@ -32,7 +31,14 @@
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 015.5 5H9l2 2.5h7.5A2.5 2.5 0 0121 10v7.5a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5z"/></symbol>
+    <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 015.5 5H9l2 2.5h7.5A2.5 2.5 0 0121 10v7.5a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5z"/><path d="M12 11v5M9.5 13.5h5"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5L5 20"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a2 2 0 002 2h10a2 2 0 002-2V8"/><path d="M10 12h4"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h6"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 017 0v3"/></symbol>
     <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 016.6-1.6"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 019.5 4 8.5 8.5 0 1020 14.5z"/></symbol>
@@ -43,275 +49,594 @@
     <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l2.5 2.5M13.5 9.5L16 12"/></symbol>
     <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3M14 20h6M20 20h.01"/></symbol>
     <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+    <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="6" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="18" r="1.4"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7 14h10"/></symbol>
     <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5V3h6v1.5M9 10h6M9 14h6"/></symbol>
-    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6l-5 4zM16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
     <symbol id="i-wake" viewBox="0 0 24 24"><path d="M3 18h18M12 4v4M5.6 7.6l2.2 2.2M18.4 7.6l-2.2 2.2M2.5 14.5a9.5 9.5 0 0119 0"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0113.7-5.3L20 8M20 4v4.5h-4.5M20 13a8 8 0 01-13.7 5.3L4 16M4 20v-4.5h4.5"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12z"/></symbol>
   </defs>
 </svg>
 
 <div id="app" data-conn="booting">
 
+  <!-- ===================== WINDOWS 11 EXPLORER TITLE / TAB BAR ===================== -->
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">Y</span>
-      <div class="brand-text"><b>YConnect</b><small id="topPc">Not paired</small></div>
+    <div class="top-left">
+      <button class="win-btn mobile-only" type="button" id="menuBtn" aria-label="Open navigation"><svg class="ic"><use href="#i-menu"/></svg></button>
+      <div class="brand" data-goto="home" role="button" tabindex="0">
+        <span class="brand-mark" aria-hidden="true">Y</span>
+        <div class="brand-text"><b>YConnect</b><small id="topPc">Not paired</small></div>
+      </div>
+      <div class="tabstrip desktop-only" role="tablist" aria-label="Workspace tabs">
+        <button type="button" class="wtab" data-goto="files" data-ftab="pc"><svg class="ic folder-tint"><use href="#i-folder"/></svg><span id="tabFilesLabel">Downloads</span></button>
+        <button type="button" class="wtab" data-goto="remote"><svg class="ic"><use href="#i-monitor"/></svg><span>Live Screen</span><i class="live-dot" id="tabLiveDot" hidden></i></button>
+        <button type="button" class="wtab" data-goto="home"><svg class="ic"><use href="#i-home"/></svg><span>Overview</span></button>
+        <button type="button" class="wtab" data-goto="power"><svg class="ic"><use href="#i-power"/></svg><span>Power</span></button>
+        <button type="button" class="wtab" data-goto="pair"><svg class="ic"><use href="#i-settings"/></svg><span>Connection</span></button>
+      </div>
     </div>
     <div class="top-right">
-      <span class="badge badge-lan" id="lanBadge" hidden><svg class="ic"><use href="#i-unlock"/></svg>Trusted LAN · unencrypted</span>
+      <span class="badge badge-lan" id="lanBadge" hidden><svg class="ic"><use href="#i-unlock"/></svg><span class="lan-txt">Trusted LAN · unencrypted</span></span>
       <span class="badge badge-conn" id="connBadge">Starting…</span>
+      <button class="win-btn desktop-only" type="button" id="appFsBtn" title="Toggle fullscreen" aria-label="Toggle fullscreen"><svg class="ic"><use href="#i-maximize"/></svg></button>
     </div>
   </header>
 
   <div class="banner" id="banner" hidden role="status"></div>
 
-  <main id="body">
+  <!-- ===================== MAIN SHELL (SIDEBAR + CONTENT) ===================== -->
+  <div class="shell">
 
-    <!-- ============================ HOME ============================ -->
-    <section class="screen" id="scr-home" data-screen="home" hidden>
-      <div class="hello">
-        <div><small id="homeGreet">Hello</small><h1 id="homePc">—</h1></div>
-        <button class="iconbtn" type="button" data-goto="pair" aria-label="Pair a new PC"><svg class="ic"><use href="#i-plus"/></svg></button>
-      </div>
+    <div class="drawer-back" id="drawerBack" hidden></div>
 
-      <div class="hero">
-        <div class="hero-top">
-          <span class="live" id="homeLive"><i></i> OFFLINE</span>
-          <button class="powerbtn" type="button" data-goto="power" aria-label="Open power options"><svg class="ic"><use href="#i-power"/></svg></button>
-        </div>
-        <div class="hero-stats">
-          <div><b id="stVer">—</b><span>YConnect</span></div>
-          <div><b id="stOs">—</b><span>System</span></div>
-          <div><b id="stPing">—</b><span>LAN ping</span></div>
-        </div>
-      </div>
-
-      <div class="quick">
-        <button class="quick-item" type="button" data-goto="files"><span class="qico lime"><svg class="ic"><use href="#i-send"/></svg></span><span>Send</span></button>
-        <button class="quick-item" type="button" data-goto="remote"><span class="qico blue"><svg class="ic"><use href="#i-mouse"/></svg></span><span>Remote</span></button>
-        <button class="quick-item" type="button" data-power="lock"><span class="qico"><svg class="ic"><use href="#i-lock"/></svg></span><span>Lock</span></button>
-        <button class="quick-item" type="button" data-power="sleep"><span class="qico"><svg class="ic"><use href="#i-moon"/></svg></span><span>Sleep</span></button>
-      </div>
-
-      <div id="homeActive"></div>
-
-      <div class="recent">
-        <div class="sec-head"><span>Recent on the PC</span><button type="button" data-goto="files" data-ftab="pc">View all</button></div>
-        <div id="homeRecent"></div>
-      </div>
-
-      <div class="relayrow" id="homeRelay" data-goto="power" role="button" tabindex="0">
-        <span class="relayico"><svg class="ic"><use href="#i-wake"/></svg></span>
-        <div><b>Wake relay</b><small id="homeRelayWhy">Not connected — wake needs a relay online.</small></div>
-        <span class="relay-tag off" id="homeRelayTag">OFFLINE</span>
-      </div>
-    </section>
-
-    <!-- ============================ FILES ============================ -->
-    <section class="screen" id="scr-files" data-screen="files" hidden>
-      <div class="title"><h2>Files</h2><span class="chip"><svg class="ic"><use href="#i-shield"/></svg> Ed25519 signed</span></div>
-      <div class="seg" role="tablist" aria-label="Files view">
-        <button type="button" class="on" role="tab" aria-selected="true" data-ftab="send">Send to PC</button>
-        <button type="button" role="tab" aria-selected="false" data-ftab="pc">On the PC</button>
-      </div>
-
-      <div id="paneSend">
-        <div class="dest"><span>SAVING TO</span><b>PC inbox folder (chosen by the PC)</b><svg class="ic"><use href="#i-folder"/></svg></div>
-        <div id="queue"></div>
-        <div id="queueEmpty" class="empty small">
-          <b>Nothing queued</b>
-          <span>Pick files below. They are cut into 4 MiB chunks, hashed with SHA-256 and verified on the PC before the file is committed.</span>
-        </div>
-        <input type="file" id="filePick" multiple hidden>
-        <button class="drop" type="button" id="pickBtn">
-          <span class="drop-ico"><svg class="ic"><use href="#i-upload"/></svg></span>
-          <span><b>Choose files or photos</b><small>Uploads over HTTP on port 47880 · pause and resume between chunks</small></span>
+    <!-- Left Navigation Pane (Windows File Explorer style) -->
+    <aside class="sidebar" id="sidebar" aria-label="Explorer navigation">
+      <div class="sb-section">
+        <div class="sb-head">Quick access</div>
+        <button type="button" class="sb-item" data-goto="files" data-ftab="explorer" id="sbDownloads">
+          <svg class="ic tint-blue"><use href="#i-download"/></svg><span id="sbDestLabel">Downloads</span>
         </button>
-        <p class="fineprint">Sharing into YConnect from other apps needs the native shell; in the browser pick files here.</p>
+        <button type="button" class="sb-item" data-goto="files" data-ftab="pc" id="sbRecent">
+          <svg class="ic tint-gold"><use href="#i-clock"/></svg><span>Recent shared</span>
+          <em class="sb-badge" id="sbRecentCount" hidden>0</em>
+        </button>
+        <button type="button" class="sb-item" data-goto="files" data-ftab="send" id="sbQueue">
+          <svg class="ic tint-green"><use href="#i-upload"/></svg><span>Upload queue</span>
+          <em class="sb-badge accent" id="sbQueueCount" hidden>0</em>
+        </button>
       </div>
 
-      <div id="panePc" hidden>
-        <p class="fineprint left">Files this phone sent that are committed on the PC. Tapping Download uses your browser's normal download (Safari on iOS may open a viewer instead of saving).</p>
-        <div id="pcFiles"></div>
+      <div class="sb-section">
+        <div class="sb-head">Remote PC</div>
+        <button type="button" class="sb-item" data-goto="remote" id="sbRemote">
+          <svg class="ic tint-purple"><use href="#i-monitor"/></svg><span>Live screen &amp; control</span>
+          <em class="sb-badge live" id="sbLiveBadge" hidden>LIVE</em>
+        </button>
+        <button type="button" class="sb-item" data-goto="power" id="sbPower">
+          <svg class="ic tint-red"><use href="#i-power"/></svg><span>Power &amp; wake</span>
+        </button>
       </div>
-    </section>
 
-    <!-- ============================ REMOTE ============================ -->
-    <section class="screen" id="scr-remote" data-screen="remote" hidden>
-      <div class="title"><h2>Remote</h2><span class="chip muted" id="remoteChip">Idle</span></div>
+      <div class="sb-section">
+        <div class="sb-head">This device</div>
+        <button type="button" class="sb-item" data-goto="home" id="sbHome">
+          <svg class="ic"><use href="#i-home"/></svg><span>Overview</span>
+        </button>
+        <button type="button" class="sb-item" data-goto="pair" id="sbPair">
+          <svg class="ic"><use href="#i-key"/></svg><span>Pair / Manage PC</span>
+        </button>
+      </div>
 
-      <div class="sv-card" id="svCard">
-        <div class="sv-head">
-          <span class="sv-ico"><svg class="ic"><use href="#i-eye"/></svg></span>
-          <div class="sv-title"><b>Screen view</b><small id="svSub">Off — nothing is captured until you tap Show PC screen</small></div>
-          <span class="chip muted" id="svChip">Off</span>
+      <div class="sb-footer">
+        <div class="sb-pc-card" data-goto="pair" role="button" tabindex="0">
+          <span class="sb-pc-ico"><svg class="ic"><use href="#i-monitor"/></svg></span>
+          <div class="sb-pc-meta"><b id="sbPcName">Not paired</b><small id="sbPcSub">Click to pair a PC</small></div>
         </div>
-        <div class="sv-stage" id="svStage" hidden>
-          <img id="svImg" alt="Live view of the PC screen" />
-          <span class="sv-tag" id="svTag">LIVE · 1280×720</span>
+        <div class="sb-dest-note"><svg class="ic"><use href="#i-folder"/></svg><span id="sbDestNote">Saved to device Downloads</span></div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main id="body">
+
+      <!-- ============================ EXPLORER / FILES ============================ -->
+      <section class="screen screen-explorer" id="scr-files" data-screen="files" hidden>
+
+        <!-- Command Ribbon -->
+        <div class="exp-ribbon" role="toolbar" aria-label="File Explorer actions">
+          <div class="rib-group">
+            <button type="button" class="rib-btn primary" id="pickBtn" title="Upload files to PC Downloads">
+              <svg class="ic"><use href="#i-upload"/></svg><span>Upload</span>
+            </button>
+            <button type="button" class="rib-btn desktop-only" id="pickFolderBtn" title="Upload a folder to PC Downloads">
+              <svg class="ic"><use href="#i-folder"/></svg><span>Folder</span>
+            </button>
+            <button type="button" class="rib-btn" id="newFolderBtn" title="Create new folder">
+              <svg class="ic"><use href="#i-folder-plus"/></svg><span class="hide-xs">New folder</span>
+            </button>
+            <button type="button" class="rib-btn" id="dlSelectedBtn" disabled title="Download selected to your Downloads folder">
+              <svg class="ic"><use href="#i-download"/></svg><span class="hide-xs">Download</span>
+            </button>
+          </div>
+          <div class="rib-sep"></div>
+          <div class="rib-group">
+            <button type="button" class="rib-btn" id="expRefreshBtn" title="Refresh folder">
+              <svg class="ic"><use href="#i-refresh"/></svg>
+            </button>
+            <select id="expSort" class="rib-select" aria-label="Sort files">
+              <option value="name-asc">Name (A–Z)</option>
+              <option value="name-desc">Name (Z–A)</option>
+              <option value="mtime-desc">Date (Newest)</option>
+              <option value="mtime-asc">Date (Oldest)</option>
+              <option value="size-desc">Size (Largest)</option>
+              <option value="size-asc">Size (Smallest)</option>
+              <option value="type-asc">Type</option>
+            </select>
+          </div>
+          <div class="rib-sep"></div>
+          <div class="rib-group rib-right">
+            <div class="view-toggle" role="group" aria-label="Layout view">
+              <button type="button" class="vt-btn on" data-expview="details" title="Details view" aria-label="Details view"><svg class="ic"><use href="#i-list"/></svg></button>
+              <button type="button" class="vt-btn" data-expview="grid" title="Grid view" aria-label="Grid view"><svg class="ic"><use href="#i-grid"/></svg></button>
+              <button type="button" class="vt-btn desktop-only" data-expview="split" title="Split with live PC screen" aria-label="Split with live PC screen"><svg class="ic"><use href="#i-split"/></svg></button>
+            </div>
+            <button type="button" class="rib-btn desktop-only" id="previewToggleBtn" title="Toggle preview pane" aria-pressed="false">
+              <svg class="ic"><use href="#i-panel-right"/></svg><span class="hide-md">Preview</span>
+            </button>
+          </div>
         </div>
+
+        <!-- Mobile Sub-tabs -->
+        <div class="seg mobile-ftabs" role="tablist" aria-label="Files view">
+          <button type="button" class="on" role="tab" aria-selected="true" data-ftab="explorer">PC Files</button>
+          <button type="button" role="tab" aria-selected="false" data-ftab="pc">Recent</button>
+          <button type="button" role="tab" aria-selected="false" data-ftab="send">Uploads <span id="ftabQCount"></span></button>
+        </div>
+
+        <!-- Address & Search Bar -->
+        <div class="exp-nav" id="expNavBar">
+          <div class="nav-btns">
+            <button type="button" class="nav-btn" id="navBack" title="Back" aria-label="Back" disabled><svg class="ic"><use href="#i-arrow-left"/></svg></button>
+            <button type="button" class="nav-btn" id="navFwd" title="Forward" aria-label="Forward" disabled><svg class="ic"><use href="#i-arrow-right"/></svg></button>
+            <button type="button" class="nav-btn" id="navUp" title="Up one folder" aria-label="Up one folder" disabled><svg class="ic"><use href="#i-arrow-up"/></svg></button>
+          </div>
+          <div class="address-bar" id="addressBar" aria-label="Current folder path"></div>
+          <div class="search-box">
+            <svg class="ic"><use href="#i-search"/></svg>
+            <input type="search" id="expSearch" placeholder="Search folder…" autocomplete="off" aria-label="Filter files in current folder">
+            <button type="button" class="search-clear" id="expSearchClear" hidden aria-label="Clear search"><svg class="ic"><use href="#i-x"/></svg></button>
+          </div>
+        </div>
+
+        <input type="file" id="filePick" multiple hidden>
+        <input type="file" id="folderPick" webkitdirectory directory multiple hidden>
+
+        <!-- Main Explorer Body (Folder list + optional Preview / Split Live Screen) -->
+        <div class="exp-workspace" id="expWorkspace">
+
+          <div class="exp-main" id="expMain">
+
+            <!-- Pane: Live Explorer (fs.list on PC Downloads) -->
+            <div id="paneExplorer" class="exp-pane">
+              <div class="exp-drop-hint" id="expEmptyDrop" hidden>
+                <div class="empty">
+                  <span class="empty-ico"><svg class="ic"><use href="#i-folder"/></svg></span>
+                  <b id="expEmptyTitle">This folder is empty</b>
+                  <span id="expEmptySub">Drag and drop files or folders here, or click Upload to save them to your PC's Downloads folder.</span>
+                  <button type="button" class="btn primary sm" id="expEmptyUpload"><svg class="ic"><use href="#i-upload"/></svg> Upload files</button>
+                </div>
+              </div>
+              <div id="expError" class="exp-error" hidden></div>
+
+              <!-- Details Table View -->
+              <div class="exp-table-wrap" id="expDetailsWrap">
+                <table class="exp-table" aria-label="Files in folder">
+                  <thead>
+                    <tr>
+                      <th class="col-chk"><input type="checkbox" id="expChkAll" aria-label="Select all items"></th>
+                      <th class="col-name" data-sort="name">Name</th>
+                      <th class="col-date hide-sm" data-sort="mtime">Date modified</th>
+                      <th class="col-type hide-md" data-sort="type">Type</th>
+                      <th class="col-size" data-sort="size">Size</th>
+                      <th class="col-act"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="expRows"></tbody>
+                </table>
+              </div>
+
+              <!-- Grid Tiles View -->
+              <div class="exp-grid" id="expGrid" hidden></div>
+
+              <!-- Upload Queue Strip (docked inside Explorer when active/non-empty) -->
+              <div class="exp-queue-dock" id="expQueueDock" hidden>
+                <div class="qd-head">
+                  <span><svg class="ic"><use href="#i-upload"/></svg> <b id="qdTitle">Transfers</b></span>
+                  <button type="button" class="link-btn" data-goto="files" data-ftab="send">Manage queue</button>
+                </div>
+                <div id="expQueueMini"></div>
+              </div>
+            </div>
+
+            <!-- Pane: Upload Queue (full view) -->
+            <div id="paneSend" class="exp-pane pad-pane" hidden>
+              <div class="dest-card">
+                <span class="dest-ico"><svg class="ic"><use href="#i-download"/></svg></span>
+                <div>
+                  <small>SAVING SHARED FILES TO</small>
+                  <b id="sendDestText">PC default Downloads folder</b>
+                </div>
+                <button type="button" class="btn ghost sm" id="sendTargetBtn">Current folder</button>
+              </div>
+              <button class="drop-zone" type="button" id="dropZoneBtn">
+                <span class="drop-ico"><svg class="ic"><use href="#i-upload"/></svg></span>
+                <span><b>Drag &amp; drop files or folders here, or tap to choose</b><small>Chunked 4 MiB uploads · SHA-256 verified · pause and resume anytime</small></span>
+              </button>
+              <div id="queue"></div>
+              <div id="queueEmpty" class="empty small">
+                <b>Nothing queued</b>
+                <span>Files you upload or drag into the Explorer appear here and are verified before saving into Downloads.</span>
+              </div>
+            </div>
+
+            <!-- Pane: Recent Shared (transfer.list committed files) -->
+            <div id="panePc" class="exp-pane pad-pane" hidden>
+              <p class="pane-note">Files committed by this browser session. Clicking Download saves them directly to your device's default Downloads folder.</p>
+              <div id="pcFiles"></div>
+            </div>
+
+          </div>
+
+          <!-- Right Preview / Details Pane -->
+          <aside class="exp-preview" id="expPreview" hidden aria-label="File preview and details">
+            <div class="pv-head">
+              <b>Details &amp; Preview</b>
+              <button type="button" class="nav-btn sm" id="pvCloseBtn" aria-label="Close preview"><svg class="ic"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="pv-body" id="pvBody">
+              <div class="pv-empty">Select a file to preview details and download it to your Downloads folder.</div>
+            </div>
+          </aside>
+
+          <!-- Right Split Live Screen Pane (Split View mode on desktop) -->
+          <aside class="exp-split-screen" id="expSplitScreen" hidden aria-label="Live PC screen">
+            <div class="sp-head">
+              <span class="sp-title"><i class="live-dot" id="spLiveDot" hidden></i><b>Live PC Screen</b></span>
+              <div class="sp-actions">
+                <button type="button" class="rib-btn sm" id="spPopBtn" title="Open full live screen"><svg class="ic"><use href="#i-maximize"/></svg></button>
+              </div>
+            </div>
+            <div class="sp-body" id="spMount"></div>
+          </aside>
+
+        </div>
+
+        <!-- Bottom Status Bar (Windows File Explorer style) -->
+        <footer class="exp-status" id="expStatusBar">
+          <div class="st-left">
+            <span id="stItems">0 items</span>
+            <span class="st-sep" id="stSelSep" hidden>|</span>
+            <span id="stSel" hidden></span>
+          </div>
+          <div class="st-right">
+            <span class="st-dest"><svg class="ic"><use href="#i-download"/></svg><span id="stDestName">Downloads</span></span>
+            <span class="st-sep">|</span>
+            <span id="stConnInfo">Offline</span>
+          </div>
+        </footer>
+
+      </section>
+
+      <!-- ============================ REMOTE / LIVE SCREEN ============================ -->
+      <section class="screen screen-remote" id="scr-remote" data-screen="remote" hidden>
+
+        <!-- Compact Live Control Toolbar -->
+        <div class="rm-toolbar">
+          <div class="rm-left">
+            <h2>Live Screen</h2>
+            <span class="chip muted" id="svChip">Off</span>
+            <span class="chip muted" id="remoteChip">Control idle</span>
+          </div>
+          <div class="rm-center">
+            <div class="seg compact" id="svMode" role="group" aria-label="Interaction mode">
+              <button type="button" data-svmode="view" class="on" aria-pressed="true">View only</button>
+              <button type="button" data-svmode="control" aria-pressed="false">Control</button>
+            </div>
+            <div class="seg compact" id="inputStyleSeg" role="group" aria-label="Pointer mode">
+              <button type="button" data-inpmode="direct" class="on" title="Click and type directly on the screen">Direct</button>
+              <button type="button" data-inpmode="trackpad" title="Relative trackpad for precision touch">Trackpad</button>
+            </div>
+          </div>
+          <div class="rm-right">
+            <button class="btn primary sm" type="button" id="svStartBtn"><svg class="ic"><use href="#i-eye"/></svg><span>Show screen</span></button>
+            <button class="btn danger sm" type="button" id="svStopBtn" hidden><svg class="ic"><use href="#i-x"/></svg><span>Stop view</span></button>
+            <button class="btn ghost sm" type="button" id="remoteStartBtn"><svg class="ic"><use href="#i-mouse"/></svg><span>Start control</span></button>
+            <button class="btn ghost sm danger-text" type="button" id="remoteStopBtn" hidden><svg class="ic"><use href="#i-x"/></svg><span>Stop control</span></button>
+            <button class="win-btn" type="button" id="svFsBtn" title="Fullscreen live view" aria-label="Fullscreen live view"><svg class="ic"><use href="#i-maximize"/></svg></button>
+          </div>
+        </div>
+
         <div class="sv-stalled" id="svStalled" role="alert" hidden>
           <svg class="ic"><use href="#i-alert"/></svg><span>Stream stalled — no frame for 5 seconds. Capture was stopped on the PC.</span>
         </div>
         <div class="sv-msg" id="svMsg" role="status" hidden></div>
-        <div class="sv-stats" id="svStats" hidden></div>
-        <div class="sv-actions">
-          <button class="btn primary" type="button" id="svStartBtn"><svg class="ic"><use href="#i-eye"/></svg> Show PC screen</button>
-          <button class="btn ghost danger-text" type="button" id="svStopBtn" hidden><svg class="ic"><use href="#i-x"/></svg> Stop viewing</button>
+        <div class="remote-status" id="remoteStatus" role="status" hidden></div>
+        <div class="notice" id="remoteUnavailable" hidden>
+          <b><svg class="ic"><use href="#i-alert"/></svg> Remote control is not available on this PC</b>
+          <p id="remoteWhy">This PC does not support synthetic input.</p>
         </div>
-        <p class="fineprint left" id="svHint">View only by default. The PC shows a banner with a Stop button and asks you there before the first frame. Frames are deleted after each send and never saved.</p>
-      </div>
 
-      <div class="seg sv-mode" id="svMode" role="group" aria-label="Remote mode">
-        <button type="button" data-svmode="view" class="on" aria-pressed="true">View only</button>
-        <button type="button" data-svmode="control" aria-pressed="false">Control</button>
-      </div>
-      <p class="fineprint left" id="svModeNote">View only — switch to Control (needs an active remote session) to use the trackpad and keys.</p>
+        <!-- Live Screen Theater Stage -->
+        <div class="rm-stage-card" id="svCard">
+          <div class="sv-stage" id="svStage" tabindex="0" aria-label="Interactive live PC screen">
+            <div class="sv-placeholder" id="svPlaceholder">
+              <span class="ph-ico"><svg class="ic"><use href="#i-monitor"/></svg></span>
+              <b id="svSub">Off — nothing is captured until you click Show screen</b>
+              <p id="svHint">The PC asks for permission once per session and shows a persistent Stop banner. Drag files onto this area anytime to send them to PC Downloads.</p>
+            </div>
+            <img id="svImg" alt="Live view of the PC screen" draggable="false" hidden />
+            <div class="cursor-ring" id="cursorRing" hidden></div>
+            <span class="sv-tag" id="svTag" hidden>LIVE · 1280×720</span>
+            <div class="sv-drop-badge" id="svDropBadge" hidden><svg class="ic"><use href="#i-upload"/></svg> Drop to send to PC Downloads</div>
 
-      <div class="remote-status" id="remoteStatus" role="status" hidden></div>
-      <div class="notice" id="remoteUnavailable" hidden>
-        <b><svg class="ic"><use href="#i-alert"/></svg> Remote control is not available on this PC</b>
-        <p id="remoteWhy">This PC does not support synthetic input.</p>
-      </div>
-      <div id="remoteBody">
-        <div class="remote-actions">
-          <button class="btn primary" type="button" id="remoteStartBtn"><svg class="ic"><use href="#i-mouse"/></svg> Start remote control</button>
-          <button class="btn ghost danger-text" type="button" id="remoteStopBtn" hidden><svg class="ic"><use href="#i-x"/></svg> Stop remote control</button>
-        </div>
-        <div class="trackpad" id="trackpad" aria-label="Trackpad">
-          <span class="tp-label" id="tpLabel">Start remote control to use the trackpad</span>
-        </div>
-        <p class="fineprint left">Drag to move · tap to left-click · two fingers to scroll. The cursor starts at the PC screen center on the first move.</p>
-        <div class="remote-row">
-          <button class="rbtn" type="button" data-remote-click="right" disabled><svg class="ic"><use href="#i-mouse"/></svg><span>Right click</span></button>
-          <button class="rbtn" type="button" data-remote-key="13" disabled><svg class="ic"><use href="#i-keyboard"/></svg><span>Enter</span></button>
-          <button class="rbtn" type="button" data-remote-key="27" disabled>Esc</button>
-          <button class="rbtn" type="button" data-remote-key="9" disabled>Tab</button>
-          <button class="rbtn" type="button" data-remote-key="8" disabled>Backspace</button>
-        </div>
-        <div class="remote-pad">
-          <div class="keyrow">
-            <button class="rkey" type="button" data-remote-key="37" disabled aria-label="Left arrow">←</button>
-            <button class="rkey" type="button" data-remote-key="38" disabled aria-label="Up arrow">↑</button>
-            <button class="rkey" type="button" data-remote-key="39" disabled aria-label="Right arrow">→</button>
-            <button class="rkey" type="button" data-remote-key="40" disabled aria-label="Down arrow">↓</button>
-            <button class="rkey" type="button" data-remote-key="46" disabled aria-label="Delete">Del</button>
-          </div>
-          <div class="keyrow">
-            <button class="rkey mod" type="button" data-remote-mod="ctrl" disabled>Ctrl</button>
-            <button class="rkey mod" type="button" data-remote-mod="alt" disabled>Alt</button>
-            <button class="rkey mod" type="button" data-remote-mod="shift" disabled>Shift</button>
-            <button class="rkey mod" type="button" data-remote-mod="win" disabled>Win</button>
+            <!-- Floating Fullscreen HUD -->
+            <div class="fs-hud" id="fsHud">
+              <span class="hud-stats" id="svStats" hidden></span>
+              <div class="hud-btns">
+                <button type="button" class="hud-btn" id="hudKbdBtn" title="Focus keyboard / type"><svg class="ic"><use href="#i-keyboard"/></svg></button>
+                <button type="button" class="hud-btn" id="hudKeysBtn" title="Toggle keys &amp; shortcuts"><svg class="ic"><use href="#i-bolt"/></svg></button>
+                <button type="button" class="hud-btn" id="hudFsExitBtn" title="Toggle fullscreen"><svg class="ic"><use href="#i-minimize"/></svg></button>
+              </div>
+            </div>
           </div>
         </div>
-        <p class="fineprint left">Modifiers apply to the next key press, then clear.</p>
-        <div class="pastebox">
-          <label class="field"><span>Type on the PC — clipboard + Ctrl+V</span><textarea id="remoteText" rows="2" placeholder="Text to paste into the focused field on the PC" disabled></textarea></label>
-          <button class="btn primary" type="button" id="remotePasteBtn" disabled><svg class="ic"><use href="#i-clipboard"/></svg> Paste on PC</button>
-          <p class="fineprint">Only sent when you tap Paste. The text is written to the PC clipboard (visible to every app there) and Ctrl+V is pressed. YConnect never reads the PC clipboard.</p>
-        </div>
-      </div>
-    </section>
 
-    <!-- ============================ POWER ============================ -->
-    <section class="screen" id="scr-power" data-screen="power" hidden>
-      <div class="title"><h2>Power</h2><span class="chip"><svg class="ic"><use href="#i-shield"/></svg> Guarded</span></div>
-      <div class="powercard">
-        <div><small id="pwName">PC</small><b id="pwState">Offline</b><span id="pwMeta">Not connected</span></div>
-        <span class="powerglyph"><svg class="ic"><use href="#i-power"/></svg></span>
-      </div>
-      <div class="powerlist" id="powerList">
-        <button class="pact" type="button" data-power="lock"><span class="pico"><svg class="ic"><use href="#i-lock"/></svg></span><span><b>Lock</b><small>Locks the screen after the 10s window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
-        <button class="pact" type="button" data-power="sleep"><span class="pico"><svg class="ic"><use href="#i-moon"/></svg></span><span><b>Sleep</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
-        <button class="pact" type="button" data-power="restart"><span class="pico"><svg class="ic"><use href="#i-restart"/></svg></span><span><b>Restart</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
-        <button class="pact danger" type="button" data-power="shutdown"><span class="pico"><svg class="ic"><use href="#i-power"/></svg></span><span><b>Shut down</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
-      </div>
-      <div class="wake" id="wakeCard">
-        <div class="wake-head">
-          <span class="wico"><svg class="ic"><use href="#i-wake"/></svg></span>
-          <div><b>Wake from off</b><small id="wakeWhy">Not connected — wake needs a relay online.</small></div>
-          <span class="relay-tag off" id="wakeTag">NO RELAY</span>
-        </div>
-        <div id="wakeTargets"></div>
-        <button class="wakebtn" type="button" id="wakeBtn" disabled>Wake unavailable</button>
-        <div class="wakestatus" id="wakeStatus" hidden></div>
-      </div>
-      <div class="actnote"><svg class="ic"><use href="#i-clock"/></svg><span id="powerNote">Power actions run on the PC after a 10-second cancelable window.</span></div>
-    </section>
+        <!-- Control Dock (Trackpad, Keyboard Shortcuts & Clipboard Paste) -->
+        <div class="rm-dock" id="remoteBody">
+          <p class="dock-note" id="svModeNote">View only — switch to Control (needs an active remote session) to click, drag, scroll and type on the PC.</p>
 
-    <!-- ============================ PAIR ============================ -->
-    <section class="screen" id="scr-pair" data-screen="pair" hidden>
-      <div class="title">
-        <button class="iconbtn sm back" type="button" data-goto="home" id="pairBack" aria-label="Back to home"><svg class="ic"><use href="#i-chev"/></svg></button>
-        <h2>Add a PC</h2>
-        <span class="chip" id="pairChip">PAIR</span>
-      </div>
-
-      <div id="pairCurrent" hidden>
-        <div class="pccard">
-          <span class="pcico"><svg class="ic"><use href="#i-monitor"/></svg></span>
-          <div class="pcmeta"><b id="pcName">—</b><small id="pcAddr">—</small><small id="pcFp">—</small></div>
-          <span class="pctag" id="pcStateTag">PAIRED</span>
-        </div>
-        <div class="scopes" id="pcScopes"></div>
-        <div class="row2">
-          <button class="btn ghost" type="button" id="btnReconnect"><svg class="ic"><use href="#i-refresh"/></svg> Reconnect</button>
-          <button class="btn ghost danger-text" type="button" id="btnForget"><svg class="ic"><use href="#i-trash"/></svg> Forget PC</button>
-        </div>
-      </div>
-
-      <div id="pairOnboard">
-        <div class="scan-card">
-          <span class="scan-ico"><svg class="ic"><use href="#i-qr"/></svg></span>
-          <div><b>Scan the QR on your PC with your phone camera</b><small>The QR opens this page with a one-time pairing link. Browsers cannot open the camera on a plain-HTTP LAN page, so use the system camera app — no in-app scanner.</small></div>
-        </div>
-        <div class="or"><i></i><span>or pair with the 6-digit code</span><i></i></div>
-        <form id="manualForm" class="pform" autocomplete="off" novalidate>
-          <div class="frow">
-            <label class="field grow"><span>PC address</span><input id="inHost" name="host" inputmode="decimal" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" required></label>
-            <label class="field port"><span>WS port</span><input id="inPort" name="port" inputmode="numeric" value="47802" required></label>
+          <!-- Trackpad (shown when Trackpad mode selected or on narrow touch devices) -->
+          <div class="trackpad-wrap" id="trackpadWrap" hidden>
+            <div class="trackpad" id="trackpad" aria-label="Trackpad">
+              <span class="tp-label" id="tpLabel">Start remote control to use the trackpad</span>
+            </div>
+            <p class="fineprint left">Drag to move · tap to left-click · two fingers to scroll.</p>
           </div>
-          <label class="field"><span>6-digit code from the PC</span><input id="inCode" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" class="code-input" required></label>
-          <button class="btn primary" type="submit" id="btnPair"><svg class="ic"><use href="#i-key"/></svg> Pair with code</button>
-        </form>
-        <p class="fineprint">The code only works while the pairing window is open on the PC (3 minutes) and still needs you to tap Allow on the PC. No account, no cloud — keys stay on your devices.</p>
-      </div>
 
-      <div class="pairstatus" id="pairStatus" hidden role="status"></div>
-      <div id="pairAnotherWrap" hidden>
-        <div class="or"><i></i><span>pair another PC (replaces this one)</span><i></i></div>
-        <form id="manualForm2" class="pform" autocomplete="off" novalidate>
-          <div class="frow">
-            <label class="field grow"><span>PC address</span><input id="inHost2" inputmode="decimal" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" required></label>
-            <label class="field port"><span>WS port</span><input id="inPort2" inputmode="numeric" value="47802" required></label>
+          <!-- Quick Keys & Shortcuts Strip -->
+          <div class="keys-panel" id="keysPanel">
+            <div class="key-strip">
+              <button class="rkey" type="button" data-remote-click="left" disabled>L-Click</button>
+              <button class="rkey" type="button" data-remote-click="right" disabled>R-Click</button>
+              <button class="rkey" type="button" data-remote-dblclick="left" disabled>2×Click</button>
+              <button class="rkey" type="button" data-remote-key="27" disabled>Esc</button>
+              <button class="rkey" type="button" data-remote-key="9" disabled>Tab</button>
+              <button class="rkey" type="button" data-remote-key="13" disabled>Enter</button>
+              <button class="rkey" type="button" data-remote-key="8" disabled>Bksp</button>
+              <button class="rkey" type="button" data-remote-key="46" disabled>Del</button>
+              <button class="rkey" type="button" data-remote-key="37" disabled aria-label="Left arrow">←</button>
+              <button class="rkey" type="button" data-remote-key="38" disabled aria-label="Up arrow">↑</button>
+              <button class="rkey" type="button" data-remote-key="39" disabled aria-label="Right arrow">→</button>
+              <button class="rkey" type="button" data-remote-key="40" disabled aria-label="Down arrow">↓</button>
+              <button class="rkey mod" type="button" data-remote-mod="ctrl" disabled>Ctrl</button>
+              <button class="rkey mod" type="button" data-remote-mod="alt" disabled>Alt</button>
+              <button class="rkey mod" type="button" data-remote-mod="shift" disabled>Shift</button>
+              <button class="rkey mod" type="button" data-remote-mod="win" disabled>Win</button>
+            </div>
+            <div class="combo-strip">
+              <button class="rkey combo" type="button" data-remote-combo="win+69" disabled>Win+E</button>
+              <button class="rkey combo" type="button" data-remote-combo="win+68" disabled>Win+D</button>
+              <button class="rkey combo" type="button" data-remote-combo="alt+9" disabled>Alt+Tab</button>
+              <button class="rkey combo" type="button" data-remote-combo="ctrl+67" disabled>Ctrl+C</button>
+              <button class="rkey combo" type="button" data-remote-combo="ctrl+86" disabled>Ctrl+V</button>
+              <button class="rkey combo" type="button" data-remote-combo="ctrl+90" disabled>Ctrl+Z</button>
+              <button class="rkey combo" type="button" data-remote-combo="ctrl+65" disabled>Ctrl+A</button>
+              <button class="rkey combo" type="button" data-remote-combo="ctrl+shift+27" disabled>Task Mgr</button>
+            </div>
           </div>
-          <label class="field"><span>6-digit code from the PC</span><input id="inCode2" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" class="code-input" required></label>
-          <button class="btn primary" type="submit"><svg class="ic"><use href="#i-key"/></svg> Pair with code</button>
-        </form>
-      </div>
-    </section>
 
-  </main>
+          <!-- Clipboard Paste Row -->
+          <div class="paste-row">
+            <input type="text" id="remoteText" placeholder="Type text to paste into the focused field on the PC (Ctrl+V)…" disabled aria-label="Text to paste on PC">
+            <button class="btn primary sm" type="button" id="remotePasteBtn" disabled><svg class="ic"><use href="#i-clipboard"/></svg> Paste</button>
+          </div>
+        </div>
 
-  <nav class="tabbar" id="tabbar" aria-label="Phone app navigation" hidden>
-    <button type="button" class="on" data-goto="home"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
-    <button type="button" data-goto="files"><svg class="ic"><use href="#i-folder"/></svg><span>Files</span></button>
-    <button type="button" data-goto="remote"><svg class="ic"><use href="#i-monitor"/></svg><span>Remote</span></button>
+      </section>
+
+      <!-- ============================ HOME / OVERVIEW ============================ -->
+      <section class="screen screen-scroll" id="scr-home" data-screen="home" hidden>
+        <div class="page-wrap">
+          <div class="hello">
+            <div><small id="homeGreet">Hello</small><h1 id="homePc">—</h1></div>
+            <button class="iconbtn" type="button" data-goto="pair" aria-label="Pair a new PC"><svg class="ic"><use href="#i-plus"/></svg></button>
+          </div>
+
+          <div class="hero">
+            <div class="hero-top">
+              <span class="live" id="homeLive"><i></i> OFFLINE</span>
+              <button class="powerbtn" type="button" data-goto="power" aria-label="Open power options"><svg class="ic"><use href="#i-power"/></svg></button>
+            </div>
+            <div class="hero-stats">
+              <div><b id="stVer">—</b><span>YConnect</span></div>
+              <div><b id="stOs">—</b><span>System</span></div>
+              <div><b id="stPing">—</b><span>LAN ping</span></div>
+              <div><b id="stDest">Downloads</b><span>Save folder</span></div>
+            </div>
+          </div>
+
+          <div class="quick">
+            <button class="quick-item" type="button" data-goto="files" data-ftab="explorer"><span class="qico blue"><svg class="ic"><use href="#i-folder"/></svg></span><span>Explorer</span></button>
+            <button class="quick-item" type="button" data-goto="remote"><span class="qico purple"><svg class="ic"><use href="#i-monitor"/></svg></span><span>Live screen</span></button>
+            <button class="quick-item" type="button" data-goto="files" data-ftab="send"><span class="qico lime"><svg class="ic"><use href="#i-upload"/></svg></span><span>Send files</span></button>
+            <button class="quick-item" type="button" data-power="lock"><span class="qico"><svg class="ic"><use href="#i-lock"/></svg></span><span>Lock PC</span></button>
+          </div>
+
+          <div id="homeActive"></div>
+
+          <div class="recent">
+            <div class="sec-head"><span>Recent shared files</span><button type="button" data-goto="files" data-ftab="explorer">Open Explorer</button></div>
+            <div id="homeRecent"></div>
+          </div>
+
+          <div class="relayrow" id="homeRelay" data-goto="power" role="button" tabindex="0">
+            <span class="relayico"><svg class="ic"><use href="#i-wake"/></svg></span>
+            <div><b>Wake relay</b><small id="homeRelayWhy">Not connected — wake needs a relay online.</small></div>
+            <span class="relay-tag off" id="homeRelayTag">OFFLINE</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================ POWER ============================ -->
+      <section class="screen screen-scroll" id="scr-power" data-screen="power" hidden>
+        <div class="page-wrap">
+          <div class="title"><h2>Power &amp; Wake</h2><span class="chip"><svg class="ic"><use href="#i-shield"/></svg> Guarded</span></div>
+          <div class="powercard">
+            <div><small id="pwName">PC</small><b id="pwState">Offline</b><span id="pwMeta">Not connected</span></div>
+            <span class="powerglyph"><svg class="ic"><use href="#i-power"/></svg></span>
+          </div>
+          <div class="powerlist" id="powerList">
+            <button class="pact" type="button" data-power="lock"><span class="pico"><svg class="ic"><use href="#i-lock"/></svg></span><span><b>Lock</b><small>Locks the screen after the 10s window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
+            <button class="pact" type="button" data-power="sleep"><span class="pico"><svg class="ic"><use href="#i-moon"/></svg></span><span><b>Sleep</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
+            <button class="pact" type="button" data-power="restart"><span class="pico"><svg class="ic"><use href="#i-restart"/></svg></span><span><b>Restart</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
+            <button class="pact danger" type="button" data-power="shutdown"><span class="pico"><use href="#i-power"/></svg></span><span><b>Shut down</b><small>10s undo window</small></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
+          </div>
+          <div class="wake" id="wakeCard">
+            <div class="wake-head">
+              <span class="wico"><svg class="ic"><use href="#i-wake"/></svg></span>
+              <div><b>Wake from off</b><small id="wakeWhy">Not connected — wake needs a relay online.</small></div>
+              <span class="relay-tag off" id="wakeTag">NO RELAY</span>
+            </div>
+            <div id="wakeTargets"></div>
+            <button class="wakebtn" type="button" id="wakeBtn" disabled>Wake unavailable</button>
+            <div class="wakestatus" id="wakeStatus" hidden></div>
+          </div>
+          <div class="actnote"><svg class="ic"><use href="#i-clock"/></svg><span id="powerNote">Power actions run on the PC after a 10-second cancelable window.</span></div>
+        </div>
+      </section>
+
+      <!-- ============================ PAIR / CONNECTION ============================ -->
+      <section class="screen screen-scroll" id="scr-pair" data-screen="pair" hidden>
+        <div class="page-wrap narrow">
+          <div class="title">
+            <button class="iconbtn sm back" type="button" data-goto="home" id="pairBack" aria-label="Back to home"><svg class="ic"><use href="#i-chev"/></svg></button>
+            <h2>Connect to a PC</h2>
+            <span class="chip" id="pairChip">PAIR</span>
+          </div>
+
+          <div id="pairCurrent" hidden>
+            <div class="pccard">
+              <span class="pcico"><svg class="ic"><use href="#i-monitor"/></svg></span>
+              <div class="pcmeta"><b id="pcName">—</b><small id="pcAddr">—</small><small id="pcFp">—</small></div>
+              <span class="pctag" id="pcStateTag">PAIRED</span>
+            </div>
+            <div class="scopes" id="pcScopes"></div>
+            <div class="row2">
+              <button class="btn ghost" type="button" id="btnReconnect"><svg class="ic"><use href="#i-refresh"/></svg> Reconnect</button>
+              <button class="btn ghost danger-text" type="button" id="btnForget"><svg class="ic"><use href="#i-trash"/></svg> Forget PC</button>
+            </div>
+          </div>
+
+          <div id="pairOnboard">
+            <div class="scan-card">
+              <span class="scan-ico"><svg class="ic"><use href="#i-qr"/></svg></span>
+              <div><b>Scan the QR code on your PC or paste the pairing link</b><small>On your PC, open YConnect → Pair a device. The QR opens this browser interface directly with a one-time link (no app store or account needed).</small></div>
+            </div>
+            <div class="or"><i></i><span>or pair with the 6-digit code</span><i></i></div>
+            <form id="manualForm" class="pform" autocomplete="off" novalidate>
+              <div class="frow">
+                <label class="field grow"><span>PC address</span><input id="inHost" name="host" inputmode="decimal" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" required></label>
+                <label class="field port"><span>WS port</span><input id="inPort" name="port" inputmode="numeric" value="47802" required></label>
+              </div>
+              <label class="field"><span>6-digit code from the PC</span><input id="inCode" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" class="code-input" required></label>
+              <button class="btn primary" type="submit" id="btnPair"><svg class="ic"><use href="#i-key"/></svg> Pair with code</button>
+            </form>
+            <p class="fineprint">The code works while the pairing window is open on the PC (3 minutes) and requires clicking Allow on the PC. Shared files save straight to each device's default Downloads folder.</p>
+          </div>
+
+          <div class="pairstatus" id="pairStatus" hidden role="status"></div>
+          <div id="pairAnotherWrap" hidden>
+            <div class="or"><i></i><span>pair another PC (replaces this one)</span><i></i></div>
+            <form id="manualForm2" class="pform" autocomplete="off" novalidate>
+              <div class="frow">
+                <label class="field grow"><span>PC address</span><input id="inHost2" inputmode="decimal" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" required></label>
+                <label class="field port"><span>WS port</span><input id="inPort2" inputmode="numeric" value="47802" required></label>
+              </div>
+              <label class="field"><span>6-digit code from the PC</span><input id="inCode2" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" class="code-input" required></label>
+              <button class="btn primary" type="submit" id="btnPair2"><svg class="ic"><use href="#i-key"/></svg> Pair with code</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- Mobile Bottom Navigation Bar -->
+  <nav class="tabbar mobile-only" id="tabbar" aria-label="Navigation" hidden>
+    <button type="button" data-goto="home"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
+    <button type="button" data-goto="files" data-ftab="explorer"><svg class="ic"><use href="#i-folder"/></svg><span>Explorer</span></button>
+    <button type="button" data-goto="remote"><svg class="ic"><use href="#i-monitor"/></svg><span>Screen</span></button>
     <button type="button" data-goto="power"><svg class="ic"><use href="#i-power"/></svg><span>Power</span></button>
+    <button type="button" data-goto="pair"><svg class="ic"><use href="#i-key"/></svg><span>PC</span></button>
   </nav>
 
+  <!-- Full-window Drag-and-Drop Overlay -->
+  <div class="global-drop" id="globalDrop" hidden>
+    <div class="gd-box">
+      <span class="gd-ico"><svg class="ic"><use href="#i-upload"/></svg></span>
+      <b id="gdTitle">Drop files or folders to upload</b>
+      <small id="gdSub">Saved straight to PC Downloads</small>
+    </div>
+  </div>
+
+  <!-- Context Menu -->
+  <div class="ctx-menu" id="ctxMenu" role="menu" hidden>
+    <button type="button" role="menuitem" data-ctx="open"><svg class="ic"><use href="#i-eye"/></svg><span id="ctxOpenLbl">Open / Preview</span></button>
+    <button type="button" role="menuitem" data-ctx="download" id="ctxDlBtn"><svg class="ic"><use href="#i-download"/></svg><span>Download to Downloads</span></button>
+    <button type="button" role="menuitem" data-ctx="copy"><svg class="ic"><use href="#i-copy"/></svg><span>Copy name</span></button>
+    <button type="button" role="menuitem" data-ctx="details"><svg class="ic"><use href="#i-info"/></svg><span>Details</span></button>
+  </div>
+
+  <!-- New Folder Modal -->
+  <div class="modal-back" id="mkdirBack" hidden></div>
+  <div class="modal" id="mkdirModal" role="dialog" aria-modal="true" aria-labelledby="mkdirTitle" hidden>
+    <div class="modal-head"><b id="mkdirTitle">New folder</b><button type="button" class="nav-btn sm" id="mkdirClose" aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+    <form id="mkdirForm">
+      <label class="field"><span>Folder name</span><input type="text" id="mkdirInput" placeholder="New folder" maxlength="120" required autocomplete="off"></label>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost sm" id="mkdirCancel">Cancel</button>
+        <button type="submit" class="btn primary sm">Create</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Power Countdown Sheet -->
   <div class="sheet-back" id="sheetBack" hidden></div>
   <div class="sheet" id="powerSheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" aria-hidden="true">
     <div class="sheet-grab"></div>
     <div class="sheet-ring" id="sheetRing"><span id="sheetSecs">10</span></div>
     <b id="sheetTitle">Shut down?</b>
-    <small id="sheetNote">Cancel any time before zero. The timer runs on the PC, not on this phone.</small>
+    <small id="sheetNote">Cancel any time before zero. The timer runs on the PC, not on this browser.</small>
     <div class="sheet-actions">
       <button type="button" id="sheetCancel">Cancel</button>
       <button type="button" class="danger" id="sheetConfirm">Do it now</button>

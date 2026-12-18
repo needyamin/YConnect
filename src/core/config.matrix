@@ -106,6 +106,63 @@ public fn home_dir() -> string {
     return "data";
 }
 
+// Per-user default Downloads directory across platforms.
+// Order: YCONNECT_DOWNLOADS_DIR override -> OS default Downloads folder ->
+// fallback. Creates the directory if missing; returns fallback on error.
+public fn default_downloads_dir(fallback: string) -> string {
+    try {
+        let forced = env("YCONNECT_DOWNLOADS_DIR");
+        if forced.is_some() and string(forced.unwrap()).trim() != "" {
+            let p = string(forced.unwrap()).trim();
+            if is_dir(p) { return p; }
+            let dc = dir_create(p);
+            if dc.is_ok() and is_dir(p) { return p; }
+        }
+    } catch (_e) { }
+    let cand = "";
+    let os = "";
+    try { os = os_name().lower(); } catch (_e) { os = ""; }
+    if os == "windows" {
+        try {
+            let up = env("USERPROFILE");
+            if up.is_some() and string(up.unwrap()).trim() != "" {
+                cand = path_join(string(up.unwrap()).trim(), "Downloads");
+            }
+        } catch (_e) { }
+    } elif os == "macos" or os == "darwin" {
+        try {
+            let h = env("HOME");
+            if h.is_some() and string(h.unwrap()).trim() != "" {
+                cand = path_join(string(h.unwrap()).trim(), "Downloads");
+            }
+        } catch (_e) { }
+    } else {
+        try {
+            let xd = env("XDG_DOWNLOAD_DIR");
+            if xd.is_some() {
+                let s = string(xd.unwrap()).trim();
+                if s != "" and s.starts_with("/") { cand = s; }
+            }
+        } catch (_e) { }
+        if cand == "" {
+            try {
+                let h2 = env("HOME");
+                if h2.is_some() and string(h2.unwrap()).trim() != "" {
+                    cand = path_join(string(h2.unwrap()).trim(), "Downloads");
+                }
+            } catch (_e) { }
+        }
+    }
+    if cand != "" {
+        try {
+            if is_dir(cand) { return cand; }
+            let dc2 = dir_create(cand);
+            if dc2.is_ok() and is_dir(cand) { return cand; }
+        } catch (_e) { }
+    }
+    return fallback;
+}
+
 // Anchors the process working directory at the app directory.
 public fn anchor_cwd() -> string {
     let dir = app_dir();

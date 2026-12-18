@@ -65,11 +65,17 @@ fn h_system_info(sess, _params, env) {
         screen_caps = screen.capabilities(c);
         if c.has("peers") and c["peers"] != null { peers = discovery.list_peers(c["peers"], now); }
     }
+    let dest_name = "Downloads";
+    if env.has("ctx") and env["ctx"] != null and env["ctx"].has("dest_root") {
+        let bn = basename(string(env["ctx"]["dest_root"]));
+        if bn != "" { dest_name = bn; }
+    }
     return map(
         "name", env["name"], "version", env["version"], "os", os_name(), "proto", 1,
         "device_id", sess["device_id"],
         "scopes", store.scopes_from_list(sess["scopes"]),
         "pairing_open", pairing_open,
+        "dest_name", dest_name,
         "now", unix_time(),
         "relay", relay_state,
         "peers", peers,
@@ -220,7 +226,9 @@ fn h_fs_list(_sess, params, env) {
             "is_dir", ci["is_dir"], "size", int(ci["size"]), "mtime", int(ci["mtime"])
         ));
     }
-    return map("ok", true, "path", rel, "entries", entries, "truncated", truncated);
+    let root_name = basename(string(root));
+    if root_name == "" { root_name = "Downloads"; }
+    return map("ok", true, "path", rel, "root_name", root_name, "entries", entries, "truncated", truncated);
 }
 
 fn h_fs_mkdir(_sess, params, env) {

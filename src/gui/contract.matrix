@@ -49,6 +49,11 @@
 //                     the normal app.quit invoke. Emitted from tray.matrix
 //                     (the watcher loop), not from bridge.matrix.
 //
+// Additions for LAN connection diagnostics (src/gui/network.matrix):
+//   network.check   - re-probe network profile, firewall rules and listeners
+//   network.fix     - elevated repair: Public profile -> Private + add rules
+//                     (one UAC prompt via tools/fix-network.ps1 -Elevate)
+//
 // Every other invoke handler spawns its work and settles with gui_ipc_reply /
 // gui_ipc_reject; no handler blocks the window thread on disk, network, or
 // process calls. `tests/desktop_test.matrix` checks that both lists below stay
@@ -64,6 +69,7 @@ public const INVOKES = [
     "remote.stop", "screen.stop", "screen.consent",
     "settings.get", "settings.set",
     "firewall.status", "firewall.apply", "firewall.remove", "autostart.status",
+    "network.check", "network.fix",
     "activity.list", "drives.list"
 ];
 

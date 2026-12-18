@@ -13,6 +13,7 @@ import "src/core/config.matrix" as config;
 import "src/gui/actions.matrix" as actions;
 import "src/gui/autostart.matrix" as autostart;
 import "src/gui/firewall.matrix" as firewall;
+import "src/gui/network.matrix" as network;
 import "src/gui/settings.matrix" as settings;
 import "src/gui/tray.matrix" as tray;
 import "src/node/store.matrix" as store;
@@ -1085,13 +1086,142 @@ fn main() -> int {
         assert(read_file("docs/documents.html").unwrap().contains("Publisher ANSNEW TECH."), "landing footer shows the publisher");
     });
 
+    // ---- network diagnostics (Public profile / missing rules) --------------
+
+    let tn = test_suite("network diagnostics");
+
+    tn.case("diagnose flags a Public profile and missing firewall rules as fixable", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("network diagnostics are Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "nt1"));
+        c["ip"] = "192.168.68.57";
+        c["gateway"] = map("wss", true, "ws", true, "bulk", true, "pwa", true, "cert_missing", false);
+        c["net_exec"] = fn(cmd) {
+            if cmd.contains("Get-NetConnectionProfile") {
+                return map("ok", true, "code", 0, "stdout", "YAMiN Ethernet|Ethernet|Public|192.168.68.57\r\n", "stderr", "");
+            }
+            return map("ok", true, "code", 0, "stdout", "", "stderr", "");
+        };
+        let log = [];
+        fake_netsh(c, log, map());
+        let d = network.diagnose(c);
+        assert_eq(d["ok"], false);
+        assert_eq(d["lan_public"], true);
+        assert_eq(d["fixable"], true);
+        assert_eq(string(d["lan_alias"]), "Ethernet");
+        let codes = [];
+        for it in d["issues"] { codes.push(string(it["code"])); }
+        assert(codes.contains("network_public"), "public profile reported");
+        assert(codes.contains("firewall_missing"), "missing rules reported");
+        c["db"].close();
+    });
+
+    tn.case("diagnose is clean when the profile is Private and all four rules exist", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("network diagnostics are Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "nt2"));
+        c["ip"] = "192.168.68.57";
+        c["gateway"] = map("wss", true, "ws", true, "bulk", true, "pwa", true, "cert_missing", false);
+        c["net_exec"] = fn(cmd) {
+            if cmd.contains("Get-NetConnectionProfile") {
+                return map("ok", true, "code", 0, "stdout", "YAMiN Ethernet|Ethernet|Private|192.168.68.57\r\n", "stderr", "");
+            }
+            return map("ok", true, "code", 0, "stdout", "", "stderr", "");
+        };
+        let log = [];
+        let present = map(firewall.RULE_CONTROL, "Private", firewall.RULE_UI, "Private", firewall.RULE_DISCOVERY, "Private", firewall.RULE_TRUSTED_LAN, "Private");
+        fake_netsh(c, log, present);
+        let d = network.diagnose(c);
+        assert_eq(d["ok"], true);
+        assert_eq(d["fixable"], false);
+        assert_eq(len(d["issues"]), 0);
+        c["db"].close();
+    });
+
+    tn.case("network.fix runs the elevated repair, reads its result and re-diagnoses", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("network repair is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "nt3"));
+        c["ip"] = "192.168.68.57";
+        c["gateway"] = map("wss", true, "ws", true, "bulk", true, "pwa", true, "cert_missing", false);
+        let state = map("public", true, "rules", false);
+        c["net_exec"] = fn(cmd) {
+            if cmd.contains("Get-NetConnectionProfile") {
+                let cat = "Private";
+                if state["public"] == true { cat = "Public"; }
+                return map("ok", true, "code", 0, "stdout", "YAMiN Ethernet|Ethernet|" + cat + "|192.168.68.57\r\n", "stderr", "");
+            }
+            return map("ok", true, "code", 0, "stdout", "", "stderr", "");
+        };
+        c["firewall_exec"] = fn(argv) {
+            if string(argv[2]) == "show" {
+                if state["rules"] == true {
+                    let nm = argv_rule_name(argv);
+                    let txt = "Rule Name: " + nm + "\nEnabled: Yes\nProfiles: Private\nProtocol: TCP\nLocalPort: 47802\n";
+                    return map("ok", true, "code", 0, "stdout", txt, "stderr", "");
+                }
+                return map("ok", false, "code", 1, "stdout", "No rules match the specified criteria.", "stderr", "");
+            }
+            return ok_exec();
+        };
+        let seen_argv = [];
+        c["network_fix_exec"] = fn(argv) {
+            seen_argv.push(argv);
+            // The script fixes both problems and writes its JSON result.
+            state["public"] = false;
+            state["rules"] = true;
+            let rp = "";
+            for i in 0..len(argv) {
+                if string(argv[i]) == "-ResultPath" and i + 1 < len(argv) { rp = string(argv[i + 1]); }
+            }
+            assert(rp != "", "repair called with -ResultPath");
+            assert(argv.contains("-Elevate"), "repair asks for elevation");
+            write_text(rp, "{\"ok\":true,\"cancelled\":false,\"elevated\":true,\"profiles_changed\":[\"YAMiN Ethernet\"],\"profiles_failed\":[],\"rules_added\":[\"YConnect Control\",\"YConnect UI\",\"YConnect Discovery\",\"YConnect Trusted LAN\"],\"rules_failed\":[],\"error\":\"\"}");
+            return map("ok", true, "code", 0, "stdout", "", "stderr", "");
+        };
+        let r = actions.handle_network_fix(c, map());
+        assert_eq(r["ok"], true);
+        assert_eq(r["cancelled"], false);
+        assert_eq(r["network"]["ok"], true);
+        assert_eq(c["network"]["ok"], true);
+        assert_eq(len(r["result"]["rules_added"]), 4);
+        assert(not file_exists(path_join(path_join(ctx["dir"], "nt3"), "network-fix.json")), "result file consumed");
+        c["db"].close();
+    });
+
+    tn.case("network.fix reports a declined UAC prompt without claiming success", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("network repair is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "nt4"));
+        c["net_exec"] = fn(cmd) { return map("ok", true, "code", 0, "stdout", "", "stderr", ""); };
+        fake_netsh(c, [], map());
+        c["network_fix_exec"] = fn(argv) {
+            let rp = "";
+            for i in 0..len(argv) {
+                if string(argv[i]) == "-ResultPath" and i + 1 < len(argv) { rp = string(argv[i + 1]); }
+            }
+            write_text(rp, "{\"ok\":false,\"cancelled\":true,\"elevated\":false,\"profiles_changed\":[],\"profiles_failed\":[],\"rules_added\":[],\"rules_failed\":[],\"error\":\"Administrator approval was declined or unavailable.\"}");
+            return map("ok", false, "code", 1223, "stdout", "", "stderr", "");
+        };
+        let r = actions.handle_network_fix(c, map());
+        assert_eq(r["ok"], false);
+        assert_eq(r["cancelled"], true);
+        assert(r["hint"].contains("declined"), "hint explains the declined prompt");
+        c["db"].close();
+    });
+
     let a = tf.done();
     let b = ti.done();
     let c1 = ta.done();
     let d = ts.done();
     let e = tp.done();
     let f = tt.done();
-    if a != 0 or b != 0 or c1 != 0 or d != 0 or e != 0 or f != 0 { return 1; }
+    let g = tn.done();
+    if a != 0 or b != 0 or c1 != 0 or d != 0 or e != 0 or f != 0 or g != 0 { return 1; }
     return 0;
 }
 

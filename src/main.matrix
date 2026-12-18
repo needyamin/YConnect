@@ -8,6 +8,7 @@ import "src/core/config.matrix" as config;
 import "src/gui/actions.matrix" as actions;
 import "src/gui/bridge.matrix" as bridge;
 import "src/gui/firewall.matrix" as firewall;
+import "src/gui/network.matrix" as network;
 import "src/gui/settings.matrix" as settings;
 import "src/gui/tray.matrix" as tray;
 import "src/node/bulk.matrix" as bulk;
@@ -36,21 +37,15 @@ fn bootstrap_cert(ctx: map) -> bool {
     return code == 0;
 }
 
-// Syncs the Windows Firewall rules with the stored settings on boot of an
-// installed copy: base rules always, 47802 only while Trusted LAN is on.
+// Syncs the Windows Firewall rules with the stored settings on boot (base
+// rules always, 47802 only while Trusted LAN is on) and caches the LAN
+// reachability diagnostics. Runs for portable copies too, not only installed
+// ones: without the rules another PC cannot reach 47802/47880 at all. Adding
+// rules needs elevation, so a normal launch only succeeds when the app already
+// runs elevated; otherwise app.state reports the gap and the UI offers the
+// one-click elevated "Fix connection" action.
 fn sync_firewall(ctx: map) -> map {
-    let want_tl = false;
-    if ctx["gateway"]["ws"] == true { want_tl = true; }
-    let st = firewall.status(ctx);
-    let dirty = false;
-    if not st["base_present"] { dirty = true; }
-    if want_tl and not st["trusted_lan_present"] { dirty = true; }
-    if not want_tl and st["trusted_lan_present"] { dirty = true; }
-    if dirty {
-        firewall.apply(ctx, want_tl);
-        st = firewall.status(ctx);
-    }
-    return st;
+    return network.sync_on_boot(ctx);
 }
 
 fn boot_ctx() -> map {
@@ -67,6 +62,13 @@ fn boot_ctx() -> map {
         // Real node only: power actions may execute the OS command after the
         // 10-second cancelable countdown. Tests/preview never set this.
         ctx["power_exec"] = true;
+
+        // Real node only: save and browse shared files in the platform's
+        // default Downloads folder (override with YCONNECT_DOWNLOADS_DIR).
+        let dl = config.default_downloads_dir(string(ctx["dest_root"]));
+        if dl != "" and is_dir(dl) {
+            ctx["dest_root"] = dl;
+        }
 
         // --minimized (autostart / Start with Windows): start in the taskbar.
         try {
@@ -102,17 +104,19 @@ fn boot_ctx() -> map {
             ctx["gateway"]["ws"] = gateway.start_plain_gateway(ctx);
         }
 
-        // Installed copy on Windows: keep the firewall rules in step with the
-        // settings (private profile only). Failure here never blocks startup.
-        if ctx["installed"] and firewall.windows_only() {
-            try { ctx["firewall"] = sync_firewall(ctx); } catch (_e) { ctx["firewall"] = null; }
-        }
-
         // Phone PWA host (static files + HTTP chunk upload/download) on 47880.
         // It is plain HTTP by design (see Phase 6): the page loads even when
         // Trusted LAN is off and explains why control is unavailable.
         if pwa.start_pwa_server(ctx) {
             ctx["gateway"]["pwa"] = true;
+        }
+
+        // Windows: keep the firewall rules in step with the settings (private
+        // profile only) and probe the network profile / listeners. Runs after
+        // every listener is up so the diagnostics reflect the real state.
+        // Failure here never blocks startup.
+        if firewall.windows_only() {
+            try { sync_firewall(ctx); } catch (_e) { ctx["firewall"] = null; }
         }
 
         // Wire callbacks before any background task can fire them.

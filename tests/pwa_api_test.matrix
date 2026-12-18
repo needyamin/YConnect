@@ -169,6 +169,11 @@ fn main() {
         let pj = json_parse(ping["body"]);
         assert_eq(pj["ok"], true);
         assert_eq(pj["ws_port"], 47802);
+        // TLS gateway port for the wss:// fallback (used when a browser stalls on plain ws://).
+        assert_eq(pj["wss_port"], 47800);
+        assert_eq(pj["wss_up"], false);
+        c["gateway"]["wss"] = true;
+        assert_eq(json_parse(hget(base + "/api/ping", map())["body"])["wss_up"], true);
         assert_eq(pj["ui_port"], 47981);
         assert_eq(pj["proto"], 1);
         assert(pj.has("name"));

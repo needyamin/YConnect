@@ -122,6 +122,21 @@
     .banner.info { background: var(--lime-soft); border: 1px solid rgba(169, 221, 37, .5); color: #33470A; }
     .banner code { font-family: var(--font-mono); font-size: 11px; background: rgba(16, 18, 13, .07); border-radius: 5px; padding: 1px 5px; word-break: break-all; }
 
+    /* ---------- LAN connection health callout ---------- */
+    .net-warn {
+      background: #FFF4E5; border: 1px solid rgba(180, 100, 20, .35); color: #5A3600;
+      border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; font-size: 12.5px; line-height: 1.5;
+    }
+    .modal .net-warn { margin-bottom: 12px; }
+    .set-card .net-warn { margin: 10px 0 0; }
+    .net-warn-head { display: flex; gap: 10px; align-items: flex-start; }
+    .net-warn-ico { flex: none; display: inline-flex; margin-top: 1px; }
+    .net-warn-head b { display: block; font-family: var(--font-display); font-size: 13px; }
+    .net-warn-head span { display: block; opacity: .85; }
+    .net-warn ul { margin: 8px 0 0; padding-left: 18px; }
+    .net-warn li { margin: 3px 0; }
+    .net-warn-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
     /* ---------- remote control banner + page ---------- */
     .remote-banner {
       position: sticky; top: -22px; z-index: 45;

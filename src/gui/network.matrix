@@ -1,0 +1,357 @@
+// LAN reachability diagnostics + one-click repair (Windows).
+//
+// A phone or second PC on the same network can only reach YConnect when:
+//   1. the Windows network profile is Private — the firewall rules are
+//      private-profile only, so on a Public network Windows drops 47802/47880
+//      even when the rules exist;
+//   2. the four YConnect firewall rules are present;
+//   3. Trusted LAN is on and the plain-WS listener (47802) is up;
+//   4. the PWA listener (47880) is up.
+// diagnose() reports every unmet condition; handle_network_fix() runs
+// tools/fix-network.ps1 elevated (one UAC prompt) to set the network profile
+// to Private and add the private-profile rules.
+//
+// GUI-free: tests inject ctx["net_exec"] (PowerShell probes) and
+// ctx["network_fix_exec"] (the elevated repair) to stay deterministic.
+
+import "src/core/config.matrix" as config;
+import "src/gui/firewall.matrix" as firewall;
+import "src/gui/settings.matrix" as settings;
+
+// ---- process helpers -------------------------------------------------------
+
+fn run_ps(ctx: map, cmd: string) -> map {
+    if ctx != null and ctx.has("net_exec") and ctx["net_exec"] != null {
+        let f = ctx["net_exec"];
+        let r = null;
+        try { r = f(cmd); } catch (_e) { r = null; }
+        if r == null or type_of(r) != "map" {
+            return map("ok", false, "code", -1, "stdout", "", "stderr", "network hook failed");
+        }
+        let ok = false;
+        if r.has("ok") and r["ok"] == true { ok = true; }
+        let code = -1;
+        if r.has("code") { try { code = int(r["code"]); } catch (_e) { code = -1; } }
+        let out = "";
+        if r.has("stdout") and r["stdout"] != null { out = string(r["stdout"]); }
+        let err = "";
+        if r.has("stderr") and r["stderr"] != null { err = string(r["stderr"]); }
+        return map("ok", ok, "code", code, "stdout", out, "stderr", err);
+    }
+    let res = exec_capture("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd], null);
+    if res.is_err() {
+        return map("ok", false, "code", -1, "stdout", "", "stderr", string(res.unwrap_err()));
+    }
+    let code = -1;
+    let out = "";
+    let err = "";
+    try {
+        let m = res.unwrap();
+        code = int(m["code"]);
+        out = string(m["stdout"]);
+        err = string(m["stderr"]);
+    } catch (_e) { code = -1; }
+    return map("ok", code == 0, "code", code, "stdout", out, "stderr", err);
+}
+
+fn run_fix(ctx: map, argv: list) -> map {
+    if ctx != null and ctx.has("network_fix_exec") and ctx["network_fix_exec"] != null {
+        let f = ctx["network_fix_exec"];
+        let r = null;
+        try { r = f(argv); } catch (_e) { r = null; }
+        if r == null or type_of(r) != "map" {
+            return map("ok", false, "code", -1, "stdout", "", "stderr", "network fix hook failed");
+        }
+        return r;
+    }
+    let res = exec_capture("powershell.exe", argv, null);
+    if res.is_err() {
+        return map("ok", false, "code", -1, "stdout", "", "stderr", string(res.unwrap_err()));
+    }
+    let code = -1;
+    let out = "";
+    let err = "";
+    try {
+        let m = res.unwrap();
+        code = int(m["code"]);
+        out = string(m["stdout"]);
+        err = string(m["stderr"]);
+    } catch (_e) { code = -1; }
+    return map("ok", code == 0, "code", code, "stdout", out, "stderr", err);
+}
+
+// ---- LAN address -----------------------------------------------------------
+
+// IPv4 of the adapter that owns the default route (the NIC other devices on
+// the network share). Empty when PowerShell is unavailable.
+fn route_lan_ip() -> string {
+    let cmd = "Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | ForEach-Object { $_.IPv4Address.IPAddress } | Where-Object { -not $_.StartsWith('127.') -and -not $_.StartsWith('169.254.') } | Select-Object -First 1";
+    let res = exec_capture("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd], null);
+    if res.is_err() { return ""; }
+    let out = "";
+    try { out = string(res.unwrap()["stdout"]); } catch (_e) { return ""; }
+    for line in out.split("\n") {
+        let s = line.trim();
+        if s != "" and not s.contains(":") { return s; }
+    }
+    return "";
+}
+
+// YCONNECT_LAN_IP overrides. Otherwise the hostname lookup is used first
+// (192.168.x / 10.x wins, like before); when it only yields virtual or
+// non-private adapters (Hyper-V, WSL, VPN, APIPA) the default-route adapter
+// wins so the pairing link never points at a virtual switch.
+public fn detect_lan_ip() -> string {
+    let forced = env("YCONNECT_LAN_IP");
+    if forced.is_some() and forced.unwrap() != "" { return forced.unwrap(); }
+    let fallback = "";
+    let have_private = false;
+    let r = dns_lookup(os_hostname());
+    if r.is_ok() {
+        for a in r.unwrap() {
+            let s = string(a);
+            if s.contains(":") { continue; }
+            if s.starts_with("127.") or s.starts_with("169.254.") { continue; }
+            if s.starts_with("192.168.") or s.starts_with("10.") { have_private = true; fallback = s; break; }
+            if fallback == "" { fallback = s; }
+        }
+    }
+    if not have_private {
+        let routed = route_lan_ip();
+        if routed != "" { return routed; }
+    }
+    if fallback != "" { return fallback; }
+    return "127.0.0.1";
+}
+
+// ---- Windows network profile ----------------------------------------------
+
+// Connected profiles as {name, alias, category, ip, public}. Output lines are
+// "Name|InterfaceAlias|NetworkCategory|IPv4".
+public fn profile_info(ctx: map) -> map {
+    let cmd = "Get-NetConnectionProfile | ForEach-Object { $ip = (Get-NetIPAddress -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { -not $_.IPAddress.StartsWith('169.254.') -and -not $_.IPAddress.StartsWith('127.') } | Select-Object -First 1).IPAddress; Write-Output ($_.Name + '|' + $_.InterfaceAlias + '|' + $_.NetworkCategory + '|' + $ip) }";
+    let r = run_ps(ctx, cmd);
+    let profiles = [];
+    let has_public = false;
+    if r["ok"] {
+        for line in string(r["stdout"]).split("\n") {
+            let l = line.trim();
+            if l == "" { continue; }
+            let p = l.split("|");
+            if len(p) < 4 { continue; }
+            let name = p[0].trim();
+            let alias = p[1].trim();
+            let cat = p[2].trim().lower();
+            let ip = p[3].trim();
+            let pub = cat == "public";
+            if pub { has_public = true; }
+            profiles.push(map("name", name, "alias", alias, "category", cat, "ip", ip, "public", pub));
+        }
+    }
+    return map("available", r["ok"], "profiles", profiles, "has_public", has_public, "detail", string(r["stderr"]));
+}
+
+// ---- diagnostics -----------------------------------------------------------
+
+public fn diagnose(ctx: map) -> map {
+    let ip = "";
+    if ctx != null and ctx.has("ip") and ctx["ip"] != null { ip = string(ctx["ip"]); }
+    let win = firewall.windows_only();
+    let pi = map("available", false, "profiles", [], "has_public", false, "detail", "");
+    if win { pi = profile_info(ctx); }
+    let fw = firewall.status(ctx);
+    let tl = true;
+    if ctx != null and ctx.has("db") and ctx["db"] != null {
+        try { tl = settings.get_trusted_lan(ctx) == "on"; } catch (_e) { tl = true; }
+    }
+    let gw = map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false);
+    if ctx != null and ctx.has("gateway") and ctx["gateway"] != null { gw = ctx["gateway"]; }
+    let issues = [];
+    let lan_public = false;
+    let lan_alias = "";
+    if win and pi["available"] == true {
+        let matched = false;
+        for p in pi["profiles"] {
+            if ip != "" and string(p["ip"]) == ip {
+                matched = true;
+                lan_alias = string(p["alias"]);
+                if p["public"] == true { lan_public = true; }
+            }
+        }
+        // No exact IP match (odd adapter): any connected Public profile still
+        // stops the private-only rules from applying.
+        if not matched and pi["has_public"] == true { lan_public = true; }
+    }
+    if win and pi["available"] == true and lan_public {
+        issues.push(map(
+            "code", "network_public",
+            "title", "Network profile is Public",
+            "detail", "Windows only applies the private-profile YConnect firewall rules on Private networks. Switch this network to Private."
+        ));
+    }
+    let fw_missing = false;
+    if fw["available"] == true {
+        if not fw["base_present"] { fw_missing = true; }
+        if tl and not fw["trusted_lan_present"] { fw_missing = true; }
+        if not tl and fw["trusted_lan_present"] { fw_missing = true; }
+    }
+    if fw_missing {
+        issues.push(map(
+            "code", "firewall_missing",
+            "title", "Windows Firewall rules are missing",
+            "detail", "The inbound rules for TCP 47800-47801, TCP 47802, TCP 47880 and UDP 47810 are not in place."
+        ));
+    }
+    if not tl {
+        issues.push(map(
+            "code", "trusted_lan_off",
+            "title", "Trusted LAN mode is off",
+            "detail", "Plain WebSocket port 47802 is closed, so browsers cannot pair or connect. Turn Trusted LAN mode on in Settings."
+        ));
+    } elif gw["ws"] != true {
+        issues.push(map(
+            "code", "ws_not_listening",
+            "title", "Port 47802 is not listening",
+            "detail", "Trusted LAN mode is on but the plain-WS listener failed to start (port already in use?). Close the other program and restart YConnect."
+        ));
+    }
+    if gw["pwa"] != true {
+        issues.push(map(
+            "code", "pwa_not_listening",
+            "title", "Phone UI port 47880 is not listening",
+            "detail", "The phone web app is not reachable. Restart YConnect."
+        ));
+    }
+    let fixable = win and ((pi["available"] == true and lan_public) or fw_missing);
+    return map(
+        "ok", len(issues) == 0,
+        "issues", issues,
+        "lan_ip", ip,
+        "lan_alias", lan_alias,
+        "lan_public", lan_public,
+        "profiles", pi["profiles"],
+        "profile_available", pi["available"] == true,
+        "trusted_lan", tl,
+        "firewall", fw,
+        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "cert_missing", gw["cert_missing"]),
+        "fixable", fixable,
+        "checked_at", unix_ms()
+    );
+}
+
+// Startup: try a silent (non-elevated) firewall sync — it succeeds when the
+// app already runs elevated — then cache the diagnostics for app.state.
+// Never raises a UAC prompt on its own; the UI offers Fix connection instead.
+public fn sync_on_boot(ctx: map) -> map {
+    if firewall.windows_only() {
+        let tl = true;
+        if ctx != null and ctx.has("db") and ctx["db"] != null {
+            try { tl = settings.get_trusted_lan(ctx) == "on"; } catch (_e) { tl = true; }
+        }
+        let st = firewall.status(ctx);
+        let dirty = false;
+        if st["available"] == true {
+            if not st["base_present"] { dirty = true; }
+            if tl and not st["trusted_lan_present"] { dirty = true; }
+            if not tl and st["trusted_lan_present"] { dirty = true; }
+        }
+        if dirty {
+            try { firewall.apply(ctx, tl); } catch (_e) { }
+        }
+    }
+    let d = diagnose(ctx);
+    ctx["network"] = d;
+    if d.has("firewall") { ctx["firewall"] = d["firewall"]; }
+    return d;
+}
+
+// ---- bridge handlers -------------------------------------------------------
+
+public fn handle_network_check(ctx: map, _args) -> map {
+    let d = diagnose(ctx);
+    ctx["network"] = d;
+    if d.has("firewall") { ctx["firewall"] = d["firewall"]; }
+    return map("ok", true, "network", d);
+}
+
+// Runs tools/fix-network.ps1 -Elevate (one UAC prompt): Public -> Private and
+// the four private-profile firewall rules. Re-diagnoses afterwards.
+public fn handle_network_fix(ctx: map, _args) -> map {
+    if not firewall.windows_only() {
+        return map("ok", false, "cancelled", false, "error", "not_supported", "hint", "Automatic network repair is only available on Windows.", "network", diagnose(ctx));
+    }
+    let tl = true;
+    if ctx != null and ctx.has("db") and ctx["db"] != null {
+        try { tl = settings.get_trusted_lan(ctx) == "on"; } catch (_e) { tl = true; }
+    }
+    let script = config.resolve_asset("tools/fix-network.ps1");
+    let found = false;
+    try { found = file_exists(script); } catch (_e) { found = false; }
+    let res = map(
+        "ok", false, "cancelled", false, "elevated", false,
+        "error", "The repair script tools/fix-network.ps1 is missing.",
+        "profiles_changed", [], "profiles_failed", [], "rules_added", [], "rules_failed", []
+    );
+    if found {
+        let home = "";
+        if ctx.has("home") and ctx["home"] != null { home = string(ctx["home"]); }
+        let result_path = "";
+        if home != "" { result_path = path_join(home, "network-fix.json"); }
+        let ip = "";
+        if ctx.has("ip") and ctx["ip"] != null { ip = string(ctx["ip"]); }
+        let argv = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Elevate"];
+        if result_path != "" {
+            argv.push("-ResultPath");
+            argv.push(result_path);
+        }
+        if ip != "" {
+            argv.push("-LanIp");
+            argv.push(ip);
+        }
+        if not tl { argv.push("-NoTrustedLan"); }
+        let ran = run_fix(ctx, argv);
+        // Prefer the structured result file; fall back to the process exit code.
+        let parsed = null;
+        if result_path != "" {
+            try {
+                if file_exists(result_path) {
+                    parsed = json_parse(read_file(result_path).unwrap());
+                    try { file_delete(result_path); } catch (_e) { }
+                }
+            } catch (_e) { parsed = null; }
+        }
+        if parsed != null and type_of(parsed) == "map" {
+            res = parsed;
+        } else {
+            let code = -1;
+            if ran.has("code") and ran["code"] != null { try { code = int(ran["code"]); } catch (_e) { code = -1; } }
+            if code == 0 {
+                res = map("ok", true, "cancelled", false, "elevated", true, "error", "", "profiles_changed", [], "profiles_failed", [], "rules_added", [], "rules_failed", []);
+            } elif code == 1223 {
+                res = map("ok", false, "cancelled", true, "elevated", false, "error", "Administrator approval was declined.", "profiles_changed", [], "profiles_failed", [], "rules_added", [], "rules_failed", []);
+            } else {
+                let msg = "";
+                if ran.has("stderr") and ran["stderr"] != null { msg = string(ran["stderr"]).trim(); }
+                if msg == "" { msg = "The repair script exited with code " + string(code); }
+                res = map("ok", false, "cancelled", false, "elevated", false, "error", msg, "profiles_changed", [], "profiles_failed", [], "rules_added", [], "rules_failed", []);
+            }
+        }
+    }
+    let d = diagnose(ctx);
+    ctx["network"] = d;
+    if d.has("firewall") { ctx["firewall"] = d["firewall"]; }
+    let ok = false;
+    if res.has("ok") and res["ok"] == true { ok = true; }
+    let cancelled = false;
+    if res.has("cancelled") and res["cancelled"] == true { cancelled = true; }
+    let hint = "";
+    if not ok {
+        if cancelled {
+            hint = "Administrator approval was declined. Click Fix connection again and choose Yes, or run tools/fix-network.ps1 -Elevate from an administrator PowerShell.";
+        } else {
+            if res.has("error") and res["error"] != null { hint = string(res["error"]); }
+            if hint == "" { hint = "The connection repair did not complete."; }
+        }
+    }
+    return map("ok", ok, "cancelled", cancelled, "result", res, "network", d, "firewall", d["firewall"], "hint", hint);
+}

@@ -66,6 +66,7 @@
     settingsDirty: false,
     settingsError: '',
     firewall: { busy: false, ok: false, msg: '', commands: [] },
+    net: { busy: false, ok: false, msg: '' },
     toasts: [],
     toastSeq: 1,
     refreshTimer: null
@@ -542,7 +543,7 @@
       '<div class="card-head"><h4>Drives</h4><button class="pill-btn" type="button" data-action="drives-refresh" title="Refresh drive probe">' + ic('i-restart') + ' Refresh</button></div>' +
       drvHtml + '</section>';
 
-    return '<div class="grid">' + hero + devicesCard + '</div>' +
+    return netCallout() + '<div class="grid">' + hero + devicesCard + '</div>' +
       '<div class="grid">' + xferCard + drivesCard + '</div>';
   }
 
@@ -933,6 +934,7 @@
     var err = S.settingsError ? '<p class="msg err">' + esc(S.settingsError) + '</p>' : '';
 
     return '<div style="display:flex;flex-direction:column;gap:14px;max-width:860px">' +
+      netHealthCard(st) +
       '<div class="set-card">' +
       '<div class="set-row"><div><h5>Device name</h5><p>Shown on phones and in signed discovery beacons. Defaults to your computer name.</p></div>' +
       '<div class="set-ctl"><div class="row"><input class="input" id="setName" type="text" maxlength="64" value="' + esc(d.device_name) + '" aria-label="Device name" autocomplete="off"><button class="btn dark sm" type="button" data-action="settings-save-name">Save</button></div></div></div>' +
@@ -981,7 +983,7 @@
       '<div class="kv"><span>Control (TLS)</span><b>wss://:' + '47800' + ' · ' + ((st.gateway && st.gateway.wss) ? 'listening' : 'off') + '</b></div>' +
       '<div class="kv"><span>Bulk transfer (TLS)</span><b>:' + '47801' + ' · ' + ((st.gateway && st.gateway.bulk) ? 'listening' : 'off') + '</b></div>' +
       '<div class="kv"><span>Phone UI (HTTP)</span><b>' + ((st.gateway && st.gateway.pwa) ? ('http://' + esc(st.ip) + ':' + esc(st.ui_port) + '/ · listening') : (':' + esc(st.ui_port) + ' · off')) + '</b></div>' +
-      '<div class="kv"><span>Inbox</span><b>' + esc(st.inbox || '—') + '</b></div>' +
+      '<div class="kv"><span>Downloads folder</span><b>' + esc(st.inbox || '—') + '</b></div>' +
       '<div class="kv"><span>Installed</span><b>' + (installed ? esc(st.app_dir || 'yes') : 'Portable / dev checkout') + '</b></div>' +
       '<div class="kv"><span>Data folder</span><b>' + esc(st.data_home || st.inbox || '—') + '</b></div>' +
       '<div class="kv"><span>Firewall</span><b>' + (fw.available ? (fw.all_present ? 'rules present · private only' : (fw.base_present ? 'base rules present · :47802 off' : 'rules missing')) : 'not checked') + '</b></div>' +
@@ -1160,6 +1162,7 @@
       '<div class="modal" role="dialog" aria-modal="true" aria-label="Pair a device">' +
       '<div class="modal-head"><div><h3>Pair a device</h3><p>Open the ' + pairWindowLabel() + ' window, scan the QR or open the link on any device on the same network, then confirm here. Reconnects are silent after this.</p></div>' +
       '<button class="icon-btn" type="button" data-action="pair-close" aria-label="Close pairing">' + ic('i-x') + '</button></div>' +
+      netCallout() +
       '<div class="pair-grid">' +
       '<div class="qr-wrap"><div class="qr empty" id="qr" role="img" aria-label="Pairing QR code"></div>' +
       '<span class="chip' + (open ? ' open' : (p.expired ? ' warn' : '')) + '" id="pairChip"><i></i><span id="pairCountdown">' + (open ? 'Window closes in ' + Math.ceil(pairRemaining() / 1000) + 's' : (p.expired ? 'Expired' : 'Closed')) + '</span></span></div>' +
@@ -1256,6 +1259,13 @@
     S.pair.success = '';
     renderModal();
     if (!pairIsOpen()) { openPairWindow(); }
+    // Refresh the connection-health diagnostics in the background so the
+    // dialog warns about a Public profile / missing firewall rules right away.
+    invoke('network.check').then(function (r) {
+      if (S.state && r && r.network) { S.state.network = r.network; }
+      renderModal();
+      renderView();
+    }).catch(function () { });
   }
 
   function openPairWindow() {
@@ -1335,7 +1345,7 @@
   function destOptions() {
     var st = S.state || {};
     var opts = [];
-    if (st.inbox) { opts.push({ id: 'inbox', label: 'Inbox', sub: st.inbox, path: st.inbox, icon: 'i-download' }); }
+    if (st.inbox) { opts.push({ id: 'inbox', label: 'Downloads', sub: st.inbox, path: st.inbox, icon: 'i-download' }); }
     var drives = (st.drives && st.drives.drives) || [];
     drives.forEach(function (d) {
       if (!d.root) { return; }
@@ -1769,6 +1779,102 @@
     }).catch(function (e) { toast(friendlyError(e), 'err'); });
   }
 
+  /* ---------- connection health (LAN reachability) ---------- */
+
+  // Warning callout for the cached network diagnostics (app.state.network).
+  // Explains why another PC/phone on the same network cannot reach port 47802
+  // and offers the one-click elevated repair when the backend says it can.
+  function netCallout(withActions) {
+    var net = (S.state && S.state.network) || null;
+    if (!net || net.ok !== false || net.not_checked || !Array.isArray(net.issues) || !net.issues.length) { return ''; }
+    var rows = net.issues.map(function (it) {
+      return '<li><b>' + esc(it.title || it.code || 'Connection issue') + '</b> — ' + esc(it.detail || '') + '</li>';
+    }).join('');
+    var actions = '';
+    if (withActions !== false) {
+      var fixBtn = net.fixable ? '<button class="btn primary sm" type="button" data-action="network-fix"' + (S.net.busy ? ' disabled' : '') + '>' + ic('i-shield') + ' ' + (S.net.busy ? 'Waiting for administrator approval…' : 'Fix connection (admin)') + '</button>' : '';
+      actions = '<div class="net-warn-actions">' + fixBtn + '<button class="btn ghost sm" type="button" data-action="network-check"' + (S.net.busy ? ' disabled' : '') + '>Re-check</button></div>';
+    }
+    var msg = S.net.msg ? '<p class="msg ' + (S.net.ok ? 'ok' : 'err') + '" style="margin:8px 0 0">' + esc(S.net.msg) + '</p>' : '';
+    return '<div class="net-warn" role="alert">' +
+      '<div class="net-warn-head"><span class="net-warn-ico">' + ic('i-alert') + '</span><div>' +
+      '<b>Other devices on this network can\'t reach this PC</b>' +
+      '<span>Pairing and the phone web app need TCP ports 47802 and 47880 open to the local network.</span>' +
+      '</div></div>' +
+      '<ul>' + rows + '</ul>' + actions + msg +
+      '</div>';
+  }
+
+  function netHealthCard(st) {
+    var net = (st && st.network) || null;
+    if (!net || net.not_checked) { return ''; }
+    var prof = 'not checked';
+    if (net.profile_available) {
+      prof = net.lan_public ? 'Public — other devices are blocked' : 'Private';
+      if (net.lan_alias) { prof += ' · ' + net.lan_alias; }
+    }
+    var fw = net.firewall || st.firewall || {};
+    var fwText = 'not checked';
+    if (fw.available) {
+      fwText = fw.all_present ? 'all four rules present · private only' : (fw.base_present ? 'base rules present · :47802 missing' : 'rules missing');
+    }
+    var tlText = 'off';
+    if (net.trusted_lan) { tlText = (net.gateway && net.gateway.ws) ? ('listening on :' + (st.ws_port || 47802)) : ('on, but :' + (st.ws_port || 47802) + ' is not listening'); }
+    var uiText = (net.gateway && net.gateway.pwa) ? ('listening on :' + (st.ui_port || 47880)) : 'not listening';
+    var fixBtn = net.fixable ? '<button class="btn dark sm" type="button" data-action="network-fix"' + (S.net.busy ? ' disabled' : '') + '>' + ic('i-shield') + ' ' + (S.net.busy ? 'Waiting for approval…' : 'Fix connection') + '</button>' : '';
+    var msg = S.net.msg ? '<p class="msg ' + (S.net.ok ? 'ok' : 'err') + '" style="margin:8px 0 0">' + esc(S.net.msg) + '</p>' : '';
+    return '<div class="set-card">' +
+      '<div class="set-row" style="display:block"><h5 style="margin-bottom:8px">Connection health</h5>' +
+      '<div class="kv"><span>LAN address</span><b>' + esc(st.ip) + '</b></div>' +
+      '<div class="kv"><span>Network profile</span><b>' + esc(prof) + '</b></div>' +
+      '<div class="kv"><span>Windows Firewall</span><b>' + esc(fwText) + '</b></div>' +
+      '<div class="kv"><span>Trusted LAN (:47802)</span><b>' + esc(tlText) + '</b></div>' +
+      '<div class="kv"><span>Phone UI (:47880)</span><b>' + esc(uiText) + '</b></div>' +
+      netCallout(false) + msg +
+      '<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">' +
+      '<button class="btn ghost sm" type="button" data-action="network-check"' + (S.net.busy ? ' disabled' : '') + '>' + ic('i-shield') + ' Re-check</button>' + fixBtn +
+      '</div></div></div>';
+  }
+
+  function networkRun(kind) {
+    if (S.net.busy) { return; }
+    S.net.busy = true;
+    S.net.msg = '';
+    renderView();
+    renderModal();
+    var p = kind === 'fix' ? invoke('network.fix') : invoke('network.check');
+    p.then(function (r) {
+      S.net.busy = false;
+      if (S.state && r && r.network) { S.state.network = r.network; }
+      if (S.state && r && r.firewall) { S.state.firewall = r.firewall; }
+      if (kind === 'fix') {
+        var ok = !!(r && r.ok);
+        S.net.ok = ok;
+        if (ok) {
+          var res = (r && r.result) || {};
+          var bits = [];
+          if (res.profiles_changed && res.profiles_changed.length) { bits.push('network set to Private'); }
+          if (res.rules_added && res.rules_added.length) { bits.push(res.rules_added.length + ' firewall rules added'); }
+          S.net.msg = 'Connection fixed' + (bits.length ? ' — ' + bits.join(', ') : '') + '. Other devices can connect now.';
+          toast('Connection fixed', 'ok');
+        } else {
+          S.net.msg = (r && r.hint) || 'The connection repair did not complete.';
+          toast(S.net.msg, 'err');
+        }
+      }
+      refresh();
+      renderView();
+      renderModal();
+    }).catch(function (e) {
+      S.net.busy = false;
+      S.net.ok = false;
+      S.net.msg = friendlyError(e);
+      toast(friendlyError(e), 'err');
+      renderView();
+      renderModal();
+    });
+  }
+
   // Windows Firewall card: check / add / remove through the bridge. The
   // backend caches the fresh status in app.state, so the card updates on the
   // next refresh; the message line shows the immediate outcome.
@@ -1978,6 +2084,12 @@
 
       case 'firewall-check':
         firewallRun('status');
+        break;
+      case 'network-check':
+        networkRun('check');
+        break;
+      case 'network-fix':
+        networkRun('fix');
         break;
       case 'firewall-apply':
         firewallRun('apply');
@@ -2205,7 +2317,7 @@
       S.pair.expired = false;
       if (exp > 0) { S.pair.expiresLocal = Math.max(S.pair.expiresLocal, exp); }
       else if (Date.now() >= S.pair.expiresLocal) { S.pair.expiresLocal = Date.now() + 15000; }
-      var otherModal = S.modal && S.modal !== 'pair';
+      var otherModal = S.modal === 'power' || S.modal === 'screen';
       if (!otherModal) { S.modal = 'pair'; }
       toast((p.name || 'A device') + ' wants to pair — press “Allow this device”', 'info');
       renderChrome();
@@ -2402,10 +2514,20 @@
     }
 
     attachBridge();
+    var pairPollTicks = 0;
     setInterval(function () {
       if (S.modal === 'pair') { updatePairCountdown(); }
       if (S.modal === 'power') { updatePowerDom(); }
       if (S.modal === 'screen') { updateScreenConsentDom(); }
+      // Safety net: while a pairing window is open, poll app.state every 1.5s
+      // so a missed WebView push never leaves a remote browser hanging silently.
+      pairPollTicks++;
+      if (pairPollTicks >= 6) {
+        pairPollTicks = 0;
+        if (pairIsOpen() && !S.pair.busy) {
+          invoke('app.state').then(applyState).catch(function () { });
+        }
+      }
     }, 250);
 
     invoke('app.state').then(function (s) {

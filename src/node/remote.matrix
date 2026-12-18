@@ -195,15 +195,39 @@ public fn validate(params) -> map {
         if iy < -MAX_STEP { iy = -MAX_STEP; }
         return map("ok", true, "op", map("kind", "move", "dx", ix, "dy", iy));
     }
-    if kind == "click" {
+    if kind == "move_abs" {
+        let xb = num_of(params, "x_bp");
+        let yb = num_of(params, "y_bp");
+        if xb == null or yb == null {
+            if params.has("x") and params.has("y") {
+                let xv = params["x"];
+                let yv = params["y"];
+                if (type_of(xv) == "float" or type_of(xv) == "int") and (type_of(yv) == "float" or type_of(yv) == "int") {
+                    xb = int(float(xv) * 10000.0);
+                    yb = int(float(yv) * 10000.0);
+                }
+            }
+        }
+        if xb == null or yb == null {
+            return map("ok", false, "error", "bad_request", "hint", "move_abs needs x/y in 0..1 or x_bp/y_bp in 0..10000");
+        }
+        let ix = int(xb);
+        let iy = int(yb);
+        if ix < 0 { ix = 0; }
+        if ix > 10000 { ix = 10000; }
+        if iy < 0 { iy = 0; }
+        if iy > 10000 { iy = 10000; }
+        return map("ok", true, "op", map("kind", "move_abs", "x_bp", ix, "y_bp", iy));
+    }
+    if kind == "click" or kind == "dblclick" or kind == "down" or kind == "up" {
         let button = "left";
         if params.has("button") and params["button"] != null and type_of(params["button"]) == "string" {
             button = string(params["button"]).trim().lower();
         }
         if button != "left" and button != "right" and button != "middle" {
-            return map("ok", false, "error", "bad_request", "hint", "click button must be left, right or middle");
+            return map("ok", false, "error", "bad_request", "hint", kind + " button must be left, right or middle");
         }
-        return map("ok", true, "op", map("kind", "click", "button", button));
+        return map("ok", true, "op", map("kind", kind, "button", button));
     }
     if kind == "scroll" {
         let dy = num_of(params, "dy");
@@ -254,8 +278,11 @@ public fn to_wire(op: map) -> map {
     if kind == "move" {
         return map("op", "move", "dx", int(op["dx"]), "dy", int(op["dy"]));
     }
-    if kind == "click" {
-        return map("op", "click", "button", string(op["button"]));
+    if kind == "move_abs" {
+        return map("op", "move_abs", "x_bp", int(op["x_bp"]), "y_bp", int(op["y_bp"]));
+    }
+    if kind == "click" or kind == "dblclick" or kind == "down" or kind == "up" {
+        return map("op", kind, "button", string(op["button"]));
     }
     if kind == "scroll" {
         return map("op", "scroll", "dy", int(op["dy"]));
@@ -284,6 +311,23 @@ public fn key_name(vk: int) -> string {
     if vk == 38 { return "Up"; }
     if vk == 39 { return "Right"; }
     if vk == 40 { return "Down"; }
+    if vk == 36 { return "Home"; }
+    if vk == 35 { return "End"; }
+    if vk == 33 { return "Prior"; }
+    if vk == 34 { return "Next"; }
+    if vk == 45 { return "Insert"; }
+    if vk >= 112 and vk <= 123 { return "F" + string(vk - 111); }
+    if vk == 186 { return "semicolon"; }
+    if vk == 187 { return "equal"; }
+    if vk == 188 { return "comma"; }
+    if vk == 189 { return "minus"; }
+    if vk == 190 { return "period"; }
+    if vk == 191 { return "slash"; }
+    if vk == 192 { return "grave"; }
+    if vk == 219 { return "bracketleft"; }
+    if vk == 220 { return "backslash"; }
+    if vk == 221 { return "bracketright"; }
+    if vk == 222 { return "apostrophe"; }
     if vk >= 48 and vk <= 57 { return "0123456789".slice(vk - 48, vk - 48 + 1); }
     if vk >= 65 and vk <= 90 { return "abcdefghijklmnopqrstuvwxyz".slice(vk - 65, vk - 65 + 1); }
     return "";
@@ -305,11 +349,15 @@ public fn xdotool_argv(op: map) -> list {
     if kind == "move" {
         return ["mousemove_relative", "--", string(int(op["dx"])), string(int(op["dy"]))];
     }
-    if kind == "click" {
+    if kind == "click" or kind == "dblclick" or kind == "down" or kind == "up" {
         let b = string(op["button"]);
-        if b == "right" { return ["click", "3"]; }
-        if b == "middle" { return ["click", "2"]; }
-        return ["click", "1"];
+        let num = "1";
+        if b == "right" { num = "3"; }
+        elif b == "middle" { num = "2"; }
+        if kind == "dblclick" { return ["click", "--repeat", "2", num]; }
+        if kind == "down" { return ["mousedown", num]; }
+        if kind == "up" { return ["mouseup", num]; }
+        return ["click", num];
     }
     if kind == "scroll" {
         let dy = int(op["dy"]);
@@ -770,17 +818,24 @@ public fn handle_input(ctx: map, sess, params, now_ms: int) -> map {
         return out;
     }
 
-    // Non-move event: flush a pending move first so clicks land in order.
-    let pre = flush_move_locked(ctx, rec, now_ms, true);
-    let perr = string(pre["error"]);
-    if perr == "helper_dead" {
-        let r = helper_dead_reply(ctx, now_ms, string(pre["hint"]));
-        lock.unlock();
-        return r;
-    }
-    if perr != "" {
-        lock.unlock();
-        return map("ok", false, "error", perr, "hint", string(pre["hint"]));
+    // Non-move event: for move_abs discard any stale relative move; otherwise
+    // flush a pending move first so clicks land in order.
+    if kind == "move_abs" {
+        rec["pending_dx"] = 0;
+        rec["pending_dy"] = 0;
+        rec["queued_at"] = 0;
+    } else {
+        let pre = flush_move_locked(ctx, rec, now_ms, true);
+        let perr = string(pre["error"]);
+        if perr == "helper_dead" {
+            let r = helper_dead_reply(ctx, now_ms, string(pre["hint"]));
+            lock.unlock();
+            return r;
+        }
+        if perr != "" {
+            lock.unlock();
+            return map("ok", false, "error", perr, "hint", string(pre["hint"]));
+        }
     }
     let r = send_op(ctx, op);
     if not r["ok"] {

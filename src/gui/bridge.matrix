@@ -12,6 +12,7 @@ import "src/gui/actions.matrix" as actions;
 public fn attach_ui(ctx: map) {
     ctx["on_pending"] = fn(pending) {
         gui_send("pair.pending", pending);
+        gui_send("state.changed", map("reason", "pair.pending"));
         return null;
     };
     ctx["on_progress"] = fn(payload) {
@@ -471,6 +472,29 @@ public fn register_bridge(ctx: map) {
             let r = actions.handle_autostart_status(ctx, args);
             settle(req_id, r);
             state_changed("autostart.status");
+            return null;
+        };
+        return null;
+    });
+
+    // ---- LAN connection diagnostics + repair (network.matrix) ---------------
+    gui_ipc_handle_async("network.check", fn(req_id, _args) {
+        spawn fn() {
+            let r = actions.handle_network_check(ctx, _args);
+            settle(req_id, r);
+            state_changed("network.check");
+            return null;
+        };
+        return null;
+    });
+
+    gui_ipc_handle_async("network.fix", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_network_fix(ctx, args);
+            // Always reply (never reject): a declined UAC prompt or a partial
+            // repair is a normal outcome the UI renders with its hint.
+            gui_ipc_reply(req_id, r);
+            state_changed("network.fix");
             return null;
         };
         return null;
