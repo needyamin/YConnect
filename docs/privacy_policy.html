@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Privacy Policy — YConnect</title>
+<meta name="description" content="YConnect privacy policy: no account, no cloud, no telemetry. What the Windows app, phone web app and Microsoft Store package store on your own devices, what travels over your LAN, and how to delete it.">
+<meta property="og:title" content="Privacy Policy — YConnect">
+<meta property="og:description" content="No account, no cloud, no telemetry. YConnect keeps your data on your PC and moves it only across your local network.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://needyamin.github.io/YConnect/docs/privacy_policy.html">
+<meta name="theme-color" content="#0D0F0B">
+<link rel="canonical" href="https://needyamin.github.io/YConnect/docs/privacy_policy.html">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2310120D'/%3E%3Ctext x='16' y='22.5' font-family='Arial,Helvetica,sans-serif' font-size='19' font-weight='800' text-anchor='middle' fill='%23C7F24D'%3EY%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#F2EFE6;
+  --paper-2:#E9E5D8;
+  --surface:#FBFAF5;
+  --ink:#10120D;
+  --ink-2:#191C15;
+  --muted:#666A5E;
+  --muted-2:#858A7C;
+  --line:rgba(16,18,13,.12);
+  --line-strong:rgba(16,18,13,.22);
+  --lime:#C7F24D;
+  --lime-2:#A9DD25;
+  --lime-soft:#EAF8C4;
+  --coral:#FF6A4A;
+  --coral-soft:#FFE6DE;
+  --amber:#F5B93B;
+  --amber-soft:#FDF0D2;
+  --amber-ink:#8a5a00;
+  --night:#0D0F0B;
+  --night-2:#151812;
+  --night-line:rgba(242,239,230,.12);
+  --night-muted:#9BA08F;
+  --r-lg:24px;
+  --r-md:16px;
+  --r-sm:12px;
+  --font-display:"Bricolage Grotesque","Segoe UI Variable Display","Segoe UI",sans-serif;
+  --font-body:"Manrope","Segoe UI Variable Text","Segoe UI",sans-serif;
+  --font-mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+  --maxw:1120px;
+  --shadow-card:0 1px 0 rgba(255,255,255,.7) inset, 0 20px 40px -30px rgba(16,18,13,.28);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:96px;-webkit-text-size-adjust:100%}
+body{
+  margin:0;background:var(--paper);color:var(--ink);
+  font-family:var(--font-body);font-size:16px;line-height:1.65;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:hidden;
+}
+body::before{
+  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background-image:radial-gradient(rgba(16,18,13,.055) 1px, transparent 1px);
+  background-size:22px 22px;
+  -webkit-mask-image:linear-gradient(to bottom, rgba(0,0,0,.55), transparent 60%);
+  mask-image:linear-gradient(to bottom, rgba(0,0,0,.55), transparent 60%);
+}
+::selection{background:var(--lime);color:var(--ink)}
+a{color:inherit;text-decoration:none}
+h1,h2,h3,h4,p,ul,ol,figure{margin:0}
+ul,ol{padding:0}
+img,svg{display:block;max-width:100%}
+code{font-family:var(--font-mono);font-size:.86em;background:rgba(16,18,13,.06);border:1px solid var(--line);border-radius:6px;padding:1px 5px;overflow-wrap:anywhere;word-break:break-word}
+a code{text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:2px}
+.wrap{max-width:var(--maxw);margin:0 auto;padding:0 28px;position:relative}
+.skip{position:absolute;left:-9999px;top:0;background:var(--ink);color:var(--lime);padding:10px 16px;border-radius:0 0 10px 0;font-weight:700;z-index:200}
+.skip:focus{left:0}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px;border-radius:4px}
+
+/* ---------- header ---------- */
+.top{
+  position:sticky;top:0;z-index:100;
+  background:rgba(242,239,230,.86);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border-bottom:1px solid transparent;transition:border-color .2s ease, background .2s ease;
+}
+.top.scrolled{border-bottom-color:var(--line);background:rgba(242,239,230,.94)}
+.top-in{max-width:var(--maxw);margin:0 auto;padding:14px 28px;display:flex;align-items:center;gap:18px}
+.brand{display:inline-flex;align-items:center;gap:10px;font-family:var(--font-display);font-weight:800;font-size:19px;letter-spacing:-.02em;flex:none}
+.brand-mark{width:30px;height:30px;border-radius:9px;background:var(--ink);color:var(--lime);display:grid;place-items:center;font-size:17px;font-weight:800;line-height:1}
+.top-nav{margin-left:auto;display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.top-nav a{padding:7px 12px;border-radius:999px;font-size:13.5px;font-weight:700;color:var(--muted);transition:color .15s ease, background .15s ease}
+.top-nav a:hover{color:var(--ink);background:rgba(16,18,13,.06)}
+.top-nav a.here{color:var(--ink);background:var(--lime-soft)}
+.top-nav a.cta{background:var(--ink);color:var(--paper);padding:8px 15px;margin-left:6px}
+.top-nav a.cta:hover{background:var(--night-2);color:var(--lime)}
+
+/* ---------- hero ---------- */
+.hero{padding:76px 0 30px}
+.eyebrow{display:inline-flex;align-items:center;gap:9px;font-family:var(--font-mono);font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:20px}
+.eyebrow i{width:8px;height:8px;border-radius:50%;background:var(--lime-2);box-shadow:0 0 0 4px var(--lime-soft)}
+.hero h1{font-family:var(--font-display);font-weight:800;font-size:clamp(44px,7.4vw,86px);line-height:.95;letter-spacing:-.035em;margin-bottom:22px}
+.hero h1 em{font-style:normal;color:transparent;-webkit-text-stroke:1.6px var(--ink);text-stroke:1.6px var(--ink)}
+.hero-lede{max-width:680px;font-size:clamp(17px,2vw,20px);line-height:1.55;color:var(--muted)}
+.hero-lede b{color:var(--ink);font-weight:700}
+.meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:26px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:7px 13px;border-radius:999px;border:1px solid var(--line-strong);background:var(--surface);font-size:13px;font-weight:600;color:var(--ink-2);max-width:100%;overflow-wrap:anywhere}
+.pill.mono{font-family:var(--font-mono);font-size:12px;font-weight:500}
+.pill b{color:var(--muted);font-weight:700}
+
+/* ---------- short version ---------- */
+.short{
+  margin:34px 0 0;background:var(--night);color:var(--paper);border-radius:var(--r-lg);
+  padding:34px 36px;position:relative;overflow:hidden;
+  box-shadow:0 40px 80px -50px rgba(13,15,11,.8);
+}
+.short::after{content:"";position:absolute;right:-90px;top:-90px;width:280px;height:280px;border-radius:50%;background:radial-gradient(circle, rgba(199,242,77,.22), transparent 65%);pointer-events:none}
+.short h2{font-family:var(--font-display);font-size:clamp(22px,3vw,30px);font-weight:800;letter-spacing:-.02em;margin-bottom:8px;color:var(--paper)}
+.short h2 span{color:var(--lime)}
+.short p.sub{color:var(--night-muted);font-size:15px;margin-bottom:22px;max-width:640px}
+.short-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 26px;position:relative;z-index:1}
+.short-item{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-top:1px solid var(--night-line)}
+.short-item .tick{flex:none;width:22px;height:22px;border-radius:7px;background:var(--lime);color:var(--ink);display:grid;place-items:center;font-weight:800;font-size:13px;margin-top:2px}
+.short-item b{display:block;font-size:15px;font-weight:800;letter-spacing:-.01em}
+.short-item span{display:block;font-size:13.5px;line-height:1.5;color:var(--night-muted);margin-top:2px}
+
+/* ---------- layout ---------- */
+.layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:52px;align-items:start;padding:54px 0 90px}
+.toc{position:sticky;top:96px;border-left:2px solid var(--line);padding-left:18px}
+.toc-title{font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2);margin-bottom:12px}
+.toc ol{list-style:none;display:flex;flex-direction:column;gap:2px;counter-reset:toc}
+.toc ol a{display:flex;gap:9px;align-items:baseline;padding:5px 0;font-size:13.5px;font-weight:600;color:var(--muted);line-height:1.35;transition:color .15s ease}
+.toc ol a::before{counter-increment:toc;content:counter(toc,decimal-leading-zero);font-family:var(--font-mono);font-size:10.5px;font-weight:500;color:var(--muted-2);flex:none;padding-top:1px}
+.toc ol a:hover{color:var(--ink)}
+.toc ol a.active{color:var(--ink)}
+.toc ol a.active::before{color:var(--ink);font-weight:700}
+.toc-foot{margin-top:18px;padding-top:14px;border-top:1px solid var(--line);font-size:12px;color:var(--muted-2);line-height:1.5}
+.toc-foot a{color:var(--ink);font-weight:700;text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:2px}
+.toc-foot a:hover{text-decoration-color:var(--ink)}
+
+.doc{min-width:0;display:flex;flex-direction:column;gap:14px}
+.sec{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:34px 36px;box-shadow:var(--shadow-card)}
+.sec-head{display:flex;align-items:baseline;gap:14px;margin-bottom:14px}
+.sec-num{font-family:var(--font-mono);font-size:12px;font-weight:600;color:var(--muted-2);letter-spacing:.04em;flex:none;padding-top:4px}
+.sec h2{font-family:var(--font-display);font-size:clamp(23px,2.8vw,30px);font-weight:800;letter-spacing:-.025em;line-height:1.1}
+.sec h3{font-family:var(--font-display);font-size:17px;font-weight:700;letter-spacing:-.01em;margin:24px 0 8px}
+.sec p{color:var(--ink-2);font-size:15px;line-height:1.68}
+.sec p + p{margin-top:10px}
+.sec p b,.sec li b{font-weight:800}
+.sec a:not(.btn):not(.top-link){text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:3px;text-decoration-thickness:1px}
+.sec a:not(.btn):not(.top-link):hover{text-decoration-color:var(--ink)}
+.sec ul,.sec ol{margin:10px 0 0;padding-left:0;list-style:none;display:flex;flex-direction:column;gap:8px}
+.sec ul li{position:relative;padding-left:20px;font-size:15px;line-height:1.62;color:var(--ink-2)}
+.sec ul li::before{content:"";position:absolute;left:2px;top:9px;width:7px;height:7px;border-radius:2px;background:var(--lime-2)}
+.sec ol{counter-reset:item}
+.sec ol li{position:relative;padding-left:28px;font-size:15px;line-height:1.62;color:var(--ink-2);counter-increment:item}
+.sec ol li::before{content:counter(item);position:absolute;left:0;top:2px;width:19px;height:19px;border-radius:6px;background:var(--ink);color:var(--lime);font-family:var(--font-mono);font-size:10.5px;font-weight:600;display:grid;place-items:center}
+
+.tbl-wrap{margin-top:14px;border:1px solid var(--line);border-radius:var(--r-md);overflow-x:auto;background:var(--paper);-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;min-width:520px;font-size:13.5px;line-height:1.5}
+th{font-family:var(--font-mono);font-size:10.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);text-align:left;padding:11px 14px;border-bottom:1px solid var(--line-strong);white-space:nowrap;background:rgba(16,18,13,.025)}
+td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--ink-2)}
+tr:last-child td{border-bottom:0}
+td b{font-weight:800;color:var(--ink)}
+td.nowrap{white-space:nowrap}
+td.nowrap code{white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.tbl-note{margin-top:10px !important;font-size:13px !important;color:var(--muted) !important;line-height:1.55 !important}
+
+.callout{display:flex;gap:12px;align-items:flex-start;margin-top:16px;padding:15px 17px;border-radius:var(--r-md);border:1px solid var(--line);background:var(--paper);font-size:14px;line-height:1.58;color:var(--ink-2)}
+.callout .tag{flex:none;font-family:var(--font-mono);font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;padding:3px 8px;border-radius:999px;background:var(--ink);color:var(--lime);margin-top:2px;white-space:nowrap}
+.callout.warn{background:var(--amber-soft);border-color:rgba(138,90,0,.25)}
+.callout.warn .tag{background:var(--amber-ink);color:#fff}
+.callout b{font-weight:800;color:var(--ink)}
+.callout a{font-weight:700}
+
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.mini{border:1px solid var(--line);border-radius:var(--r-md);padding:16px 17px;background:var(--paper)}
+.mini .k{font-family:var(--font-mono);font-size:10.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.mini b{display:block;font-family:var(--font-display);font-size:16px;font-weight:700;letter-spacing:-.01em;margin-bottom:4px}
+.mini span{display:block;font-size:13.5px;line-height:1.55;color:var(--muted)}
+
+.top-link{align-self:flex-end;display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);padding:4px 0;margin-top:-2px}
+.top-link:hover{color:var(--ink)}
+
+/* ---------- footer ---------- */
+.foot{background:var(--night);color:var(--paper);padding:56px 0 30px;margin-top:20px}
+.foot-top{display:flex;gap:32px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;padding-bottom:30px;border-bottom:1px solid var(--night-line)}
+.foot .brand{color:var(--paper)}
+.foot .brand-mark{background:var(--lime);color:var(--ink)}
+.foot-tag{max-width:430px;margin-top:14px;font-size:14px;line-height:1.6;color:var(--night-muted)}
+.foot-links{display:flex;flex-wrap:wrap;gap:6px 22px;max-width:430px}
+.foot-links a{font-size:13.5px;font-weight:600;color:var(--night-muted);transition:color .15s ease}
+.foot-links a:hover{color:var(--lime)}
+.foot-bot{display:flex;justify-content:space-between;gap:12px 28px;flex-wrap:wrap;padding-top:20px;font-size:12.5px;color:var(--night-muted)}
+.foot-bot a{color:var(--paper);font-weight:600;text-decoration:underline;text-decoration-color:var(--night-line);text-underline-offset:3px}
+.foot-bot a:hover{color:var(--lime)}
+
+/* ---------- responsive ---------- */
+@media (max-width:940px){
+  .layout{grid-template-columns:1fr;gap:28px;padding:36px 0 70px}
+  .toc{position:static;border-left:0;border:1px solid var(--line);background:var(--surface);border-radius:var(--r-lg);padding:18px 20px}
+  .toc ol{flex-direction:row;flex-wrap:wrap;gap:6px 8px}
+  .toc ol a{padding:5px 10px;border-radius:999px;background:var(--paper);border:1px solid var(--line);font-size:12.5px}
+  .toc ol a.active{background:var(--lime-soft);border-color:var(--lime-2)}
+  .toc-foot{display:none}
+}
+@media (max-width:720px){
+  .wrap,.top-in{padding-left:18px;padding-right:18px}
+  .hero{padding:46px 0 22px}
+  .short{padding:26px 22px;border-radius:20px}
+  .short-grid{grid-template-columns:1fr;gap:0}
+  .sec{padding:26px 20px;border-radius:20px}
+  .split{grid-template-columns:1fr}
+  .top-nav a:not(.cta){display:none}
+  table{min-width:620px}
+  .tbl-wrap{margin-left:-4px;margin-right:-4px}
+  .foot{padding:42px 0 26px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *{transition:none !important;animation:none !important}
+}
+@media print{
+  body{background:#fff}
+  body::before,.top,.toc,.top-link,.foot,.skip{display:none !important}
+  .hero{padding:0 0 18px}
+  .layout{display:block;padding:0}
+  .sec{box-shadow:none;border-color:#ccc;break-inside:avoid;margin-bottom:14px;padding:20px 22px}
+  .short{background:#fff;color:#000;box-shadow:none;border:1px solid #ccc}
+  .short h2 span,.short h2,.short-item b{color:#000}
+  .short-item span,.short p.sub{color:#333}
+  .short-item .tick{background:#eee;color:#000}
+  a{text-decoration:none !important}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the policy</a>
+
+<header class="top" id="top">
+  <div class="top-in">
+    <a class="brand" href="documents.html" aria-label="YConnect — product tour"><span class="brand-mark">Y</span><span>YConnect</span></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="documents.html">Product tour</a>
+      <a href="../SECURITY.md">Security</a>
+      <a href="privacy_policy.html" class="here" aria-current="page">Privacy</a>
+      <a class="cta" href="documents.html#download">Download v0.1.0</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="wrap">
+      <span class="eyebrow"><i></i>Legal · Privacy</span>
+      <h1>Privacy <em>Policy</em></h1>
+      <p class="hero-lede">YConnect is a private LAN tool: <b>no account, no cloud, no telemetry.</b> This page explains exactly what the Windows app, the phone web app and the Microsoft Store package keep on your own devices, what travels over your local network, and how to delete it.</p>
+      <div class="meta">
+        <span class="pill"><b>Effective</b> 18 December 2026</span>
+        <span class="pill"><b>Applies to</b> YConnect v0.1.0</span>
+        <span class="pill"><b>Publisher</b> ANSNEW TECH.</span>
+        <span class="pill mono">needyamin.github.io/YConnect/docs/privacy_policy.html</span>
+      </div>
+
+      <div class="short">
+        <h2>The short version: <span>your devices, your network, your data.</span></h2>
+        <p class="sub">The same facts are spelled out in the sections below, but this is the whole policy in five lines.</p>
+        <div class="short-grid">
+          <div class="short-item"><span class="tick">1</span><div><b>No account, ever.</b><span>No sign-up, no email, no phone number, no login, no user profile.</span></div></div>
+          <div class="short-item"><span class="tick">2</span><div><b>No telemetry or analytics.</b><span>The app does not phone home, does not crash-report and contains no ads or third-party trackers.</span></div></div>
+          <div class="short-item"><span class="tick">3</span><div><b>No YConnect servers.</b><span>There is no cloud relay and no storage service run by us. Files and screen frames go straight between your devices over your LAN.</span></div></div>
+          <div class="short-item"><span class="tick">4</span><div><b>Data lives on your PC.</b><span>Settings, pairings, certificates and received files stay in a local data folder you can open, back up or delete.</span></div></div>
+          <div class="short-item"><span class="tick">5</span><div><b>We never receive your data.</b><span>Because nothing is sent to us, there is nothing for us to sell, share or lose.</span></div></div>
+          <div class="short-item"><span class="tick">6</span><div><b>You can wipe it yourself.</b><span>Revoke a device, delete the data folder, or uninstall with data removal. No request to us is needed.</span></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="wrap layout">
+    <aside class="toc" aria-label="Table of contents">
+      <div class="toc-title">On this page</div>
+      <ol>
+        <li><a href="#scope">Scope of this policy</a></li>
+        <li><a href="#not-collected">What we do not collect</a></li>
+        <li><a href="#on-pc">What YConnect stores on your PC</a></li>
+        <li><a href="#on-phone">What the phone web app stores</a></li>
+        <li><a href="#network">Network traffic on your LAN</a></li>
+        <li><a href="#remote">Remote control, screen view, clipboard</a></li>
+        <li><a href="#files">Files you send and receive</a></li>
+        <li><a href="#website">The website and documentation</a></li>
+        <li><a href="#store">Microsoft Store version</a></li>
+        <li><a href="#security">How it is protected</a></li>
+        <li><a href="#retention">Retention and deletion</a></li>
+        <li><a href="#children">Children's privacy</a></li>
+        <li><a href="#rights">Your rights</a></li>
+        <li><a href="#changes">Changes to this policy</a></li>
+        <li><a href="#contact">Contact</a></li>
+      </ol>
+      <p class="toc-foot">Questions about this page? Open an issue on <a href="https://github.com/needyamin/YConnect/issues" target="_blank" rel="noopener">GitHub</a>.</p>
+    </aside>
+
+    <article class="doc">
+
+      <section class="sec" id="scope" aria-labelledby="scope-h">
+        <div class="sec-head"><span class="sec-num">01</span><h2 id="scope-h">Scope of this policy</h2></div>
+        <p>This privacy policy covers <b>YConnect v0.1.0</b>, published by <b>ANSNEW TECH.</b> ("we", "us"), including:</p>
+        <ul>
+          <li>the <b>Windows desktop app</b> — the NSIS installer, the portable zip, the single <code>YConnect.exe</code> and the Microsoft Store package (<code>ANSNEWTECH.YConnect</code>);</li>
+          <li>the <b>phone web app (PWA)</b> that the desktop app serves on your local network at <code>http://&lt;pc-ip&gt;:47880/</code>;</li>
+          <li>the <b>website and documentation</b> at <code>https://needyamin.github.io/YConnect/</code> and the project's GitHub repository.</li>
+        </ul>
+        <p>It does not cover third-party services you may separately use to reach the project (GitHub, Google Fonts, the Microsoft Store) — those are described in <a href="#website">section 08</a> and <a href="#store">section 09</a> and have their own privacy statements.</p>
+      </section>
+
+      <section class="sec" id="not-collected" aria-labelledby="not-collected-h">
+        <div class="sec-head"><span class="sec-num">02</span><h2 id="not-collected-h">What we do not collect</h2></div>
+        <p>YConnect is built so that there is nothing to collect. Specifically, we do <b>not</b> collect, request or receive:</p>
+        <div class="split">
+          <div class="mini"><div class="k">Identity</div><b>No personal details</b><span>No name, email address, phone number, account, password or payment data.</span></div>
+          <div class="mini"><div class="k">Usage</div><b>No analytics or telemetry</b><span>No event tracking, no usage statistics, no crash reports, no device fingerprints.</span></div>
+          <div class="mini"><div class="k">Content</div><b>No files or screen data</b><span>Transferred files, clipboard text and screen frames never pass through any server we operate.</span></div>
+          <div class="mini"><div class="k">Location &amp; network</div><b>No IP logging by us</b><span>We run no backend that could log your IP address, and the app makes no outbound calls to us.</span></div>
+          <div class="mini"><div class="k">Advertising</div><b>No ads, no trackers</b><span>No ad networks, no third-party SDKs, no cross-site tracking, no profiling.</span></div>
+          <div class="mini"><div class="k">Sharing</div><b>No selling or sharing</b><span>We have no personal data to sell, rent, trade or share with anyone.</span></div>
+        </div>
+        <p class="tbl-note" style="margin-top:14px !important">YConnect works without an internet connection. An isolated LAN with no internet access is a supported setup.</p>
+      </section>
+
+      <section class="sec" id="on-pc" aria-labelledby="on-pc-h">
+        <div class="sec-head"><span class="sec-num">03</span><h2 id="on-pc-h">What YConnect stores on your PC</h2></div>
+        <p>Everything the desktop app remembers is stored locally in a single data folder. Nothing in it is uploaded anywhere.</p>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th scope="col">Data</th><th scope="col">Where</th><th scope="col">Why it is kept</th></tr></thead>
+            <tbody>
+              <tr><td><b>Settings and preferences</b><br>device name, shared folders, Trusted LAN switch, start minimised, Start with Windows, close-button behaviour</td><td><code>yconnect.db</code> in the data folder</td><td>So the app opens with the choices you made.</td></tr>
+              <tr><td><b>Paired devices</b><br>device name, public key, granted scopes, last seen, revoked flag</td><td><code>yconnect.db</code></td><td>To recognise devices you approved and enforce their permissions.</td></tr>
+              <tr><td><b>Transfer history and activity log</b><br>file names, sizes, timestamps, actions</td><td><code>yconnect.db</code></td><td>To show Transfers and Activity in the dashboard.</td></tr>
+              <tr><td><b>TLS certificate and key</b><br><code>server.p12</code>, <code>server.cer</code>, <code>pass.txt</code></td><td><code>certs\</code></td><td>Generated on first run to encrypt the control and bulk channels on your LAN.</td></tr>
+              <tr><td><b>Node identity</b><br>Ed25519 key pair</td><td><code>identity\</code></td><td>Signs discovery beacons and identifies this PC to devices you pair.</td></tr>
+              <tr><td><b>Received files</b></td><td><code>inbox\</code></td><td>Files you chose to send to this PC. You can move or delete them at any time.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="tbl-note">Exact locations: <code>%LOCALAPPDATA%\YConnect</code> for the NSIS installer and <code>install.ps1</code>; <code>.\data</code> next to the executable for the portable zip; and, for the Microsoft Store (MSIX) package, <code>%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect</code> (Windows redirects the writes there). The <code>YCONNECT_HOME</code> environment variable overrides the data folder.</p>
+        <div class="callout">
+          <span class="tag">Local only</span>
+          <div><b>No hidden copy.</b> YConnect keeps no copy of this data outside your PC. Backups are created only if you back up the folder yourself, and the uninstaller never sends anything anywhere.</div>
+        </div>
+      </section>
+
+      <section class="sec" id="on-phone" aria-labelledby="on-phone-h">
+        <div class="sec-head"><span class="sec-num">04</span><h2 id="on-phone-h">What the phone web app stores</h2></div>
+        <p>The phone side is a web app served by your PC, not by a website on the internet. Your phone's browser loads it from <code>http://&lt;pc-ip&gt;:47880/</code> over your local network and stores a small amount of state in that browser's local storage:</p>
+        <ul>
+          <li><b>pairing seed and device name</b> — so the browser can prove to your PC that this phone is the device you paired, without re-pairing every visit;</li>
+          <li><b>the PC address and connection details</b> — so the app can reconnect to your PC on the same network;</li>
+          <li><b>interface preferences</b> — whatever the screen needs to render itself.</li>
+        </ul>
+        <p>This storage stays on your phone, inside your browser's storage for that address. It is not readable by us or by other websites. You can clear it at any time by forgetting the device in the app, clearing site data in your browser, or removing the browser's data for <code>&lt;pc-ip&gt;:47880</code>.</p>
+        <p>The PWA contains no advertising or analytics cookies, no third-party scripts and no social plug-ins.</p>
+      </section>
+
+      <section class="sec" id="network" aria-labelledby="network-h">
+        <div class="sec-head"><span class="sec-num">05</span><h2 id="network-h">Network traffic on your LAN</h2></div>
+        <p>YConnect talks only on your local network. It opens local ports, announces itself with signed discovery beacons and, when you ask it to, sends Wake-on-LAN magic packets. Nothing is relayed to the internet.</p>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th scope="col">Port</th><th scope="col">Protocol</th><th scope="col">What it carries</th></tr></thead>
+            <tbody>
+              <tr><td class="nowrap"><code>47800</code></td><td>TCP · TLS</td><td>Control channel between your PC and paired devices.</td></tr>
+              <tr><td class="nowrap"><code>47801</code></td><td>TCP · TLS</td><td>Bulk file transfer chunks.</td></tr>
+              <tr><td class="nowrap"><code>47880</code></td><td>TCP · HTTP</td><td>Phone web app files and the upload/download API.</td></tr>
+              <tr><td class="nowrap"><code>47810</code></td><td>UDP</td><td>Signed discovery beacons so devices on the LAN can find this PC.</td></tr>
+              <tr><td class="nowrap"><code>47802</code></td><td>TCP · plain WebSocket</td><td>Control channel for browsers that cannot validate the self-signed certificate — <b>only while Trusted LAN mode is on</b> (on by default for fresh installs).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="tbl-note">Outbound: UDP ports 9/7 for Wake-on-LAN magic packets, only when you trigger Wake. No other ports. Firewall rules created by the installer or <code>tools\firewall.ps1</code> are private-profile only.</p>
+        <div class="callout warn">
+          <span class="tag">Please note</span>
+          <div><b>Your LAN is the boundary.</b> In v0.1.0 the phone web app (<code>47880</code>) and the Trusted LAN control channel (<code>47802</code>) are not encrypted, so someone who can monitor your network could read or inject that traffic. Use YConnect on networks you trust, and switch <b>Trusted LAN mode</b> off in Settings when you are on public or shared Wi-Fi. See <a href="../SECURITY.md">SECURITY.md</a> for the full threat model.</div>
+        </div>
+      </section>
+
+      <section class="sec" id="remote" aria-labelledby="remote-h">
+        <div class="sec-head"><span class="sec-num">06</span><h2 id="remote-h">Remote control, screen view and clipboard</h2></div>
+        <p>These features act only for devices you paired and only within the scopes you granted on the PC:</p>
+        <ul>
+          <li><b>Remote control</b> — mouse, keyboard, media keys and clipboard paste are sent from a paired device with the <code>remote</code> scope directly to your PC. A banner with a <b>Stop</b> button is shown on the PC while control is active, and sessions stop after a period of inactivity.</li>
+          <li><b>Screen view</b> — off by default and never granted during pairing. You enable it per device, and the PC asks for confirmation for every session. Frames are streamed directly to that paired device, a banner is shown on the PC, and streaming stops when the PC locks, the device disconnects or you revoke it. YConnect does not record or upload the frames.</li>
+          <li><b>Clipboard paste</b> — text you paste through remote control is delivered to the PC as keystrokes or paste input. It is not stored by YConnect or sent anywhere else.</li>
+          <li><b>Power actions</b> — lock, sleep, restart and shut down run after a 10-second cancelable countdown on the PC and require the <code>power</code> scope.</li>
+        </ul>
+      </section>
+
+      <section class="sec" id="files" aria-labelledby="files-h">
+        <div class="sec-head"><span class="sec-num">07</span><h2 id="files-h">Files you send and receive</h2></div>
+        <p>File transfers run directly between your devices over the LAN (TLS on port 47801 for bulk data). Files are never routed through, stored on, or scanned by any service we operate.</p>
+        <ul>
+          <li>Files sent <b>to your PC</b> are written to the <code>inbox\</code> folder inside your data folder until you move or delete them.</li>
+          <li>Files sent <b>from your PC</b> are read from the folders you explicitly share or select in Transfers.</li>
+          <li>Partial uploads are staged locally while a transfer is in progress; revoking a device cancels its unfinished transfers and removes their staging.</li>
+          <li>Transfer history (names, sizes, timestamps, status) is kept in <code>yconnect.db</code> so the dashboard can show it.</li>
+        </ul>
+      </section>
+
+      <section class="sec" id="website" aria-labelledby="website-h">
+        <div class="sec-head"><span class="sec-num">08</span><h2 id="website-h">The website and documentation</h2></div>
+        <p>This page and the product tour are static pages hosted with <b>GitHub Pages</b>. We run no analytics, no cookies, no comment system and no advertising on them.</p>
+        <ul>
+          <li><b>GitHub Pages / GitHub</b> — like any web host, GitHub receives your IP address, browser details and the pages you request when you visit. GitHub processes that under the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noopener">GitHub Privacy Statement</a>.</li>
+          <li><b>Google Fonts</b> — the pages load the Bricolage Grotesque, Manrope and JetBrains Mono typefaces from Google's font CDN, so Google sees your IP address when the page loads. If you prefer to avoid that request, block <code>fonts.googleapis.com</code> in your browser; the pages fall back to system fonts.</li>
+          <li><b>GitHub Issues</b> — if you open an issue or comment, what you post is public and processed by GitHub. Do not paste personal data or logs containing secrets.</li>
+        </ul>
+        <p>These requests happen only when you visit the website. The YConnect desktop app and phone web app do not load web fonts, analytics or any other third-party resource.</p>
+      </section>
+
+      <section class="sec" id="store" aria-labelledby="store-h">
+        <div class="sec-head"><span class="sec-num">09</span><h2 id="store-h">Microsoft Store version</h2></div>
+        <p>The Microsoft Store package (<code>ANSNEWTECH.YConnect</code>, published by <b>ANSNEW TECH.</b>) is the same YConnect application, packaged as a full-trust MSIX. It behaves exactly as described above: no account, no cloud and no telemetry.</p>
+        <ul>
+          <li><b>Data location</b> — the packaged app stores its data in the package's virtualized <code>%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect</code> folder. Uninstalling the package through Windows removes it.</li>
+          <li><b>Store services</b> — when you install, update or review YConnect through the Microsoft Store, Microsoft processes the related store account, purchase, diagnostic and usage data under the <a href="https://privacy.microsoft.com/privacystatement" target="_blank" rel="noopener">Microsoft Privacy Statement</a>. That processing is Microsoft's, not ours; we do not receive your personal details from it.</li>
+          <li><b>Package signing</b> — the Store signs the package during certification. The app does not request elevation, and optional firewall rules still require your administrator approval.</li>
+        </ul>
+        <p>Store listing details and the package identity are documented in <a href="../store/README.md">store/README.md</a>.</p>
+      </section>
+
+      <section class="sec" id="security" aria-labelledby="security-h">
+        <div class="sec-head"><span class="sec-num">10</span><h2 id="security-h">How it is protected</h2></div>
+        <p>Privacy without security is just a promise, so YConnect takes the local protections seriously:</p>
+        <ul>
+          <li>the control channel (47800) and bulk transfer channel (47801) use <b>TLS</b> with a certificate generated on your PC on first run;</li>
+          <li>every device must be <b>paired</b> — via a 60-second QR / 6-digit code window — and every request is checked against the scopes you granted;</li>
+          <li>discovery beacons are <b>signed</b> by the PC's Ed25519 identity, and there are no default credentials;</li>
+          <li><b>revoking</b> a device immediately kills its sessions, remote control, screen view, in-flight transfers and HTTP tokens;</li>
+          <li>file offers are checked against <b>path traversal and symlink escapes</b>;</li>
+          <li>screen view and power actions require <b>explicit consent on the PC</b>;</li>
+          <li>firewall rules are <b>private-profile only</b>, so the app stays off public networks.</li>
+        </ul>
+        <p>The complete threat model, review checklist and known gaps are in <a href="../SECURITY.md">SECURITY.md</a>. In short, YConnect does not defend against someone who already has access to your PC account, a phone that was legitimately paired and then compromised, or an attacker who can read unencrypted LAN traffic on ports 47880 / 47802.</p>
+      </section>
+
+      <section class="sec" id="retention" aria-labelledby="retention-h">
+        <div class="sec-head"><span class="sec-num">11</span><h2 id="retention-h">Retention and deletion</h2></div>
+        <p>We hold no data about you, so there is nothing on our side to retain or delete. On your devices, data stays until you remove it:</p>
+        <ol>
+          <li><b>Revoke a device</b> in the dashboard (Devices) — its key stops working and its unfinished transfers are cancelled and cleaned up.</li>
+          <li><b>Delete files you received</b> from the <code>inbox\</code> folder at any time.</li>
+          <li><b>Uninstall</b> from Settings → Apps (or run <code>uninstall.ps1</code>): the uninstaller stops the app, removes its firewall rules if you ask, and asks whether to keep or remove your data folder.</li>
+          <li><b>Delete the data folder</b> (<code>%LOCALAPPDATA%\YConnect</code>, <code>.\data</code>, or the MSIX LocalCache path) to remove settings, pairings, certificates, identity, history and the inbox in one step.</li>
+          <li><b>On your phone</b>, use Forget in the app or clear the browser's site data for <code>&lt;pc-ip&gt;:47880</code> to remove the pairing seed and stored preferences.</li>
+        </ol>
+        <p>Because no data reaches us, we cannot retrieve, export or delete anything on your behalf — you have direct control over all of it.</p>
+      </section>
+
+      <section class="sec" id="children" aria-labelledby="children-h">
+        <div class="sec-head"><span class="sec-num">12</span><h2 id="children-h">Children's privacy</h2></div>
+        <p>YConnect is a general-purpose utility for managing your own PC and is not directed to children under 13 (or under 16 where local law sets a higher age). We do not knowingly collect personal information from anyone, children included, because we do not collect personal information at all. If you believe a child has somehow sent us personal data through the issue tracker, contact us and we will remove it.</p>
+      </section>
+
+      <section class="sec" id="rights" aria-labelledby="rights-h">
+        <div class="sec-head"><span class="sec-num">13</span><h2 id="rights-h">Your rights</h2></div>
+        <p>Privacy laws such as the GDPR and CCPA give you rights over personal data held about you — access, correction, deletion, portability, objection and non-discrimination. YConnect is designed so those rights are satisfied by architecture:</p>
+        <ul>
+          <li><b>We have no personal data about you</b> — no account, no identifier, no usage record — so there is nothing for us to disclose, correct, delete or sell;</li>
+          <li><b>Your local data is yours</b> — it sits in plain files and a local SQLite database on your own device, which you can read, copy or erase whenever you like;</li>
+          <li><b>No sale or sharing</b> — we have never sold or shared personal data, and there is no personal data to sell or share.</li>
+        </ul>
+        <p>If you have a question or a request about this policy, <a href="#contact">contact us</a> and we will answer it.</p>
+      </section>
+
+      <section class="sec" id="changes" aria-labelledby="changes-h">
+        <div class="sec-head"><span class="sec-num">14</span><h2 id="changes-h">Changes to this policy</h2></div>
+        <p>If a future version of YConnect changes how it handles data — for example by adding an optional online feature — this page will be updated before that version ships, the effective date at the top will change, and the change will be noted in <a href="../CHANGELOG.md">CHANGELOG.md</a> and the release notes. Versions that keep the current design will keep this policy.</p>
+        <p>This policy is provided under the project's MIT license and is not legal advice to you; it is our plain-language commitment about how the software behaves.</p>
+      </section>
+
+      <section class="sec" id="contact" aria-labelledby="contact-h">
+        <div class="sec-head"><span class="sec-num">15</span><h2 id="contact-h">Contact</h2></div>
+        <p>YConnect is published by <b>ANSNEW TECH.</b> Questions about privacy, this policy or a data request:</p>
+        <ul>
+          <li><b>GitHub Issues</b> — <a href="https://github.com/needyamin/YConnect/issues" target="_blank" rel="noopener">github.com/needyamin/YConnect/issues</a> (fastest; public, so do not include personal data);</li>
+          <li><b>Privately</b> — for anything sensitive, reach the maintainer through GitHub at <a href="https://github.com/needyamin" target="_blank" rel="noopener">github.com/needyamin</a>.</li>
+        </ul>
+        <p>Please include the version (Settings → About this node) and whether the Microsoft Store package or the installer was used.</p>
+        <div class="callout">
+          <span class="tag">Effective</span>
+          <div><b>This policy is effective 18 December 2026</b> and applies to YConnect v0.1.0 and later until replaced. Canonical URL: <code>https://needyamin.github.io/YConnect/docs/privacy_policy.html</code>.</div>
+        </div>
+      </section>
+
+      <a class="top-link" href="#top">↑ Back to top</a>
+    </article>
+  </div>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-top">
+      <div>
+        <a class="brand" href="documents.html"><span class="brand-mark">Y</span><span>YConnect</span></a>
+        <p class="foot-tag">Private LAN mesh for files, remote control, screen view and power — a Windows desktop app and a phone web app that talk to each other directly on your local network.</p>
+      </div>
+      <nav class="foot-links" aria-label="Footer">
+        <a href="documents.html">Product tour</a>
+        <a href="documents.html#download">Download</a>
+        <a href="documents.html#security">Security overview</a>
+        <a href="privacy_policy.html">Privacy policy</a>
+        <a href="../SECURITY.md">SECURITY.md</a>
+        <a href="../TROUBLESHOOTING.md">TROUBLESHOOTING.md</a>
+        <a href="../store/README.md">Store notes</a>
+        <a href="https://github.com/needyamin/YConnect" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+    <div class="foot-bot">
+      <span>YConnect v0.1.0 · Privacy policy effective 2026-12-18 · Publisher ANSNEW TECH. · MIT license</span>
+      <span>Questions? <a href="https://github.com/needyamin/YConnect/issues" target="_blank" rel="noopener">Open an issue</a> · <a href="#top">Back to top ↑</a></span>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var top=document.getElementById('top');
+  var links=[].slice.call(document.querySelectorAll('.toc ol a'));
+  var secs=links.map(function(a){ return document.querySelector(a.getAttribute('href')); });
+  function onScroll(){
+    var y=(window.pageYOffset||document.documentElement.scrollTop||0)+120;
+    var cur=-1;
+    for(var i=0;i<secs.length;i++){
+      var s=secs[i]; if(!s) continue;
+      var t=s.getBoundingClientRect().top+(window.pageYOffset||document.documentElement.scrollTop||0);
+      if(t<=y) cur=i;
+    }
+    links.forEach(function(l,j){
+      var on=j===cur;
+      l.classList.toggle('active',on);
+      if(on) l.setAttribute('aria-current','true'); else l.removeAttribute('aria-current');
+    });
+    if(top) top.classList.toggle('scrolled',(window.pageYOffset||0)>8);
+  }
+  window.addEventListener('scroll',onScroll,{passive:true});
+  onScroll();
+})();
+</script>
+</body>
+</html>

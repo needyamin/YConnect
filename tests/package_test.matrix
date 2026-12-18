@@ -1004,6 +1004,53 @@ fn main() -> int {
         assert(ci.contains("actions/upload-artifact"), "CI uploads build artifacts");
     });
 
+    ts.case("Privacy policy: docs/privacy_policy.html covers local-only data and is linked", fn(ctx) {
+        assert(file_exists("docs/privacy_policy.html"), "privacy policy page exists");
+        let pp = read_file("docs/privacy_policy.html").unwrap();
+        for want in [
+            "<title>Privacy Policy — YConnect</title>",
+            "rel=\"canonical\" href=\"https://needyamin.github.io/YConnect/docs/privacy_policy.html\"",
+            "18 December 2026",
+            "This policy is effective",
+            "ANSNEW TECH.",
+            "No account, ever",
+            "No telemetry or analytics",
+            "No YConnect servers",
+            "We never receive your data",
+            "ANSNEWTECH.YConnect_7gnedkmjvvvj0",
+            "LocalCache",
+            "%LOCALAPPDATA%\\YConnect",
+            "yconnect.db",
+            "inbox",
+            "Trusted LAN",
+            "47800", "47801", "47880", "47810", "47802",
+            "GitHub Pages",
+            "Google Fonts",
+            "Microsoft Privacy Statement",
+            "SECURITY.md",
+            "store/README.md",
+            "Children's privacy",
+            "Your rights",
+            "Changes to this policy",
+            "Contact",
+            "github.com/needyamin/YConnect/issues",
+        ] {
+            assert(pp.contains(want), "privacy policy mentions " + want);
+        }
+        // One h1, no trackers or third-party scripts, self-contained CSS/JS.
+        assert(pp.contains("<h1>Privacy <em>Policy</em></h1>"), "privacy policy has one hero h1");
+        assert(pp.contains("<article class=\"doc\">"), "privacy policy uses the policy layout");
+        for bad in ["googletagmanager", "google-analytics", "gtag(", "fbq(", "hotjar", "segment.io", "<script src="] {
+            assert(not pp.contains(bad), "privacy policy has no " + bad);
+        }
+        // Linked from the product page footer, README and Store notes.
+        assert(read_file("docs/documents.html").unwrap().contains("href=\"privacy_policy.html\""), "product page footer links the privacy policy");
+        assert(read_file("README.md").unwrap().contains("docs/privacy_policy.html"), "README links the privacy policy");
+        let store_doc = read_file("store/README.md").unwrap();
+        assert(store_doc.contains("privacy_policy.html"), "store README links the privacy policy");
+        assert(store_doc.contains("Privacy policy URL"), "store README records the Partner Center privacy policy URL");
+    });
+
     let a = tf.done();
     let b = ti.done();
     let c1 = ta.done();

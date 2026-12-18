@@ -26,6 +26,18 @@ power between a Windows PC and a phone on the same network.
   submission notes and MSIX limitations; `tools\build.ps1 -NoMsix` skips the
   package.
 
+- **Privacy policy**: `docs/privacy_policy.html` documents what YConnect keeps
+  on your own devices (settings, pairings, certificates, identity, history and
+  the inbox in `yconnect.db` / `certs\` / `identity\` / `inbox\`, plus the MSIX
+  LocalCache path), what the phone web app stores in browser localStorage, the
+  LAN-only ports (47800/47801 TLS, 47880 HTTP, 47810 discovery, 47802 Trusted
+  LAN), screen view and file handling, the website's GitHub Pages and Google
+  Fonts requests, the Microsoft Store package, retention/deletion, children's
+  privacy, rights, changes and contact. Published at
+  https://needyamin.github.io/YConnect/docs/privacy_policy.html and linked from
+  the site footer, README and `store/README.md` (Partner Center privacy policy
+  URL); `package_test` asserts the key claims.
+
 - **Trusted LAN mode is on by default**: a fresh install (or any data folder
   where the setting was never toggled) starts the plain-WebSocket listener on
   47802, so phone and desktop-browser remote control work out of the box.

@@ -193,7 +193,9 @@ The Store build keeps data in the package's virtualized
 `%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect`
 folder and does not request elevation (firewall rules are added from an
 administrator prompt with the `netsh` commands Settings shows). Full details,
-submission notes and sideload signing: [store/README.md](store/README.md).
+submission notes, the Store privacy policy URL and sideload signing:/n[store/README.md](store/README.md). The privacy policy itself is
+[docs/privacy_policy.html](docs/privacy_policy.html) (published at
+https://needyamin.github.io/YConnect/docs/privacy_policy.html).
 
 ### First launch
 
@@ -366,4 +368,4 @@ env or network).
 
 More: [docs/documents.html](docs/documents.html) (product page) ·
 [SECURITY.md](SECURITY.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ·
-[CHANGELOG.md](CHANGELOG.md)
+[Privacy policy](docs/privacy_policy.html) · [CHANGELOG.md](CHANGELOG.md)
