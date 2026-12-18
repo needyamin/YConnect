@@ -1,24 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Fixes
-
-- **Pairing approval prompt is never missed**: the desktop dashboard now
-  handles `pair.pending` whatever the current dialog is — it pops the
-  **Pair a device** dialog back up with the "Allow <device>?" prompt, shows a
-  clickable lime banner when another dialog is open, and adopts an open window
-  / pending request from `app.state` (so a reloaded UI still shows the prompt).
-  Closing the dialog no longer cancels the pairing window (only **Cancel
-  window** does), so a link that was just copied keeps working.
-- **Pairing window extended from 60 seconds to 3 minutes** so copying the link
-  to another PC, opening it there and approving on the PC fits comfortably;
-  `pair.pending` now carries the window's `expires_at` for an accurate
-  countdown.
-- **Phone pairing status is honest**: the phone shows "Connecting to <PC>…"
-  until `pair.begin` is actually sent, then "Waiting for approval…" (window
-  copy says 3 minutes), and its RPC timeout outlasts the longer window.
-
 ## 0.1.0 — 2026-12-18
 
 First release. YConnect is a private LAN mesh for files, remote control, and
@@ -151,6 +132,20 @@ power between a Windows PC and a phone on the same network.
 
 ### Fixes
 
+- **Pairing approval prompt is never missed**: the desktop dashboard now
+  handles `pair.pending` whatever the current dialog is — it pops the
+  **Pair a device** dialog back up with the "Allow <device>?" prompt, shows a
+  clickable lime banner when another dialog is open, and adopts an open window
+  / pending request from `app.state` (so a reloaded UI still shows the prompt).
+  Closing the dialog no longer cancels the pairing window (only **Cancel
+  window** does), so a link that was just copied keeps working.
+- **Pairing window extended from 60 seconds to 3 minutes** so copying the link
+  to another PC, opening it there and approving on the PC fits comfortably;
+  `pair.pending` now carries the window's `expires_at` for an accurate
+  countdown.
+- **Phone pairing status is honest**: the phone shows "Connecting to <PC>…"
+  until `pair.begin` is actually sent, then "Waiting for approval…" (window
+  copy says 3 minutes), and its RPC timeout outlasts the longer window.
 - Desktop **Activity** log now shows human-readable action names
   ("Transfer offered", "Device paired", …) instead of `[object Object]` on
   every row — `actionLabel` returned its lookup table instead of indexing it.
