@@ -14,6 +14,7 @@ import "src/gui/actions.matrix" as actions;
 import "src/gui/autostart.matrix" as autostart;
 import "src/gui/firewall.matrix" as firewall;
 import "src/gui/settings.matrix" as settings;
+import "src/gui/tray.matrix" as tray;
 import "src/node/store.matrix" as store;
 
 fn is_windows() -> bool {
@@ -813,12 +814,145 @@ fn main() -> int {
         if prev_exe.is_some() { env_set("YCONNECT_EXE", string(prev_exe.unwrap())); } else { env_set("YCONNECT_EXE", ""); }
     });
 
+    // ---- system tray helper (tools/tray.ps1) --------------------------------
+
+    let tt = test_suite("tray helper flags and single instance");
+
+    tt.case("tray flag paths live in the data home", fn(ctx) {
+        let home = path_join(ctx["dir"], "tray1");
+        assert_eq(tray.quit_flag_path(home), path_join(home, "tray.quit"));
+        assert_eq(tray.show_flag_path(home), path_join(home, "tray.show"));
+        assert_eq(tray.lock_path(home), path_join(home, "instance.lock"));
+        assert_eq(tray.quit_flag_path(""), "");
+        assert_eq(tray.show_flag_path("  "), "");
+        assert_eq(tray.lock_path(""), "");
+    });
+
+    tt.case("tray quit flag is consumed once by before_close", fn(ctx) {
+        let home = path_join(ctx["dir"], "tray2");
+        dir_create(home);
+        assert(tray.consume_quit(home) == false, "no flag -> no quit");
+        assert(tray.write_lock(home, 0) == false, "pid 0 is never written");
+        write_text(path_join(home, "tray.quit"), "quit");
+        assert(tray.consume_quit(home) == true, "flag -> quit");
+        assert(not file_exists(path_join(home, "tray.quit")), "flag consumed");
+        assert(tray.consume_quit(home) == false, "second close does not quit");
+    });
+
+    tt.case("stale tray flags are cleared when a launch claims the home", fn(ctx) {
+        let home = path_join(ctx["dir"], "tray3");
+        dir_create(home);
+        write_text(path_join(home, "tray.quit"), "quit");
+        write_text(path_join(home, "tray.show"), "show");
+        tray.clear_flags(home);
+        assert(not file_exists(path_join(home, "tray.quit")), "quit flag cleared");
+        assert(not file_exists(path_join(home, "tray.show")), "show flag cleared");
+    });
+
+    tt.case("single instance: dead lock is taken over, live lock asks to show", fn(ctx) {
+        let home = path_join(ctx["dir"], "tray4");
+        dir_create(home);
+        // no lock yet -> this launch owns the data home
+        assert(tray.claim_instance(home, 4242) == true, "first claim wins");
+        assert_eq(tray.read_lock(home), 4242);
+        // a dead owner pid (no such process) is ignored and replaced
+        write_text(path_join(home, "instance.lock"), "999999");
+        assert(tray.claim_instance(home, 4243) == true, "stale lock taken over");
+        assert_eq(tray.read_lock(home), 4243);
+        // a live YConnect node blocks a second launch and is asked to show
+        assert(tray.pid_alive(0) == false, "pid 0 is never alive");
+        assert(tray.pid_alive(999999) == false, "no such process is not alive");
+        assert(tray.pid_alive(os_pid()) == true, "this runtime pid is alive");
+        write_text(path_join(home, "instance.lock"), string(os_pid()));
+        let second = tray.claim_instance(home, os_pid() + 100000);
+        assert(second == false, "second launch does not claim");
+        assert_eq(tray.read_lock(home), os_pid(), "lock keeps the running owner");
+        assert(file_exists(path_join(home, "tray.show")), "running copy is asked to show");
+        // the owner itself may claim again (re-entrant) and clears stale flags
+        write_text(path_join(home, "tray.quit"), "quit");
+        assert(tray.claim_instance(home, os_pid()) == true, "owner re-claims");
+        assert(not file_exists(path_join(home, "tray.quit")), "stale quit flag cleared on claim");
+        tray.release_lock(home);
+        assert(not file_exists(path_join(home, "instance.lock")), "lock released");
+    });
+
+    tt.case("tray helper argv is fixed and starts hidden in STA", fn(_ctx) {
+        let argv = tray.helper_argv("C:\\Apps\\YConnect\\tools\\tray.ps1", 1234, "C:\\Users\\A\\AppData\\Local\\YConnect", "C:\\Apps\\YConnect\\ui\\desktop\\icon.ico");
+        assert_eq(len(argv), 15);
+        assert_eq(string(argv[0]), "-NoProfile");
+        assert_eq(string(argv[1]), "-NonInteractive");
+        assert_eq(string(argv[2]), "-ExecutionPolicy");
+        assert_eq(string(argv[3]), "Bypass");
+        assert_eq(string(argv[4]), "-WindowStyle");
+        assert_eq(string(argv[5]), "Hidden");
+        assert_eq(string(argv[6]), "-STA");
+        assert_eq(string(argv[7]), "-File");
+        assert_eq(string(argv[8]), "C:\\Apps\\YConnect\\tools\\tray.ps1");
+        assert_eq(string(argv[9]), "-AppPid");
+        assert_eq(string(argv[10]), "1234");
+        assert_eq(string(argv[11]), "-DataHome");
+        assert_eq(string(argv[12]), "C:\\Users\\A\\AppData\\Local\\YConnect");
+        assert_eq(string(argv[13]), "-Icon");
+        assert_eq(string(argv[14]), "C:\\Apps\\YConnect\\ui\\desktop\\icon.ico");
+        // the helper script ships beside the app and is ASCII (PowerShell 5.1 reads BOM-less scripts as ANSI)
+        let src = read_file("tools/tray.ps1").unwrap();
+        assert(src.contains("YCTrayNative"), "helper carries the Win32 bridge");
+        assert(src.contains("NotifyIcon"), "helper owns a notification-area icon");
+        assert(src.contains("tray.quit") and src.contains("tray.show"), "helper speaks the flag protocol");
+        let non_ascii = false;
+        for ch in src.chars() {
+            // chars above U+007F would be misread without a BOM
+            if ord(ch) > 127 { non_ascii = true; }
+        }
+        assert(not non_ascii, "tray.ps1 must stay ASCII");
+    });
+
+    tt.case("tray helper is never spawned in preview mode", fn(_ctx) {
+        let p = actions.preview_ctx();
+        let r = tray.start(p);
+        assert(r["ok"] == false, "preview never spawns the helper");
+        assert_eq(string(r["reason"]), "preview");
+    });
+
+    tt.case("tray quit watcher stops with the node and the UI wires the quit event", fn(ctx) {
+        // Empty home: the loop returns at once without touching anything.
+        let c = map("home", "", "stop", false);
+        tray.watch_loop(c);
+        // Stopped node: the loop exits on the stop flag.
+        let home = path_join(ctx["dir"], "tray5");
+        dir_create(home);
+        let c2 = map("home", home, "stop", true);
+        tray.watch_loop(c2);
+        // take_quit reports a pending flag, flips the quitting guard and leaves
+        // the flag for the helper (which clears it when the app exits/stops).
+        let c3 = map("home", home, "quitting", false);
+        assert(tray.take_quit(c3) == false, "no flag -> no quit");
+        assert(c3["quitting"] == false, "quitting untouched without a flag");
+        write_text(path_join(home, "tray.quit"), "quit");
+        assert(tray.quit_requested(home) == true, "flag visible to the watcher");
+        assert(tray.take_quit(c3) == true, "flag -> quit");
+        assert(c3["quitting"] == true, "quitting flipped by the watcher");
+        assert(file_exists(path_join(home, "tray.quit")), "flag stays for the helper");
+        assert(tray.consume_quit(home) == true, "before_close can still consume it");
+        assert(tray.take_quit(c3) == false, "consumed flag -> no quit");
+        // UI half of the protocol: app.js turns the pushed tray.quit event into
+        // the normal app.quit invoke (which closes the window on the GUI thread).
+        let js = read_file("ui/desktop/app.js").unwrap();
+        assert(js.contains("bridge.on('tray.quit'"), "app.js listens for tray.quit");
+        assert(js.contains("invoke('app.quit')"), "tray.quit answers with app.quit");
+        // main.matrix starts the watcher only when the tray helper started.
+        let main_src = read_file("src/main.matrix").unwrap();
+        assert(main_src.contains("tray.watch_loop(ctx)"), "main starts the tray watcher");
+        assert(main_src.contains("tray.claim_instance(boot_home, own_pid)"), "main claims the data home first");
+    });
+
     let a = tf.done();
     let b = ti.done();
     let c1 = ta.done();
     let d = ts.done();
     let e = tp.done();
-    if a != 0 or b != 0 or c1 != 0 or d != 0 or e != 0 { return 1; }
+    let f = tt.done();
+    if a != 0 or b != 0 or c1 != 0 or d != 0 or e != 0 or f != 0 { return 1; }
     return 0;
 }
 

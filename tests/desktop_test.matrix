@@ -132,16 +132,22 @@ fn main() {
         assert(not contract.is_event("pair.open"));
         assert_eq(json_write(contract.shared_names()), json_write(["app.state"]));
         assert_eq(len(contract.INVOKES), 29);
-        assert_eq(len(contract.EVENTS), 17);
+        assert_eq(len(contract.EVENTS), 18);
     });
 
     tc.case("bridge.matrix registers every invoke and emits every event", fn(_ctx) {
         let src = read_file("src/gui/bridge.matrix").unwrap();
+        let tray = read_file("src/gui/tray.matrix").unwrap();
         for n in contract.INVOKES {
             assert(src.contains("gui_ipc_handle_async(\"" + n + "\""), "missing handler for " + n);
         }
         for n in contract.EVENTS {
-            assert(src.contains("gui_send(\"" + n + "\""), "missing emitter for " + n);
+            if n == "tray.quit" {
+                // pushed by the tray watcher loop, not by the bridge
+                assert(tray.contains("gui_send(\"tray.quit\""), "missing emitter for tray.quit");
+            } else {
+                assert(src.contains("gui_send(\"" + n + "\""), "missing emitter for " + n);
+            }
         }
         // Count registrations: no stray handler outside the contract.
         let parts = src.split("gui_ipc_handle_async(\"");

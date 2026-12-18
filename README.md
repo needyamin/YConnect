@@ -160,13 +160,21 @@ add from Settings.
 - The TLS certificate is generated on first run with `tools\make-cert.ps1`
   (current user only, no admin) into `<data>\certs\`.
 - The dashboard opens. If you started with `--minimized` or enabled
-  **Start with Windows**, the window starts in the taskbar.
+  **Start with Windows**, the window opens hidden in the Windows system tray.
 - The window, taskbar button and the exe itself carry the YConnect icon
   (`ui/desktop/icon.ico`, embedded at build time with `spid3r build --icon`
   and set on the window with `gui_icon`).
-- The close button minimizes to the taskbar by default
-  (**Settings → Close button minimizes to the taskbar**). Use
-  **Settings → Quit YConnect** to exit for real.
+- **System tray (Windows):** a YConnect icon sits in the notification area
+  (`tools/tray.ps1`, started by the app next to its window). Minimizing the
+  window — or closing it, while **Close button minimizes to the system tray**
+  is on (the default) — hides it from the taskbar while the node keeps
+  serving phones, discovery and transfers. Click the tray icon or pick
+  **Open YConnect** to bring the window back; **Quit YConnect** in the tray
+  menu exits for real. Starting YConnect again while it is already running
+  just restores the running window and exits — one node per data folder.
+- Use **Settings → Quit YConnect** or the tray menu's **Quit YConnect** to
+  exit for real. If the app does not close within 10 seconds of a tray quit,
+  the tray helper stops the node itself.
 
 ### Uninstall
 

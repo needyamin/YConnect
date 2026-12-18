@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Windows system tray**: a YConnect icon now lives in the notification area
+  (`tools/tray.ps1`, a hidden PowerShell/WinForms helper started next to the
+  window and kept in sync through tiny flag files in the data folder — no
+  socket, no port). Minimizing the window, or closing it while
+  **Close button minimizes to the system tray** is on, hides it from the
+  taskbar while the node keeps serving phones, discovery and transfers.
+  Clicking the icon or **Open YConnect** restores the window; **Quit YConnect**
+  runs the normal `app.quit` path (the node pushes a `tray.quit` event, the UI
+  invokes `app.quit` on the window thread) and the helper stops the node after
+  10 seconds if the app cannot answer.
+- **Single instance per data folder**: a second launch (e.g. the desktop
+  shortcut while the first copy sits in the tray) asks the running node to
+  show its window and exits with code 0 before touching ports, the store or
+  the GUI; a stale lock from a dead process is taken over.
+- Settings wording follows the platform: **Close button minimizes to the
+  system tray** on Windows, taskbar elsewhere.
+
 ## 0.1.0 — 2026-12-17
 
 First release. YConnect is a private LAN mesh for files, remote control, and

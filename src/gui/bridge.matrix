@@ -476,12 +476,11 @@ public fn register_bridge(ctx: map) {
         return null;
     });
 
+    // app.quit runs inline on the window thread (no spawn): gui_close() is
+    // only honoured there. The tray Quit watcher goes through this invoke too.
     gui_ipc_handle_async("app.quit", fn(req_id, args) {
-        spawn fn() {
-            let r = actions.handle_app_quit(ctx, args);
-            settle(req_id, r);
-            return null;
-        };
+        let r = actions.handle_app_quit(ctx, args);
+        settle(req_id, r);
         return null;
     });
     return null;

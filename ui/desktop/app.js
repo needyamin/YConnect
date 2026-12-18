@@ -855,6 +855,9 @@
     var trusted = s.trusted_lan === 'on';
     var minOn = s.start_minimized === 'on';
     var closeOn = s.close_to_background !== 'off';
+    // Windows hides the window in the notification area (tools/tray.ps1);
+    // other platforms keep the runtime's plain minimize to the taskbar.
+    var trayWord = (String(st.os || '').toLowerCase() === 'windows') ? 'system tray' : 'taskbar';
     var installed = !!st.installed;
     var auto = st.autostart || { supported: false, enabled: false, command: '', entry: '', detail: '' };
     var fw = st.firewall || { available: false, rules: [] };
@@ -906,13 +909,13 @@
       '</div>' +
 
       '<div class="set-card">' +
-      '<div class="set-row"><div><h5>Start minimized</h5><p>Open YConnect minimized to the taskbar whenever it launches, including at login.</p></div>' +
+      '<div class="set-row"><div><h5>Start minimized</h5><p>Open YConnect minimized to the ' + trayWord + ' whenever it launches, including at login. Phones stay connected while the window is hidden.</p></div>' +
       '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="minToggle"' + (minOn ? ' checked' : '') + ' aria-label="Start minimized"><span class="switch"></span></label></div></div>' +
       '<div class="set-row"><div><h5>Start with Windows</h5><p>' + autoNote + '</p></div>' +
       '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="autostartToggle"' + (auto.enabled ? ' checked' : '') + (installed ? '' : ' disabled') + ' aria-label="Start with Windows"><span class="switch"></span></label>' +
       '<span class="chip-xs' + (auto.enabled ? ' on' : '') + '">' + esc(autoChip) + '</span></div></div>' +
-      '<div class="set-row"><div><h5>Close button minimizes to the taskbar</h5><p>Closing the window keeps YConnect running in the taskbar and reachable from your phones. Use Quit YConnect below to exit for real.</p></div>' +
-      '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="closeToBgToggle"' + (closeOn ? ' checked' : '') + ' aria-label="Close button minimizes to the taskbar"><span class="switch"></span></label></div></div>' +
+      '<div class="set-row"><div><h5>Close button minimizes to the ' + trayWord + '</h5><p>Closing the window keeps YConnect running in the ' + trayWord + ' and reachable from your phones; minimizing does the same. Use Quit YConnect below to exit for real.</p></div>' +
+      '<div class="set-ctl"><label class="switch-wrap"><input type="checkbox" id="closeToBgToggle"' + (closeOn ? ' checked' : '') + ' aria-label="Close button minimizes to the ' + trayWord + '"><span class="switch"></span></label></div></div>' +
       '</div>' +
 
       '<div class="set-card">' +
@@ -2009,8 +2012,9 @@
       return;
     }
     if (t.id === 'closeToBgToggle') {
+      var tw = (String((S.state && S.state.os) || '').toLowerCase() === 'windows') ? 'system tray' : 'taskbar';
       saveSetting({ close_to_background: t.checked ? 'on' : 'off' }, function () {
-        return t.checked ? 'Close button now minimizes to the taskbar' : 'Close button now quits YConnect';
+        return t.checked ? ('Close button now minimizes to the ' + tw) : 'Close button now quits YConnect';
       }).catch(function () { renderView(); });
       return;
     }
@@ -2201,6 +2205,12 @@
       if (!p) { return; }
       var text = typeof p === 'string' ? p : (p.text || p.message || '');
       if (text) { toast(text, (p && p.type) || 'info'); }
+    });
+    // Tray menu "Quit YConnect" (Windows): the helper writes tray.quit, the
+    // node pushes tray.quit here, and the normal quit path closes the window
+    // and stops the servers cleanly. No confirm dialog: the user asked in the tray.
+    bridge.on('tray.quit', function () {
+      invoke('app.quit').catch(function () {});
     });
   }
 

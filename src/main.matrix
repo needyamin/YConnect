@@ -9,6 +9,7 @@ import "src/gui/actions.matrix" as actions;
 import "src/gui/bridge.matrix" as bridge;
 import "src/gui/firewall.matrix" as firewall;
 import "src/gui/settings.matrix" as settings;
+import "src/gui/tray.matrix" as tray;
 import "src/node/bulk.matrix" as bulk;
 import "src/node/discovery.matrix" as discovery;
 import "src/node/gateway.matrix" as gateway;
@@ -149,6 +150,24 @@ fn boot_ctx() -> map {
 }
 
 fn main() {
+    // One node per data home. A second launch (the desktop shortcut while the
+    // first copy sits in the tray) asks the running copy to show its window
+    // and exits before it touches ports, the store or the GUI.
+    let boot_home = "";
+    try {
+        config.anchor_cwd();
+        boot_home = config.home_dir();
+    } catch (_e) { boot_home = ""; }
+    let own_pid = 0;
+    try { own_pid = int(os_pid()); } catch (_e) { own_pid = 0; }
+    if not tray.claim_instance(boot_home, own_pid) {
+        // Returning from main() alone leaves the GUI event loop running with
+        // no window (the runtime stays alive), so ask it to close before any
+        // window exists: the process then exits 0 straight away.
+        try { gui_close(); } catch (_e) { }
+        return 0;
+    }
+
     let ctx = boot_ctx();
 
     gui_title("YConnect");
@@ -162,6 +181,23 @@ fn main() {
     gui_bg_color("#F2EFE6");
     bridge.register_bridge(ctx);
     bridge.register_drop();
+    // System tray (Windows): tools/tray.ps1 owns the notification-area icon,
+    // hides the window from the taskbar when it is minimized or closed (the
+    // node keeps running) and offers Open / Quit. Preview and other OSes stay
+    // window-only; failure here never blocks startup.
+    let tray_on = false;
+    try {
+        let tr = tray.start(ctx);
+        if tr != null and tr["ok"] == true { tray_on = true; }
+    } catch (_e) { tray_on = false; }
+    if tray_on {
+        // Tray menu Quit writes tray.quit; turn it into the normal app.quit
+        // invoke so the window closes on the GUI thread and shuts down cleanly.
+        spawn fn() {
+            tray.watch_loop(ctx);
+            return null;
+        };
+    }
     // Quit path used by the Quit button (app.quit): flips quitting so the
     // before_close guard lets the window go, then closes it for real.
     ctx["on_quit"] = fn() {
@@ -169,10 +205,18 @@ fn main() {
         try { gui_close(); } catch (_e) { }
         return null;
     };
-    // Close button: minimize to the taskbar while close_to_background is on
-    // (default). Quit from the menu / Quit button sets quitting and passes.
+    // Close button: minimize to the system tray while close_to_background is
+    // on (default). Quit from the menu / Quit button / tray sets quitting and
+    // passes.
     gui_on("before_close", fn(_event, _payload) {
         if ctx.has("quitting") and ctx["quitting"] == true { return null; }
+        // Tray menu Quit: the helper wrote tray.quit and posted WM_CLOSE.
+        let thome = "";
+        if ctx.has("home") and ctx["home"] != null { thome = string(ctx["home"]); }
+        if tray.consume_quit(thome) {
+            ctx["quitting"] = true;
+            return null;
+        }
         let to_bg = true;
         if ctx.has("db") and ctx["db"] != null {
             try { to_bg = settings.get_close_to_background(ctx) == "on"; } catch (_e) { to_bg = true; }
@@ -202,6 +246,11 @@ fn main() {
     });
     gui_on("close", fn(_event, _payload) {
         ctx["stop"] = true;
+        // Release the single-instance lock; a stale one is also ignored on the
+        // next start because its pid is gone.
+        let chome = "";
+        if ctx.has("home") and ctx["home"] != null { chome = string(ctx["home"]); }
+        try { tray.release_lock(chome); } catch (_e) { }
         // End any live remote session and release modifiers before exit.
         try { remote.shutdown(ctx); } catch (_e) { }
         // Stop screen capture and kill the capture worker before exit.

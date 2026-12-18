@@ -41,9 +41,15 @@
 //   firewall.remove - delete all four rules
 //   autostart.status - re-read the per-user Run entry
 //   app.quit        - real quit (the close button minimizes when
-//                     close_to_background is on)
+//                     close_to_background is on); runs inline on the window
+//                     thread because gui_close() is only honoured there
 //
-// Every invoke handler spawns its work and settles with gui_ipc_reply /
+// Additions for the Windows system tray (tools/tray.ps1 + src/gui/tray.matrix):
+//   tray.quit       - event: the tray menu asked to quit; app.js answers with
+//                     the normal app.quit invoke. Emitted from tray.matrix
+//                     (the watcher loop), not from bridge.matrix.
+//
+// Every other invoke handler spawns its work and settles with gui_ipc_reply /
 // gui_ipc_reject; no handler blocks the window thread on disk, network, or
 // process calls. `tests/desktop_test.matrix` checks that both lists below stay
 // in sync with the strings registered in bridge.matrix.
@@ -70,7 +76,8 @@ public const EVENTS = [
     "power.tick", "power.done",
     "remote.session",
     "screen.state", "screen.request",
-    "audit.appended", "files.dropped", "toast"
+    "audit.appended", "files.dropped", "toast",
+    "tray.quit"
 ];
 
 public fn is_invoke(name: string) -> bool {

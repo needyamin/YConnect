@@ -1,0 +1,226 @@
+// System tray integration (Windows tray helper, Phase 12).
+//
+// The Spid3r GUI runtime has no tray API, so the app spawns tools/tray.ps1
+// (hidden PowerShell + WinForms NotifyIcon) next to its window. The two sides
+// talk through tiny flag files in the data home, never over a socket:
+//
+//   tray.quit      written by the tray's "Quit YConnect"; the watcher loop
+//                  turns it into the normal app.quit invoke (clean shutdown),
+//                  and before_close consumes it too as the WM_CLOSE fallback
+//   tray.show      written by a second launch; the tray restores the window
+//   instance.lock  pid of the running node (one node per data home)
+//
+// Everything here is pure path/flag logic plus one spawn, so it is testable
+// headless (tests/package_test.matrix).
+
+import "src/core/config.matrix" as config;
+
+public const QUIT_FLAG = "tray.quit";
+public const SHOW_FLAG = "tray.show";
+public const LOCK_FILE = "instance.lock";
+public const TRAY_SCRIPT = "tools/tray.ps1";
+
+fn is_windows() -> bool {
+    let os = "";
+    try { os = os_name(); } catch (_e) { os = ""; }
+    return os == "windows";
+}
+
+public fn flag_path(home: string, name: string) -> string {
+    if home == null or home.trim() == "" { return ""; }
+    return path_join(home, name);
+}
+
+public fn quit_flag_path(home: string) -> string {
+    return flag_path(home, QUIT_FLAG);
+}
+
+public fn show_flag_path(home: string) -> string {
+    return flag_path(home, SHOW_FLAG);
+}
+
+public fn lock_path(home: string) -> string {
+    return flag_path(home, LOCK_FILE);
+}
+
+// Removes stale flag files. Called when this launch owns the data home so a
+// crash in the middle of a quit can never quit the next run.
+public fn clear_flags(home: string) {
+    if home == null or home.trim() == "" { return null; }
+    try { file_delete(path_join(home, QUIT_FLAG)); } catch (_e) { }
+    try { file_delete(path_join(home, SHOW_FLAG)); } catch (_e) { }
+    return null;
+}
+
+// before_close: true when the tray asked for a real quit (tray.quit exists).
+// The flag is consumed either way so it cannot leak into the next close.
+public fn consume_quit(home: string) -> bool {
+    let p = quit_flag_path(home);
+    if p == "" { return false; }
+    let there = false;
+    try { there = file_exists(p); } catch (_e) { there = false; }
+    if not there { return false; }
+    try { file_delete(p); } catch (_e) { }
+    return true;
+}
+
+// ---- single instance -------------------------------------------------------
+
+// pid stored in instance.lock, or 0 when missing / unreadable.
+public fn read_lock(home: string) -> int {
+    let p = lock_path(home);
+    if p == "" { return 0; }
+    let raw = "";
+    try {
+        let r = read_file(p);
+        if r.is_ok() { raw = string(r.unwrap()); }
+    } catch (_e) { raw = ""; }
+    let s = raw.trim();
+    if s == "" { return 0; }
+    let pid = 0;
+    try { pid = int(s); } catch (_e) { pid = 0; }
+    if pid < 0 { return 0; }
+    return pid;
+}
+
+public fn write_lock(home: string, pid: int) -> bool {
+    let p = lock_path(home);
+    if p == "" or pid <= 0 { return false; }
+    try {
+        let r = write_file_atomic(p, string(pid));
+        return r.is_ok();
+    } catch (_e) {
+        return false;
+    }
+}
+
+public fn release_lock(home: string) {
+    let p = lock_path(home);
+    if p == "" { return null; }
+    try { file_delete(p); } catch (_e) { }
+    return null;
+}
+
+// True when pid belongs to a live YConnect node (the runtime child that owns
+// the window, or the launcher). tasklist runs only while a lock file exists,
+// so a normal start pays nothing for this.
+public fn pid_alive(pid: int) -> bool {
+    if pid <= 0 { return false; }
+    let r = exec_capture("tasklist.exe", ["/FI", "PID eq " + string(pid), "/FO", "CSV", "/NH"], null);
+    if r.is_err() { return false; }
+    let out = "";
+    try { out = string(r.unwrap()["stdout"]).lower(); } catch (_e) { return false; }
+    return out.contains("\"spid3r.exe\"") or out.contains("\"yconnect.exe\"");
+}
+
+// One node per data home. When another live node owns it, ask that node to
+// show its window (tray.show) and return false: the caller exits before it
+// touches ports, the store or the GUI. Stale locks (dead pid) are taken over.
+public fn claim_instance(home: string, pid: int) -> bool {
+    if home == null or home.trim() == "" { return true; }
+    let owner = read_lock(home);
+    if owner > 0 and owner != pid {
+        let alive = false;
+        try { alive = pid_alive(owner); } catch (_e) { alive = false; }
+        if alive {
+            try { write_file_atomic(path_join(home, SHOW_FLAG), "show"); } catch (_e) { }
+            return false;
+        }
+    }
+    clear_flags(home);
+    write_lock(home, pid);
+    return true;
+}
+
+// ---- tray menu Quit --------------------------------------------------------
+//
+// The helper cannot close the window itself: the runtime ignores an external
+// WM_CLOSE, and gui_close() is only honoured on the window thread. So the
+// helper writes tray.quit and this loop turns it into the normal app.quit
+// invoke: gui_send("tray.quit") -> app.js -> invoke("app.quit") ->
+// handle_app_quit -> gui_close() on the window thread -> before_close sees
+// quitting -> clean exit.
+// True while a tray.quit request is pending. The flag is left in place for
+// the helper (it times the quit out and clears the flag itself when the app
+// exits or is stopped); before_close still consumes it on the WM_CLOSE path.
+public fn quit_requested(home: string) -> bool {
+    let p = quit_flag_path(home);
+    if p == "" { return false; }
+    let there = false;
+    try { there = file_exists(p); } catch (_e) { there = false; }
+    return there;
+}
+
+// Watcher: true when the tray menu asked to quit. Flips ctx["quitting"] so
+// the before_close guard lets the close through even when the UI half (the
+// app.quit invoke) is slow or the webview is not answering.
+public fn take_quit(ctx: map) -> bool {
+    let home = "";
+    if ctx != null and ctx.has("home") and ctx["home"] != null { home = string(ctx["home"]); }
+    if not quit_requested(home) { return false; }
+    if ctx != null { ctx["quitting"] = true; }
+    return true;
+}
+
+public fn watch_loop(ctx: map) {
+    let home = "";
+    if ctx != null and ctx.has("home") and ctx["home"] != null { home = string(ctx["home"]); }
+    if home.trim() == "" { return null; }
+    let sent = false;
+    while not ctx["stop"] {
+        if not sent {
+            let asked = false;
+            try { asked = take_quit(ctx); } catch (_e) { asked = false; }
+            if asked {
+                sent = true;
+                try { gui_send("tray.quit", map("reason", "tray")); } catch (_e) { }
+            }
+        }
+        sleep_ms(250);
+    }
+    return null;
+}
+
+// ---- helper process --------------------------------------------------------
+
+// Fixed argv for the tray helper (no shell string, ever).
+public fn helper_argv(script: string, pid: int, home: string, icon: string) -> list {
+    return [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-WindowStyle", "Hidden", "-STA",
+        "-File", script,
+        "-AppPid", string(pid),
+        "-DataHome", home,
+        "-Icon", icon
+    ];
+}
+
+// Starts tools/tray.ps1 next to the running window. Real node only (preview /
+// dry-run and non-Windows runs return ok:false and stay window-only).
+// proc_spawn (not spawn_process): the helper lives as long as the app, and
+// spawn_process would block main() until it exits (no window would ever show).
+public fn start(ctx: map) -> map {
+    if ctx == null or not ctx.has("db") or ctx["db"] == null {
+        return map("ok", false, "reason", "preview");
+    }
+    if not is_windows() { return map("ok", false, "reason", "unsupported"); }
+    let home = "";
+    if ctx.has("home") and ctx["home"] != null { home = string(ctx["home"]); }
+    if home.trim() == "" { return map("ok", false, "reason", "no_home"); }
+    let script = config.resolve_asset(TRAY_SCRIPT);
+    let found = false;
+    try { found = file_exists(script); } catch (_e) { found = false; }
+    if not found { return map("ok", false, "reason", "missing_script"); }
+    let icon = config.resolve_asset("ui/desktop/icon.ico");
+    let pid = 0;
+    try { pid = int(os_pid()); } catch (_e) { pid = 0; }
+    if pid <= 0 { return map("ok", false, "reason", "no_pid"); }
+    let r = proc_spawn("powershell.exe", helper_argv(script, pid, home, icon), map("hidden", true));
+    if r.is_err() {
+        return map("ok", false, "reason", "spawn_failed", "detail", string(r.unwrap_err()));
+    }
+    // The handle is deliberately dropped: the helper watches this pid and
+    // disposes its icon when the app exits. Killing it instead would leave a
+    // ghost icon in the notification area until the next mouse hover.
+    return map("ok", true, "pid", pid, "script", script, "home", home);
+}

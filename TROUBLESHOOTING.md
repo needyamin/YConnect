@@ -39,16 +39,28 @@ checkout or portable folder has no registered exe to point at; run
 Check the entry:
 `reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v YConnect`
 It should read `"C:\Users\<you>\AppData\Local\Programs\YConnect\YConnect.exe" --minimized`.
-The app starts minimized in the taskbar — look there, not on the desktop.
-If you moved the install folder, toggle the setting off and on again.
+The app starts hidden in the Windows system tray (notification area) — click
+the YConnect icon to open the window. If you moved the install folder, toggle
+the setting off and on again.
 
 **Closing the window did not quit YConnect**
-By default the close button minimizes to the taskbar and keeps the node
-running. Use **Settings → Quit YConnect**, or turn off **Close button
-minimizes to the taskbar**.
+By default the close button hides the window in the system tray and keeps the
+node running. Click the tray icon to bring the window back, use **Quit
+YConnect** in the tray menu (or **Settings → Quit YConnect**), or turn off
+**Close button minimizes to the system tray**.
 
 **The app was started with `--minimized` but I cannot find the window**
-It is minimized in the taskbar. Click the taskbar button.
+It is hidden in the system tray. Click the YConnect icon in the notification
+area (Windows 11 may keep new icons under the ^ chevron).
+
+**Starting YConnect again does nothing visible**
+The running copy is brought to the front and the second launch exits. If the
+window does not appear, click the tray icon or end `YConnect.exe` in Task
+Manager and start it again.
+
+**Quit YConnect in the tray menu closed the icon but the app was slow to exit**
+The tray helper stops the node itself 10 seconds after a tray quit if the
+window has not closed, and releases the single-instance lock.
 
 ## Certificates
 

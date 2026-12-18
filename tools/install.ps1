@@ -26,7 +26,7 @@ if (-not $Source) {
 if (-not $Dir) { $Dir = Join-Path $env:LOCALAPPDATA "Programs\YConnect" }
 $dataDir = Join-Path $env:LOCALAPPDATA "YConnect"
 
-$required = @("YConnect.exe", "index.html", "ui\desktop\index.html", "ui\mobile\index.html", "tools\make-cert.ps1", "tools\firewall.ps1", "bin\yconnect-input.exe")
+$required = @("YConnect.exe", "index.html", "ui\desktop\index.html", "ui\mobile\index.html", "tools\make-cert.ps1", "tools\firewall.ps1", "tools\tray.ps1", "bin\yconnect-input.exe")
 foreach ($rel in $required) {
   if (-not (Test-Path (Join-Path $Source $rel))) { throw ("Package is incomplete: missing " + $rel + " in " + $Source) }
 }
