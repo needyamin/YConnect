@@ -35,6 +35,8 @@ Unicode true
 !define APP_NAME "YConnect"
 !define APP_EXE "YConnect.exe"
 !define APP_URL "https://github.com/needyamin/YConnect"
+!define APP_PUBLISHER "ANSNEW TECH."
+!define APP_COPYRIGHT "Copyright (c) 2026 ANSNEW TECH. MIT license"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\YConnect"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define ICON_FILE "..\ui\desktop\icon.ico"
@@ -54,8 +56,8 @@ VIAddVersionKey "ProductName" "YConnect"
 VIAddVersionKey "FileDescription" "YConnect installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "CompanyName" "YConnect"
-VIAddVersionKey "LegalCopyright" "MIT license"
+VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
+VIAddVersionKey "LegalCopyright" "${APP_COPYRIGHT}"
 VIAddVersionKey "OriginalFilename" "YConnect-${VERSION}-setup-win-x64.exe"
 
 ; ---------------------------------------------------------------- MUI ----
@@ -133,7 +135,7 @@ Section "YConnect (required)" SecMain
   ${GetSize} "$INSTDIR" "/S=0:K" $0 $1 $2
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "${APP_NAME}"
+  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "${APP_PUBLISHER}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE},0"
   WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

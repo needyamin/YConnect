@@ -137,6 +137,12 @@ Invoke-Step "build YConnect.exe" {
     --icon $iconPath --product-name "YConnect" --version $Version | Out-Null
 }
 if (-not (Test-Path $exe)) { throw "Build did not produce $exe" }
+# spid3r's version resource has no CompanyName / LegalCopyright; Windows shows
+# "Company" on the exe Details tab, so stamp the publisher (preserving the
+# runtime + bytecode overlay that spid3r appends after the PE image).
+$infoScript = Join-Path $root "tools\set-exe-info.ps1"
+Write-Host "== stamp YConnect.exe publisher (ANSNEW TECH.)"
+& $infoScript -Path $exe -Company "ANSNEW TECH." -Copyright "Copyright (c) 2026 ANSNEW TECH. MIT license"
 
 # 5. Ship the files the node reads from disk beside the exe.
 Copy-Item (Join-Path $root "ui\desktop\index.html") (Join-Path $appDir "index.html") -Force

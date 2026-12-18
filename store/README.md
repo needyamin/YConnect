@@ -42,6 +42,12 @@ reserved product:
 The publisher `CN=087A9974-75CB-44FC-B893-8D3999E5E5E5` is the same Partner
 Center account that publishes Spid3r (`ANSNEWTECH.Spid3r`).
 
+The same display name, **ANSNEW TECH.**, is used outside the Store package:/nthe NSIS installer's `CompanyName` version key and its Apps & Features
+`Publisher` value (`tools\installer.nsi`), the `CompanyName` and
+`LegalCopyright` of `YConnect.exe` (stamped by `tools\set-exe-info.ps1`
+after `spid3r build`, preserving the runtime/bytecode overlay), and the
+**Publisher** row in the app's Settings → About this node.
+
 ## Files
 
 | Path | What it is |

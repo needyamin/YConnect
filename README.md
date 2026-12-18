@@ -121,6 +121,13 @@ The MSIX is built by `tools\build.ps1` and by CI, and attached to the release
 by `.github/workflows/windows-release.yml` (see
 [Microsoft Store (MSIX)](#microsoft-store-msix)).
 
+Every Windows artifact identifies the publisher as **ANSNEW TECH.**: the NSIS
+installer's version info (`CompanyName`) and its **Apps & Features → Publisher**
+entry, the `CompanyName` / `LegalCopyright` of `YConnect.exe` (stamped by
+`tools\set-exe-info.ps1` during the build), the Store manifest
+(`PublisherDisplayName`) and the in-app **Settings → About this node →
+Publisher** row.
+
 ### Option A — NSIS installer (recommended)
 
 1. Download `YConnect-0.1.0-setup-win-x64.exe` and verify it against

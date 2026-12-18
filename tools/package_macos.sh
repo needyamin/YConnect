@@ -75,7 +75,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSHumanReadableCopyright</key><string>MIT license</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 ANSNEW TECH. MIT license</string>
 </dict>
 </plist>
 PLIST

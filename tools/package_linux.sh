@@ -126,7 +126,7 @@ Section: net
 Priority: optional
 Architecture: $DEBARCH
 Installed-Size: $SIZE_KB
-Maintainer: YConnect <noreply@users.noreply.github.com>
+Maintainer: ANSNEW TECH. <noreply@users.noreply.github.com>
 Homepage: https://github.com/needyamin/YConnect
 Description: Private LAN mesh for files, remote control, and power
  YConnect links a Windows desktop and a phone directly on the local network:

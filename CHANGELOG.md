@@ -38,6 +38,17 @@ power between a Windows PC and a phone on the same network.
   the site footer, README and `store/README.md` (Partner Center privacy policy
   URL); `package_test` asserts the key claims.
 
+- **Publisher is ANSNEW TECH. everywhere**: the NSIS installer now writes
+  `CompanyName` = `ANSNEW TECH.` in its version info and `Publisher` =
+  `ANSNEW TECH.` in the Apps & Features entry (previously `YConnect`), and
+  `YConnect.exe` gets `CompanyName` / `LegalCopyright` stamped by the new
+  `tools\set-exe-info.ps1` step in `tools\build.ps1` (spid3r's version
+  resource has no company field; the script rebuilds the `VS_VERSIONINFO`
+  strings and re-appends the runtime/bytecode overlay so the single-file exe
+  keeps working). Settings → About this node now shows a **Publisher** row,
+  and the macOS `Info.plist` copyright and Linux `.deb` Maintainer carry
+  ANSNEW TECH. too — matching the Store manifest `PublisherDisplayName`.
+
 - **Trusted LAN mode is on by default**: a fresh install (or any data folder
   where the setting was never toggled) starts the plain-WebSocket listener on
   47802, so phone and desktop-browser remote control work out of the box.

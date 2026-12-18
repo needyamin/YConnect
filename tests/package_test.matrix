@@ -1051,6 +1051,40 @@ fn main() -> int {
         assert(store_doc.contains("Privacy policy URL"), "store README records the Partner Center privacy policy URL");
     });
 
+    ts.case("Publisher identity: ANSNEW TECH. in installer, exe stamp, About UI and platform metadata", fn(ctx) {
+        let nsi = read_file("tools/installer.nsi").unwrap();
+        assert(nsi.contains("!define APP_PUBLISHER \"ANSNEW TECH.\""), "installer defines the publisher");
+        let p1 = nsi.split("VIAddVersionKey \"CompanyName\" \"");
+        assert(len(p1) == 2 && p1[1].starts_with("$") && p1[1].contains("APP_PUBLISHER}"), "installer CompanyName is the publisher");
+        let p2 = nsi.split("VIAddVersionKey \"LegalCopyright\" \"");
+        assert(len(p2) == 2 && p2[1].starts_with("$") && p2[1].contains("APP_COPYRIGHT}"), "installer copyright uses the shared define");
+        assert(nsi.contains("!define APP_COPYRIGHT \"Copyright (c) 2026 ANSNEW TECH. MIT license\""), "installer copyright names ANSNEW TECH.");
+        let p3 = nsi.split("\"Publisher\" \"");
+        assert(len(p3) == 2 && p3[1].starts_with("$") && p3[1].contains("APP_PUBLISHER}"), "Apps & Features Publisher is the publisher");
+        assert(not nsi.contains("\"Publisher\" \"YConnect\""), "Apps & Features Publisher is not YConnect");
+        assert(not nsi.contains("VIAddVersionKey \"CompanyName\" \"YConnect\""), "installer CompanyName is not YConnect");
+        // exe version-resource stamp: script exists, keeps the spid3r overlay, build calls it.
+        assert(file_exists("tools/set-exe-info.ps1"), "exe info script exists");
+        let stamp = read_file("tools/set-exe-info.ps1").unwrap();
+        for want in ["ANSNEW TECH.", "CompanyName", "LegalCopyright", "UpdateResource", "PeImageEnd", "overlay", "VS_VERSION_INFO", "StringFileInfo"] {
+            assert(stamp.contains(want), "set-exe-info.ps1 mentions " + want);
+        }
+        let build = read_file("tools/build.ps1").unwrap();
+        assert(build.contains("tools\\set-exe-info.ps1"), "build.ps1 calls set-exe-info.ps1");
+        assert(build.contains("-Company \"ANSNEW TECH.\""), "build.ps1 passes the publisher");
+        // In-app About row.
+        let js = read_file("ui/desktop/app.js").unwrap();
+        assert(js.contains("'<div class=\"kv\"><span>Publisher</span><b>ANSNEW TECH.</b></div>'"), "About this node shows the Publisher row");
+        // Other platform metadata.
+        assert(read_file("tools/package_macos.sh").unwrap().contains("Copyright (c) 2026 ANSNEW TECH. MIT license"), "macOS Info.plist copyright");
+        assert(read_file("tools/package_linux.sh").unwrap().contains("Maintainer: ANSNEW TECH. <noreply@users.noreply.github.com>"), "Linux deb Maintainer");
+        // Docs and Store notes describe the same publisher.
+        assert(read_file("README.md").unwrap().contains("identifies the publisher as **ANSNEW TECH.**"), "README states the publisher");
+        let store_doc = read_file("store/README.md").unwrap();
+        assert(store_doc.contains("Apps & Features") && store_doc.contains("set-exe-info.ps1"), "store README explains the publisher stamping");
+        assert(read_file("docs/documents.html").unwrap().contains("Publisher ANSNEW TECH."), "landing footer shows the publisher");
+    });
+
     let a = tf.done();
     let b = ti.done();
     let c1 = ta.done();

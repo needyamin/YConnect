@@ -935,6 +935,7 @@
       '<div class="set-card">' +
       '<div class="set-row" style="display:block"><h5 style="margin-bottom:8px">About this node</h5>' +
       '<div class="kv"><span>Version</span><b>' + esc(st.version) + '</b></div>' +
+      '<div class="kv"><span>Publisher</span><b>ANSNEW TECH.</b></div>' +
       '<div class="kv"><span>System</span><b>' + esc(osLabel(st.os)) + ' · ' + esc(st.hostname) + '</b></div>' +
       '<div class="kv"><span>LAN address</span><b>' + esc(st.ip) + '</b></div>' +
       '<div class="kv"><span>Control (TLS)</span><b>wss://:' + '47800' + ' · ' + ((st.gateway && st.gateway.wss) ? 'listening' : 'off') + '</b></div>' +
