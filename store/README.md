@@ -67,11 +67,13 @@ Python for the tile generator. `tools\build.ps1 -NoMsix` skips the package.
 
 On every push to `main` (and on pull requests / manual runs) GitHub Actions
 runs the same `tools\build.ps1` on `windows-latest` — installing the Spid3r
-toolchain from its GitHub release, building `bin\yconnect-input.exe` from
-`src/adapters/input_agent.matrix`, running all test suites and producing
-`YConnect-<version>-x64.msix`. The MSIX is uploaded as the
-`yconnect-windows-x64` workflow artifact. When a GitHub release is published,
-the workflow also uploads `YConnect-<version>-x64.msix`,
+toolchain from its GitHub release, copying `sqlite3.dll` next to `spid3r.exe`
+(the Spid3r installer does not ship it; the workflow uses Python's bundled
+`DLLs\sqlite3.dll`, falling back to sqlite.org's precompiled win-x64 DLL zip),
+building `bin\yconnect-input.exe` from `src/adapters/input_agent.matrix`,
+running all test suites and producing `YConnect-<version>-x64.msix`. The MSIX
+is uploaded as the `yconnect-windows-x64` workflow artifact. When a GitHub
+release is published, the workflow also uploads `YConnect-<version>-x64.msix`,
 `YConnect-<version>-setup-win-x64.exe`, `YConnect-<version>-portable-win-x64.zip`
 and `SHA256SUMS.txt` to that release with `gh release upload --clobber`.
 

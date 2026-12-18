@@ -353,10 +353,11 @@ copy with `-PfxPath`/`-PfxPassword`).
 
 CI: `.github/workflows/windows-release.yml` runs the same build on
 `windows-latest` for every push to `main`, pull request and manual run
-(installing the Spid3r toolchain from its GitHub release and building
-`bin\yconnect-input.exe` from `src/adapters/input_agent.matrix` first),
-uploads `yconnect-windows-x64` (MSIX, setup, zip, `SHA256SUMS.txt`), and
-attaches those files to a GitHub release when it is published.
+(installing the Spid3r toolchain from its GitHub release, copying
+`sqlite3.dll` next to `spid3r.exe` — the Spid3r installer does not ship it —
+and building `bin\yconnect-input.exe` from `src/adapters/input_agent.matrix`
+first), uploads `yconnect-windows-x64` (MSIX, setup, zip, `SHA256SUMS.txt`),
+and attaches those files to a GitHub release when it is published.
 
 Dev run without building: `spid3r gui src/main.matrix --html ui/desktop/index.html`
 (or add `--dry-run` for the sandboxed preview context, which needs no disk,
