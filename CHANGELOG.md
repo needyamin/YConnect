@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 — 2026-12-18
+
+First release. YConnect is a private LAN mesh for files, remote control, and
+power between a Windows PC and a phone on the same network.
 
 ### Features
 
@@ -61,11 +64,6 @@
 - Settings wording follows the platform: **Close button minimizes to the
   system tray** on Windows, taskbar elsewhere.
 
-## 0.1.0 — 2026-12-17
-
-First release. YConnect is a private LAN mesh for files, remote control, and
-power between a Windows PC and a phone on the same network.
-
 ### Highlights
 
 - **Files**: send and receive folders/files over TLS bulk transfer (47801)
@@ -101,8 +99,10 @@ power between a Windows PC and a phone on the same network.
 - `tools\build.ps1` also builds the NSIS installer (`tools\installer.nsi`,
   helpers in `tools\nsis\`) when `makensis.exe` is on the machine, and adds it
   to `SHA256SUMS.txt`.
-- GitHub release `v0.1.0` carries the setup exe, the portable zip and
-  `SHA256SUMS.txt`.
+- GitHub release `v0.1.0` carries the setup exe, the portable zip, the
+  Microsoft Store MSIX (`YConnect-0.1.0-x64.msix`) and `SHA256SUMS.txt`;
+  `.github/workflows/windows-release.yml` rebuilds and attaches them on every
+  published release.
 - `tools/package_linux.sh` (AppImage + .deb) and `tools/package_macos.sh`
   (.app + .dmg) are provided for Linux/macOS hosts; syntax-checked only, not
   executed on those platforms yet.

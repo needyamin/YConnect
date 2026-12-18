@@ -108,17 +108,18 @@ you press **Allow this device**.
 ## Install
 
 The [v0.1.0 GitHub release](https://github.com/needyamin/YConnect/releases/tag/v0.1.0)
-carries three Windows x64 files (checksums in `SHA256SUMS.txt`):
+carries four Windows x64 files (checksums in `SHA256SUMS.txt`):
 
 | File | What it is |
 |------|------------|
 | `YConnect-0.1.0-setup-win-x64.exe` | NSIS installer — per-user, no admin (recommended) |
 | `YConnect-0.1.0-portable-win-x64.zip` | Portable folder + `install.ps1` / `uninstall.ps1` scripts |
 | `YConnect-0.1.0-win-x64\YConnect.exe` | Single executable (inside the portable zip) |
+| `YConnect-0.1.0-x64.msix` | Microsoft Store package — full-trust, unsigned (the Store signs it) |
 
-A fourth file, `YConnect-0.1.0-x64.msix`, is the Microsoft Store package — it
-is built by `tools\build.ps1` and by CI, and attached to releases published
-from now on (see [Microsoft Store (MSIX)](#microsoft-store-msix)).
+The MSIX is built by `tools\build.ps1` and by CI, and attached to the release
+by `.github/workflows/windows-release.yml` (see
+[Microsoft Store (MSIX)](#microsoft-store-msix)).
 
 ### Option A — NSIS installer (recommended)
 
