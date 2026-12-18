@@ -82,12 +82,22 @@ Write-Host ("spid3r: " + $spidr)
 Write-Host ("version: " + $Version)
 
 # 1. Type-check (and tests unless -SkipTests)
-Invoke-Step "check src" { & $spidr check src | Out-Null }
+Write-Host "== check src"
+$chkOut = & $spidr check src
+if ($LASTEXITCODE -ne 0) {
+  $chkOut | ForEach-Object { Write-Host $_ }
+  throw ("Step failed (check src): exit " + $LASTEXITCODE)
+}
 if (-not $SkipTests) {
   foreach ($t in @("desktop_test", "package_test", "screen_guard_test", "remote_guard_test", "pwa_api_test", "smoke_test")) {
     Write-Host ("== tests/" + $t)
-    & $spidr run ("tests/" + $t + ".matrix") | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw ("Test suite failed: " + $t) }
+    $testOut = & $spidr run ("tests/" + $t + ".matrix")
+    $testCode = $LASTEXITCODE
+    if ($testCode -ne 0) {
+      # Show the failing assertions (the log is the only place CI can see them).
+      $testOut | ForEach-Object { Write-Host $_ }
+      throw ("Test suite failed: " + $t + " (exit " + $testCode + ")")
+    }
   }
 }
 
