@@ -1117,6 +1117,21 @@
       }
     });
   }
+  function copyPairCaLink() {
+    if (!pairIsOpen() || !S.pair.win || !S.pair.win.ca_url) { return; }
+    var url = String(S.pair.win.ca_url);
+    copyText(url).then(function (ok) {
+      if (ok) {
+        var btn = $('pairCaBtn');
+        if (btn) { btn.innerHTML = ic('i-check') + ' Copied'; }
+        toast('Certificate link copied — open it on the phone or other PC once', 'ok');
+      } else {
+        var inp = $('pairCaUrl');
+        if (inp) { inp.focus(); inp.select(); }
+        toast('Could not copy automatically — the link is selected, press Ctrl+C', 'err');
+      }
+    });
+  }
 
   function modalPair() {
     var p = S.pair;
@@ -1134,6 +1149,20 @@
     var codeText = (open && p.win && p.win.code) ? formatCode(p.win.code) : '— — —';
     var linkUrl = (open && p.win && p.win.url) ? String(p.win.url) : '';
     var baseUrl = (open && p.win && p.win.ip && p.win.ui_port) ? ('http://' + p.win.ip + ':' + p.win.ui_port + '/') : '';
+    var httpsUrl = (open && p.win && p.win.https_url) ? String(p.win.https_url) : '';
+    var caUrl = (open && p.win && p.win.ca_url) ? String(p.win.ca_url) : '';
+    var httpsNote = '';
+    if (linkUrl && p.win && p.win.https_on && httpsUrl) {
+      if (linkUrl.indexOf('https://') === 0 && caUrl) {
+        httpsNote = '<div class="pair-link-row" style="margin-top:6px">' +
+            '<input class="pair-link-url" id="pairCaUrl" type="text" readonly spellcheck="false" value="' + esc(caUrl) + '" aria-label="Certificate download link">' +
+            '<button class="btn ghost sm" id="pairCaBtn" type="button" data-action="pair-copy-ca">' + ic('i-shield') + ' Copy CA link</button>' +
+          '</div>' +
+          '<p class="pair-link-note"><b>HTTPS is active</b> (port ' + esc(p.win.https_port || 47881) + '). This PC already trusts the YConnect Local CA; a phone or another PC installs it once from the link above to open the https link with no browser warning.</p>';
+      } else if (linkUrl.indexOf('https://') !== 0) {
+        httpsNote = '<p class="pair-link-note">HTTPS is listening on port ' + esc(p.win.https_port || 47881) + ', but no trusted certificate is set up yet — links use HTTP until <code>tools\\https-cert.ps1</code> runs.</p>';
+      }
+    }
     var linkHtml = linkUrl
       ? '<div class="pair-link" id="pairLink">' +
           '<label for="pairLinkUrl">No phone? Copy this link into any browser on the same network</label>' +
@@ -1141,6 +1170,7 @@
             '<input class="pair-link-url" id="pairLinkUrl" type="text" readonly spellcheck="false" value="' + esc(linkUrl) + '" aria-label="Pairing link">' +
             '<button class="btn ghost sm" id="pairCopyBtn" type="button" data-action="pair-copy-link">' + ic('i-link') + ' Copy link</button>' +
           '</div>' +
+          httpsNote +
           '<p class="pair-link-note">Opens the same YConnect page in Chrome, Edge, Safari or Firefox on a PC, tablet or phone on this Wi-Fi. Remote control needs <b>Trusted LAN</b> mode, which is on by default. Or type ' + esc(baseUrl || 'the PC address') + ' and enter the code above.</p>' +
         '</div>'
       : '';
@@ -1821,6 +1851,10 @@
     var tlText = 'off';
     if (net.trusted_lan) { tlText = (net.gateway && net.gateway.ws) ? ('listening on :' + (st.ws_port || 47802)) : ('on, but :' + (st.ws_port || 47802) + ' is not listening'); }
     var uiText = (net.gateway && net.gateway.pwa) ? ('listening on :' + (st.ui_port || 47880)) : 'not listening';
+    var httpsText = 'not listening';
+    if (net.gateway && net.gateway.https) {
+      httpsText = 'listening on :' + (st.https_port || 47881) + (st.https_trusted ? ' · local CA trusted' : ' · self-signed');
+    }
     var fixBtn = net.fixable ? '<button class="btn dark sm" type="button" data-action="network-fix"' + (S.net.busy ? ' disabled' : '') + '>' + ic('i-shield') + ' ' + (S.net.busy ? 'Waiting for approval…' : 'Fix connection') + '</button>' : '';
     var msg = S.net.msg ? '<p class="msg ' + (S.net.ok ? 'ok' : 'err') + '" style="margin:8px 0 0">' + esc(S.net.msg) + '</p>' : '';
     return '<div class="set-card">' +
@@ -1830,6 +1864,7 @@
       '<div class="kv"><span>Windows Firewall</span><b>' + esc(fwText) + '</b></div>' +
       '<div class="kv"><span>Trusted LAN (:47802)</span><b>' + esc(tlText) + '</b></div>' +
       '<div class="kv"><span>Phone UI (:47880)</span><b>' + esc(uiText) + '</b></div>' +
+      '<div class="kv"><span>Phone UI HTTPS (:47881)</span><b>' + esc(httpsText) + '</b></div>' +
       netCallout(false) + msg +
       '<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">' +
       '<button class="btn ghost sm" type="button" data-action="network-check"' + (S.net.busy ? ' disabled' : '') + '>' + ic('i-shield') + ' Re-check</button>' + fixBtn +
@@ -1957,6 +1992,9 @@
         break;
       case 'pair-copy-link':
         copyPairLink();
+        break;
+      case 'pair-copy-ca':
+        copyPairCaLink();
         break;
 
       case 'send-files':

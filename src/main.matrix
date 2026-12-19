@@ -37,6 +37,49 @@ fn bootstrap_cert(ctx: map) -> bool {
     return code == 0;
 }
 
+// Browser-trusted HTTPS certificate (tools/https-cert.ps1): a local CA signs
+// the server certificate for every LAN IP, and the CA is trusted for the
+// current Windows user, so https://<pc>:47881 and wss://<pc>:47800 open with
+// no browser warning. Only runs when the certificate is missing or the LAN IP
+// changed; failures leave the self-signed server.p12 fallback in place.
+fn https_cert_needed(ctx: map) -> bool {
+    let dir = string(ctx["certs_dir"]);
+    if not file_exists(path_join(dir, "https.p12")) { return true; }
+    if not file_exists(path_join(dir, "https.pass.txt")) { return true; }
+    let marker = path_join(dir, "https.lan.txt");
+    if not file_exists(marker) { return true; }
+    let mr = read_file(marker);
+    if mr.is_err() { return true; }
+    let saved = string(mr.unwrap()).trim();
+    let ip = "";
+    if ctx.has("ip") and ctx["ip"] != null { ip = string(ctx["ip"]); }
+    if ip != "" and saved != "" and saved != ip { return true; }
+    return false;
+}
+
+fn bootstrap_https_cert(ctx: map) -> bool {
+    if not firewall.windows_only() { return false; }
+    let script = config.resolve_asset("tools/https-cert.ps1");
+    let found = false;
+    try { found = file_exists(script); } catch (_e) { found = false; }
+    if not found { return false; }
+    let argv = [
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+        "-OutDir", string(ctx["certs_dir"])
+    ];
+    let ip = "";
+    if ctx.has("ip") and ctx["ip"] != null { ip = string(ctx["ip"]); }
+    if ip != "" {
+        argv.push("-LanIp");
+        argv.push(ip);
+    }
+    let r = exec_capture("powershell.exe", argv, null);
+    if r.is_err() { return false; }
+    let code = -1;
+    try { code = int(r.unwrap()["code"]); } catch (_e) { code = -1; }
+    return code == 0;
+}
+
 // Syncs the Windows Firewall rules with the stored settings on boot (base
 // rules always, 47802 only while Trusted LAN is on) and caches the LAN
 // reachability diagnostics. Runs for portable copies too, not only installed
@@ -77,6 +120,12 @@ fn boot_ctx() -> map {
             }
         } catch (_e) { }
 
+        // Browser-trusted HTTPS certificate before the TLS listeners start so
+        // both wss://:47800 and the HTTPS UI (:47881) use the CA-signed leaf.
+        try {
+            if https_cert_needed(ctx) { bootstrap_https_cert(ctx); }
+        } catch (_e) { }
+
         // TLS transport identity (PKCS#12). Missing certs must not crash the
         // node: first run tries tools/make-cert.ps1 once, and if that fails the
         // GUI shows a "generate certificate" banner instead.
@@ -110,6 +159,22 @@ fn boot_ctx() -> map {
         if pwa.start_pwa_server(ctx) {
             ctx["gateway"]["pwa"] = true;
         }
+
+        // HTTPS twin of the phone UI (:47881). With a browser-trusted cert in
+        // data/certs/https.p12 (tools/https-cert.ps1) the pairing link becomes
+        // https:// and the control socket wss://, so browsers need no approval.
+        try {
+            let hh = path_join(string(ctx["certs_dir"]), "https_host.txt");
+            if file_exists(hh) {
+                let hr = read_file(hh);
+                if hr.is_ok() { ctx["https_host"] = string(hr.unwrap()).trim(); }
+            }
+        } catch (_e) { }
+        try {
+            if pwa.start_https_server(ctx) {
+                ctx["gateway"]["https"] = true;
+            }
+        } catch (_e) { }
 
         // Windows: keep the firewall rules in step with the settings (private
         // profile only) and probe the network profile / listeners. Runs after

@@ -131,9 +131,11 @@ HTTP by design in 0.1.0 — see gaps).
 
 ## Known gaps in 0.1.0
 
-1. **Phone UI is plain HTTP.** The PWA shell, upload and download API on
-   :47880 are unencrypted. TLS for the PWA (trusted certificate + HTTPS) is
-   the next planned step.
+1. **Phone UI still listens on plain HTTP.** :47880 stays available for
+   compatibility, while the HTTPS twin on :47881 serves the same PWA/API with
+   a certificate signed by the YConnect Local CA (`tools\https-cert.ps1`);
+   the PC trusts that CA automatically and other devices install
+   `yconnect-ca.cer` once. HTTPS pages use `wss://` for control.
 2. **HTTP bearer tokens live 30 days** in memory (cleared on restart,
    revoked with the device). They are not hashed at rest because they never
    reach disk.
@@ -146,7 +148,7 @@ HTTP by design in 0.1.0 — see gaps).
    cannot add them; the app surfaces `needs_admin` with the exact commands.
    Installing to `%LOCALAPPDATA%` does not need admin.
 5. **No code signing.** Windows SmartScreen may warn on first run.
-6. **Self-signed TLS certificate.** Phones that cannot trust it must use
-   Trusted LAN mode or the 6-digit code path; the phone UI does not pin the
-   certificate in a browser tab.
+6. **Local-CA TLS certificate.** Without installing `yconnect-ca.cer` on a
+   device, browsers show a warning for the HTTPS link (or reject `wss://`);
+   use the CA download link once per device, or fall back to Trusted LAN mode.
 7. **macOS remote control and screen view** are hidden (not implemented).

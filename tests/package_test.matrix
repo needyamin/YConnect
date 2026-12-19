@@ -59,7 +59,11 @@ fn fake_netsh(c: map, log: list, present: map) {
         if verb == "show" {
             let nm = argv_rule_name(argv);
             if present.has(nm) {
-                let txt = "Rule Name: " + nm + "\nEnabled: Yes\nProfiles: " + string(present[nm]) + "\nProtocol: TCP\nLocalPort: 47800-47801\n";
+                let port = "47800-47801";
+                for r in firewall.rules(true) {
+                    if string(r["name"]) == nm { port = string(r["port"]); }
+                }
+                let txt = "Rule Name: " + nm + "\nEnabled: Yes\nProfiles: " + string(present[nm]) + "\nProtocol: TCP\nLocalPort: " + port + "\n";
                 return map("ok", true, "code", 0, "stdout", txt, "stderr", "");
             }
             return map("ok", false, "code", 1, "stdout", "No rules match the specified criteria.", "stderr", "");
@@ -96,7 +100,7 @@ fn main() -> int {
         assert_eq(string(base[0]["protocol"]), "TCP");
         assert_eq(string(base[0]["port"]), "47800-47801");
         assert_eq(string(base[1]["name"]), firewall.RULE_UI);
-        assert_eq(string(base[1]["port"]), "47880");
+        assert_eq(string(base[1]["port"]), "47880-47881");
         assert_eq(string(base[2]["name"]), firewall.RULE_DISCOVERY);
         assert_eq(string(base[2]["protocol"]), "UDP");
         assert_eq(string(base[2]["port"]), "47810");
@@ -197,11 +201,40 @@ fn main() -> int {
         assert(by[firewall.RULE_UI]["present"] == true, "ui present");
         assert(by[firewall.RULE_UI]["private_only"] == false, "ui is public: not private-only");
         assert(by[firewall.RULE_UI]["profiles"] == "Public", "ui profile parsed");
+        assert(by[firewall.RULE_UI]["port_ok"] == true, "ui covers 47880-47881");
         assert(by[firewall.RULE_TRUSTED_LAN]["present"] == false, "trusted lan absent");
         assert(st["base_present"] == true, "all three base rules present");
         assert(st["trusted_lan_present"] == false, "trusted lan not present");
         assert(st["all_present"] == false, "all_present requires 47802 too");
         assert(st["needs_admin"] == false, "no elevation error");
+        c["db"].close();
+    });
+
+    ti.case("status flags a rule with a stale port range (pre-HTTPS 47880 only)", fn(ctx) {
+        if not is_windows() {
+            return tc_skip("status is Windows-only");
+        }
+        let c = actions.make_ctx(path_join(ctx["dir"], "fwstale"));
+        c["firewall_exec"] = fn(argv) {
+            let verb = string(argv[2]);
+            if verb == "show" {
+                let nm = argv_rule_name(argv);
+                let port = "47800-47801";
+                if nm == firewall.RULE_UI { port = "47880"; }
+                if nm == firewall.RULE_DISCOVERY { port = "47810"; }
+                if nm == firewall.RULE_TRUSTED_LAN { port = "47802"; }
+                let txt = "Rule Name: " + nm + "\nEnabled: Yes\nProfiles: Private\nProtocol: TCP\nLocalPort: " + port + "\n";
+                return map("ok", true, "code", 0, "stdout", txt, "stderr", "");
+            }
+            return ok_exec();
+        };
+        let st = firewall.status(c);
+        assert_eq(st["base_present"], false, "stale UI rule no longer counts as covering 47881");
+        let by = map();
+        for r in st["rules"] { by[string(r["name"])] = r; }
+        assert(by[firewall.RULE_UI]["present"] == true, "rule row still reported present");
+        assert(by[firewall.RULE_UI]["port_ok"] == false, "stale port flagged");
+        assert(by[firewall.RULE_CONTROL]["port_ok"] == true, "control port still matches");
         c["db"].close();
     });
 
@@ -1086,6 +1119,36 @@ fn main() -> int {
         assert(read_file("docs/documents.html").unwrap().contains("Publisher ANSNEW TECH."), "landing footer shows the publisher");
     });
 
+    ts.case("HTTPS certificate tool: shipped in build/install/MSIX and exports a leaf-only identity", fn(ctx) {
+        assert(file_exists("tools/https-cert.ps1"), "https-cert.ps1 exists");
+        let sc = read_file("tools/https-cert.ps1").unwrap();
+        for want in [
+            "YConnect Local CA", "yconnect-ca.cer", "yconnect-ca.pem",
+            "X509ContentType]::Pfx", "Export-LeafPfx", "certutil.exe -user -addstore -f Root",
+            "-NoInstallCa", "https.lan.txt", "2.5.29.17", "1.3.6.1.5.5.7.3.1"
+        ] {
+            assert(sc.contains(want), "https-cert.ps1 mentions " + want);
+        }
+        assert(not sc.contains("Export-PfxCertificate -Cert"), "does not use Export-PfxCertificate (which embeds the CA)");
+        assert(read_file("tools/build.ps1").unwrap().contains("https-cert.ps1"), "build.ps1 ships https-cert.ps1");
+        assert(read_file("tools/install.ps1").unwrap().contains("tools\\https-cert.ps1"), "install.ps1 requires https-cert.ps1");
+        assert(read_file("tools/msix.ps1").unwrap().contains("tools\\https-cert.ps1"), "msix.ps1 requires https-cert.ps1");
+        // The node bootstraps the certificate and trusts it before TLS starts.
+        let main = read_file("src/main.matrix").unwrap();
+        assert(main.contains("bootstrap_https_cert") && main.contains("https_cert_needed"), "startup wires the HTTPS certificate bootstrap");
+        // Both TLS listeners and the HTTPS UI use the CA-signed identity.
+        assert(read_file("src/node/gateway.matrix").unwrap().contains("https.p12"), "gateway prefers https.p12");
+        assert(read_file("src/node/bulk.matrix").unwrap().contains("https.p12"), "bulk listener prefers https.p12");
+        // Firewall UI rule covers both 47880 and 47881 everywhere.
+        assert(read_file("tools/firewall.ps1").unwrap().contains("47880-47881"), "firewall.ps1 covers HTTPS port");
+        assert(read_file("tools/fix-network.ps1").unwrap().contains("47880-47881"), "fix-network.ps1 covers HTTPS port");
+        // Client wiring: mobile offers the secure link + CA download; desktop pair modal shows the CA link.
+        let mjs = read_file("ui/mobile/app.js").unwrap();
+        assert(mjs.contains("https_trusted") && mjs.contains("yconnect-ca.cer"), "mobile client handles HTTPS trust and CA install");
+        let djs = read_file("ui/desktop/app.js").unwrap();
+        assert(djs.contains("pair-copy-ca") && djs.contains("Copy CA link"), "desktop pair modal exposes the CA link");
+    });
+
     // ---- network diagnostics (Public profile / missing rules) --------------
 
     let tn = test_suite("network diagnostics");
@@ -1160,7 +1223,11 @@ fn main() -> int {
             if string(argv[2]) == "show" {
                 if state["rules"] == true {
                     let nm = argv_rule_name(argv);
-                    let txt = "Rule Name: " + nm + "\nEnabled: Yes\nProfiles: Private\nProtocol: TCP\nLocalPort: 47802\n";
+                    let port = "47800-47801";
+                    for r in firewall.rules(true) {
+                        if string(r["name"]) == nm { port = string(r["port"]); }
+                    }
+                    let txt = "Rule Name: " + nm + "\nEnabled: Yes\nProfiles: Private\nProtocol: TCP\nLocalPort: " + port + "\n";
                     return map("ok", true, "code", 0, "stdout", txt, "stderr", "");
                 }
                 return map("ok", false, "code", 1, "stdout", "No rules match the specified criteria.", "stderr", "");

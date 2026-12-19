@@ -394,14 +394,30 @@ public fn bulk_accept_loop(ctx: map, listener) {
 
 public fn start_bulk_listener(ctx: map) -> bool {
     let dir = ctx["certs_dir"];
-    let p12 = path_join(dir, "server.p12");
-    let pass_path = path_join(dir, "pass.txt");
+    let server_p12 = path_join(dir, "server.p12");
+    let server_pass = path_join(dir, "pass.txt");
+    let p12 = server_p12;
+    let pass_path = server_pass;
+    // Same identity as the control gateway: prefer the CA-signed https.p12
+    // when present, fall back to the self-signed server.p12.
+    let tp12 = path_join(dir, "https.p12");
+    let tpass = path_join(dir, "https.pass.txt");
+    if file_exists(tp12) and file_exists(tpass) {
+        p12 = tp12;
+        pass_path = tpass;
+    }
     if not file_exists(p12) or not file_exists(pass_path) { return false; }
     let pr = read_file(pass_path);
     if pr.is_err() { return false; }
     let port = BULK_PORT;
     if ctx.has("bulk_port") { port = int(ctx["bulk_port"]); }
     let l = tls_listen(p12, pr.unwrap(), "0.0.0.0:" + string(port));
+    if l.is_err() and p12 != server_p12 {
+        if not file_exists(server_p12) or not file_exists(server_pass) { return false; }
+        let pr2 = read_file(server_pass);
+        if pr2.is_err() { return false; }
+        l = tls_listen(server_p12, pr2.unwrap(), "0.0.0.0:" + string(port));
+    }
     if l.is_err() { return false; }
     let listener = l.unwrap();
     ctx["bulk_listener"] = listener;

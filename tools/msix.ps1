@@ -161,6 +161,7 @@ try {
     "ui\mobile\index.html",
     "ui\mobile\app.js",
     "tools\make-cert.ps1",
+    "tools\https-cert.ps1",
     "tools\firewall.ps1",
     "tools\fix-network.ps1",
     "tools\tray.ps1",

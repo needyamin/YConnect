@@ -21,6 +21,11 @@ import "src/node/store.matrix" as store;
 import "src/node/transfer.matrix" as transfer;
 
 public const PWA_PORT = 47880;
+public const HTTPS_PORT = 47881;
+// Public certificate of the local CA that signed data/certs/https.p12. Clients
+// install it once to trust https://<pc>:47881 and wss://<pc>:47800 without any
+// browser warning. Only the certificate is served, never a key.
+public const CA_FILE = "yconnect-ca.cer";
 public const MAX_BODY_BYTES = 6291456;
 public const HTTP_TOKEN_TTL_MS = 2592000000;
 
@@ -476,11 +481,25 @@ fn route_api(ctx: map, conn, method: string, path: string, query: map, req: map)
             let gw = ctx["gateway"];
             if gw.has("wss") { wss_up = gw["wss"] == true; }
         }
+        let https_on = false;
+        let https_trusted = false;
+        let https_port = 47881;
+        let https_host = "";
+        let ca_url = "";
+        if ctx.has("https_on") and ctx["https_on"] == true { https_on = true; }
+        if ctx.has("https_trusted") and ctx["https_trusted"] == true { https_trusted = true; }
+        if ctx.has("https_port") and ctx["https_port"] != null { https_port = int(ctx["https_port"]); }
+        if ctx.has("https_host") and ctx["https_host"] != null { https_host = string(ctx["https_host"]); }
+        if ctx.has("certs_dir") and ctx["certs_dir"] != null and file_exists(path_join(string(ctx["certs_dir"]), CA_FILE)) {
+            ca_url = "/" + CA_FILE;
+        }
         send_json(conn, 200, map(
             "ok", true, "name", name, "trusted_lan", trusted,
             "pairing_open", pair_open,
             "dest_name", basename(string(ctx["dest_root"])),
             "ws_port", ctx["ws_port"], "wss_port", wss_port, "wss_up", wss_up,
+            "https_on", https_on, "https_trusted", https_trusted, "https_port", https_port,
+            "https_host", https_host, "ca_url", ca_url,
             "ui_port", ctx["ui_port"], "version", "0.1.0", "proto", 1
         ));
         return null;
@@ -506,6 +525,25 @@ fn route_api(ctx: map, conn, method: string, path: string, query: map, req: map)
     return null;
 }
 
+fn serve_ca(ctx: map, conn) {
+    let p = path_join(string(ctx["certs_dir"]), CA_FILE);
+    if not file_exists(p) {
+        send_text(conn, 404, "No local CA has been created on this PC. Run tools\\https-cert.ps1 first.");
+        return null;
+    }
+    let br = read_file_bytes(p, 65536);
+    if br.is_err() { send_text(conn, 404, "Not found"); return null; }
+    try {
+        http_write_response(conn, 200, map(
+            "Content-Type", "application/x-x509-ca-cert",
+            "Content-Disposition", "attachment; filename=\"" + CA_FILE + "\"",
+            "Cache-Control", "no-store",
+            "X-Content-Type-Options", "nosniff"
+        ), br.unwrap());
+    } catch (_e) { }
+    return null;
+}
+
 fn route(ctx: map, conn, req: map) {
     let method = string(req["method"]).upper();
     let path = string(req["path"]);
@@ -516,6 +554,7 @@ fn route(ctx: map, conn, req: map) {
         send_text(conn, 405, "Method not allowed");
         return null;
     }
+    if path == "/" + CA_FILE { return serve_ca(ctx, conn); }
     let asset = static_asset(path);
     if asset == null {
         send_text(conn, 404, "Not found");
@@ -597,9 +636,80 @@ public fn stop_pwa_server(ctx: map) -> bool {
     ctx["pwa_stop"] = true;
     let waited = 0;
     while waited < 2000 {
-        if not ctx.has("pwa_listener") or ctx["pwa_listener"] == null { break; }
+        let plain_up = ctx.has("pwa_listener") and ctx["pwa_listener"] != null;
+        let tls_up = ctx.has("https_listener") and ctx["https_listener"] != null;
+        if not plain_up and not tls_up { break; }
         sleep_ms(50);
         waited = waited + 50;
     }
-    return not ctx.has("pwa_listener") or ctx["pwa_listener"] == null;
+    let plain_up = ctx.has("pwa_listener") and ctx["pwa_listener"] != null;
+    let tls_up = ctx.has("https_listener") and ctx["https_listener"] != null;
+    return not plain_up and not tls_up;
+}
+
+fn https_accept_loop(ctx: map, listener) {
+    while not ctx["stop"] and not ctx["pwa_stop"] {
+        let r = tls_accept(listener, 400);
+        if r == null { continue; }
+        if r.is_ok() {
+            let stream = r.unwrap();
+            spawn fn() {
+                handle_http(ctx, stream);
+                return null;
+            };
+        } else {
+            // A browser that rejects the certificate aborts the handshake; that
+            // is normal, just keep accepting.
+            sleep_ms(20);
+        }
+    }
+    ctx["https_listener"] = null;
+    ctx["https_on"] = false;
+    try { tcp_close(listener); } catch (_e) { }
+    return null;
+}
+
+// Serves the same PWA over HTTPS (default :47881) so browsers get a secure
+// context (service worker, wss://, no mixed-content or HTTPS-only blocking).
+// Certificate: data/certs/https.p12 (+ https.pass.txt) when present — signed by
+// the local CA from tools/https-cert.ps1 or imported from a public CA — else the
+// built-in self-signed server.p12 (works, but browsers warn once).
+public fn start_https_server(ctx: map) -> bool {
+    if ctx.has("https_listener") and ctx["https_listener"] != null { return true; }
+    let dir = string(ctx["certs_dir"]);
+    let server_p12 = path_join(dir, "server.p12");
+    let server_pass = path_join(dir, "pass.txt");
+    let p12 = path_join(dir, "https.p12");
+    let pass_path = path_join(dir, "https.pass.txt");
+    let trusted = file_exists(p12) and file_exists(pass_path);
+    if not trusted {
+        p12 = server_p12;
+        pass_path = server_pass;
+    }
+    if not file_exists(p12) or not file_exists(pass_path) { return false; }
+    let pr = read_file(pass_path);
+    if pr.is_err() { return false; }
+    let port = HTTPS_PORT;
+    if ctx.has("https_port") and ctx["https_port"] != null { port = int(ctx["https_port"]); }
+    let l = tls_listen(p12, string(pr.unwrap()).trim(), "0.0.0.0:" + string(port));
+    if l.is_err() and trusted {
+        // Broken/unreadable CA-signed identity: fall back to the self-signed
+        // server.p12 instead of dropping HTTPS entirely.
+        trusted = false;
+        if not file_exists(server_p12) or not file_exists(server_pass) { return false; }
+        let pr2 = read_file(server_pass);
+        if pr2.is_err() { return false; }
+        l = tls_listen(server_p12, string(pr2.unwrap()).trim(), "0.0.0.0:" + string(port));
+    }
+    if l.is_err() { return false; }
+    let listener = l.unwrap();
+    ctx["https_listener"] = listener;
+    ctx["https_on"] = true;
+    ctx["https_trusted"] = trusted;
+    ctx["pwa_stop"] = false;
+    spawn fn() {
+        https_accept_loop(ctx, listener);
+        return null;
+    };
+    return true;
 }

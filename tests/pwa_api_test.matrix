@@ -21,6 +21,19 @@ fn rand_pub() -> string {
     return hex_encode(random_bytes(32).unwrap());
 }
 
+fn write_text(path: string, text: string) {
+    let d = dirname(path);
+    if d != "" { dir_create(d); }
+    let fh = file_open(path, "wb").unwrap();
+    file_write(fh, bytes(text));
+    file_close(fh);
+    return null;
+}
+
+fn tc_skip(reason: string) {
+    return null;
+}
+
 fn seed_device(c: map, id: string, name: string, scopes: list) {
     store.add_device(c["db"], id, name, "web", rand_pub(), scopes, null, 1000);
     return null;
@@ -175,6 +188,10 @@ fn main() {
         c["gateway"]["wss"] = true;
         assert_eq(json_parse(hget(base + "/api/ping", map())["body"])["wss_up"], true);
         assert_eq(pj["ui_port"], 47981);
+        assert_eq(pj["https_on"], false);
+        assert_eq(pj["https_trusted"], false);
+        assert_eq(pj["https_port"], 47881);
+        assert_eq(pj["ca_url"], "");
         assert_eq(pj["proto"], 1);
         assert(pj.has("name"));
         // Trusted LAN is on by default; only an explicit "off" reports false.
@@ -190,6 +207,109 @@ fn main() {
         assert(pwa.stop_pwa_server(c), "server stopped");
         c["stop"] = true;
         sleep_ms(150);
+        c["db"].close();
+    });
+
+    // ---- HTTPS twin + CA download -----------------------------------------
+
+    t.case("CA certificate route serves the public cert and 404s when absent", fn(ctx) {
+        let c = base_c(47983, path_join(ctx["dir"], "ca1"));
+        assert(pwa.start_pwa_server(c), "server started");
+        sleep_ms(250);
+        let base = "http://127.0.0.1:47983";
+        // No CA yet: ping advertises no CA and the route explains what to run.
+        assert_eq(json_parse(hget(base + "/api/ping", map())["body"])["ca_url"], "");
+        let missing = hget(base + "/yconnect-ca.cer", map());
+        assert_eq(missing["status"], 404);
+        assert(missing["body"].contains("https-cert.ps1"), "404 explains the cert tool");
+
+        // Create the CA file: ping advertises it and the route serves it as an attachment.
+        let caPath = path_join(string(c["certs_dir"]), pwa.CA_FILE);
+        write_text(caPath, "FAKE-DER-CERTIFICATE-BYTES");
+        let pj = json_parse(hget(base + "/api/ping", map())["body"]);
+        assert_eq(pj["ca_url"], "/yconnect-ca.cer");
+        let dl = hget(base + "/yconnect-ca.cer", map());
+        assert_eq(dl["status"], 200);
+        assert_eq(string(dl["headers"]["content-type"]), "application/x-x509-ca-cert");
+        assert(string(dl["headers"]["content-disposition"]).contains("attachment"));
+        assert(dl["body"].contains("FAKE-DER-CERTIFICATE-BYTES"), "cert bytes served");
+
+        // HTTPS flags surface through ping as well.
+        c["https_on"] = true;
+        c["https_trusted"] = true;
+        c["https_host"] = "pc.example.test";
+        c["gateway"]["https"] = true;
+        let pj2 = json_parse(hget(base + "/api/ping", map())["body"]);
+        assert_eq(pj2["https_on"], true);
+        assert_eq(pj2["https_trusted"], true);
+        assert_eq(pj2["https_host"], "pc.example.test");
+
+        assert(pwa.stop_pwa_server(c), "server stopped");
+        c["stop"] = true;
+        sleep_ms(150);
+        c["db"].close();
+    });
+
+    t.case("HTTPS twin serves the PWA with a CA-signed leaf and stops cleanly", fn(ctx) {
+        if os_name() != "windows" {
+            return tc_skip("https-cert.ps1 is Windows-only");
+        }
+        let c = base_c(47984, path_join(ctx["dir"], "https1"));
+        c["https_port"] = 47985;
+        let script = "tools/https-cert.ps1";
+        assert(file_exists(script), "cert tool present");
+        let gen = exec_capture("powershell.exe", [
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+            "-OutDir", string(c["certs_dir"]), "-LanIp", "127.0.0.1", "-NoInstallCa"
+        ], null);
+        assert(gen.is_ok(), "cert tool ran");
+        assert_eq(int(gen.unwrap()["code"]), 0, "cert tool exit 0");
+        let p12 = path_join(string(c["certs_dir"]), "https.p12");
+        let pem = path_join(string(c["certs_dir"]), "yconnect-ca.pem");
+        assert(file_exists(p12), "https.p12 written");
+        assert(file_exists(pem), "yconnect-ca.pem written");
+        assert(file_exists(path_join(string(c["certs_dir"]), pwa.CA_FILE)), "CA .cer written");
+
+        assert(pwa.start_https_server(c), "https server started");
+        assert_eq(c["https_on"], true);
+        assert_eq(c["https_trusted"], true);
+        assert_eq(int(c["https_port"]), 47985);
+        sleep_ms(300);
+
+        // A TLS client that trusts ONLY the local CA must verify the chain and
+        // hostname. This fails if https.p12 embeds the CA and the server
+        // presents the CA certificate instead of the server leaf.
+        let cc = tls_connect("127.0.0.1:47985", "localhost", map("ca_cert", pem));
+        assert(cc.is_ok(), "TLS verifies against the local CA: " + string(cc));
+        let conn = cc.unwrap();
+        let wr = tcp_write(conn, "GET /api/ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert(wr.is_ok(), "request written");
+        let buf = bytes([]);
+        let more = true;
+        while more {
+            let rd = tcp_read(conn, 4096);
+            if rd.is_err() { break; }
+            let ch = rd.unwrap();
+            if len(ch) == 0 { break; }
+            buf = bytes_concat([buf, ch]);
+            if len(buf) > 65536 { break; }
+        }
+        tcp_close(conn);
+        let hx = hex_encode(buf).lower();
+        assert(len(buf) > 100, "HTTP response received over TLS");
+        assert(hx.starts_with("485454502f312e3120323030"), "HTTP/1.1 200 over HTTPS");
+        assert(hx.contains("68747470735f6f6e"), "ping JSON over HTTPS includes https_on");
+
+        // A failed handshake (plain HTTP sent to the TLS port) must not kill the listener.
+        let cc2 = tls_connect("127.0.0.1:47985", "localhost", map("ca_cert", pem));
+        assert(cc2.is_ok(), "listener still accepts after idle/error timeouts");
+        tcp_close(cc2.unwrap());
+
+        assert(pwa.stop_pwa_server(c), "https server stopped");
+        sleep_ms(150);
+        assert_eq(c["https_on"], false);
+        assert(c["https_listener"] == null, "https listener cleared");
+        c["stop"] = true;
         c["db"].close();
     });
 

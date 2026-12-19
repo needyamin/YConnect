@@ -7,6 +7,23 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **Trusted HTTPS for the phone UI and control socket**: the phone PWA/API is
+  now also served over HTTPS on port 47881 (`src/node/pwa_api.matrix`) using a
+  certificate signed by a private "YConnect Local CA". `tools\https-cert.ps1`
+  creates/reuses the CA and a leaf certificate covering every LAN IP, the host
+  name and localhost, exports a leaf-only `https.p12` (fixing the TLS listener
+  presenting the CA certificate instead of the leaf), trusts the CA for the
+  current Windows user silently (no browser warning), and can import a public
+  CA PFX instead. Startup bootstraps the certificate automatically (and again
+  when the LAN IP changes), and the TLS gateway (:47800) and bulk listener
+  (:47801) share the same identity with a self-signed fallback. `pair.open`
+  now emits `https_url`, `http_url`, `ca_url` and prefers the HTTPS link when
+  trusted; the PWA offers a secure-link + CA-install banner and dials `wss://`
+  on https pages; the desktop pairing modal shows the CA link and connection
+  health reports the HTTPS listener. The UI firewall rule now covers
+  47880-47881 and stale port ranges are flagged for repair. `https-cert.ps1`
+  ships in the portable, installer and MSIX builds.
+
 - **Microsoft Store MSIX package**: `tools\build.ps1` now also produces
   `dist\YConnect-0.1.0-x64.msix` through `tools\msix.ps1` (Windows SDK
   `makeappx.exe`), built from `store\AppxManifest.xml.in` and the Store tiles

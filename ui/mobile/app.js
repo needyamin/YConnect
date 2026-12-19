@@ -194,6 +194,7 @@
     id: null,
     pc: null,
     pendingPair: null,
+    startLinkHash: null,
     pairConnecting: false,
     pairSent: false,
     pairFailed: null,
@@ -301,9 +302,27 @@
       $('bnPair').onclick = function () { showScreen('pair'); };
       return;
     }
-    if (S.ping && S.ping.trusted_lan === false && !S.wsOpen) {
+    var onHttps = location.protocol === 'https:';
+    var httpsReady = !onHttps && S.ping && S.ping.https_on && S.ping.https_trusted;
+    if (!onHttps && S.ping && S.ping.trusted_lan === false && !S.wsOpen && !httpsReady) {
       b.hidden = false; b.className = 'banner';
       b.innerHTML = '<span>Trusted LAN mode is OFF on the PC (plain WS port 47802 closed). Enable it in YConnect Settings to connect over the browser.</span>';
+      return;
+    }
+    // Plain-http page but the PC serves a browser-trusted HTTPS twin: offer it,
+    // because https pages use wss:// (no ws:// stalls, no mixed-content blocks).
+    if (httpsReady && !S.wsOpen) {
+      var hh = S.ping.https_host || location.hostname;
+      var hu = 'https://' + hh + ':' + (S.ping.https_port || 47881) + '/';
+      // Keep a pairing link alive across the http -> https switch (the hash is
+      // consumed on load, so rebuild it from the stored original fragment).
+      if (S.startLinkHash && (S.pendingPair || S.pairFailed)) hu += S.startLinkHash;
+      var ca = S.ping.ca_url || '/yconnect-ca.cer';
+      var caHtml = (S.ping.ca_url || onHttps) ? '<a href="' + esc(ca) + '" style="font-weight:600;text-decoration:underline;color:inherit">Install certificate</a>' : '';
+      b.hidden = false; b.className = 'banner';
+      b.innerHTML = '<span>A secure HTTPS version of this page is available (no browser warning once the certificate is installed).</span>' +
+        (caHtml ? caHtml + ' <span>·</span> ' : '') +
+        '<a href="' + esc(hu) + '" style="font-weight:600;text-decoration:underline;color:inherit">Open secure link</a>';
       return;
     }
     b.hidden = true;
@@ -1574,6 +1593,9 @@
     if (reason) return reason;
     var host = (target && target.host) || '';
     var port = (target && target.port) || 47802;
+    if (target && target.scheme === 'wss' && location.protocol === 'https:') {
+      return 'Could not open wss://' + host + ':' + port + '. Make sure YConnect is running, the Windows Firewall rule covers port ' + port + ', and that this device trusts the PC\'s certificate (install ' + location.origin + '/yconnect-ca.cer once, or open https://' + host + ':' + port + ' and accept it).';
+    }
     if (target && target.scheme === 'wss') {
       return 'Could not open wss://' + host + ':' + port + ' — the browser is probably rejecting the PC\'s self-signed certificate. Open https://' + host + ':' + port + ' once, click Advanced → Proceed, then try again. Or open this pairing link in Microsoft Edge.';
     }
@@ -1635,6 +1657,23 @@
     if (!target || !target.host) { setConn('offline'); return; }
     var port = target.port || 47802;
     var isPair = !!S.pendingPair;
+    // An https:// page may only open wss:// (anything else is blocked as mixed
+    // content), and the certificate is valid for the name the page was loaded
+    // from, so always dial that host on the TLS gateway port.
+    var securePage = location.protocol === 'https:';
+    var dialHost = target.host;
+    if (securePage) {
+      dialHost = location.hostname || target.host;
+      port = parseInt(S.ping && S.ping.wss_port, 10) || (target.scheme === 'wss' ? parseInt(target.port, 10) : 0) || 47800;
+      if (isPair) { target.scheme = 'wss'; target.host = dialHost; target.port = port; }
+      else {
+        // Keep the saved device target on the TLS gateway too, so a reload on
+        // the https origin reconnects over wss:// without waiting for /api/ping.
+        var changedTarget = (target.scheme !== 'wss' || target.host !== dialHost || target.port !== port);
+        target.scheme = 'wss'; target.host = dialHost; target.port = port;
+        if (changedTarget) savePc();
+      }
+    }
     if (isPair) {
       S.pairConnecting = true;
       S.pairFailed = null;
@@ -1643,8 +1682,8 @@
     setConn(isPair ? 'pairing' : 'connecting');
     if (isPair) renderPair();
     var gen = ++S.wsGen;
-    var scheme = target.scheme === 'wss' ? 'wss' : 'ws';
-    var url = scheme + '://' + target.host + ':' + port;
+    var scheme = (securePage || target.scheme === 'wss') ? 'wss' : 'ws';
+    var url = scheme + '://' + dialHost + ':' + port;
     S.wsScheme = scheme;
     var ws;
     try { ws = new WebSocket(url); } catch (e) {
@@ -1657,7 +1696,7 @@
       S.wsConnectTimer = setTimeout(function () {
         if (gen !== S.wsGen || S.wsOpen) return;
         dropSocket();
-        failPairConnect(target, 'Timed out connecting to ' + scheme + '://' + target.host + ':' + port + '. Windows Firewall may be blocking port ' + port + ', or the PC network profile is set to Public.');
+        failPairConnect(target, 'Timed out connecting to ' + scheme + '://' + dialHost + ':' + port + '. Windows Firewall may be blocking port ' + port + ', or the PC network profile is set to Public.');
       }, 6000);
     }
     ws.onopen = function () {
@@ -2433,16 +2472,22 @@
       if (i > 0) q[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
     });
     if (!q.pair && !q.code) return null;
+    S.startLinkHash = h;
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { }
-    // The page is served by the PC itself (http://<pc-ip>:47880/), so the
-    // browser's own hostname is the address that definitely reached it. The
-    // host= query value can be stale (virtual adapter or an old DHCP lease).
+    // The page is served by the PC itself (http://<pc-ip>:47880/ or
+    // https://<pc-ip>:47881/), so the browser's own hostname is the address
+    // that definitely reached it. The host= query value can be stale (virtual
+    // adapter or an old DHCP lease).
+    var secure = location.protocol === 'https:';
+    var linkPort = parseInt(q.port, 10) || 47802;
+    if (secure) linkPort = parseInt(q.port, 10) || 47800;
     return {
       token: q.pair || '',
       code: q.code || '',
       host: location.hostname || q.host || '',
-      port: parseInt(q.port, 10) || 47802,
+      port: linkPort,
       pub: q.pub || '',
+      scheme: secure ? 'wss' : (linkPort === 47800 ? 'wss' : 'ws'),
       fromLink: true
     };
   }
@@ -2484,15 +2529,18 @@
       S.ping = j;
       if (j && j.dest_name) S.exp.rootName = String(j.dest_name);
       if ($('inHost') && !($('inHost').value)) $('inHost').value = location.hostname;
-      if ($('inPort') && j && j.ws_port) $('inPort').value = String(j.ws_port);
+      var defaultPort = (location.protocol === 'https:') ? (j && j.wss_port ? j.wss_port : 47800) : (j && j.ws_port ? j.ws_port : 47802);
+      if ($('inPort') && !($('inPort').value)) $('inPort').value = String(defaultPort);
       // Opened from a pairing link: the PC's own HTTP probe knows the port it
       // is actually listening on and the hostname the browser reached it by.
       if (S.pendingPair && S.pendingPair.fromLink && j) {
         var changed = false;
         var ph = location.hostname || '';
         if (ph && S.pendingPair.host !== ph) { S.pendingPair.host = ph; changed = true; }
-        var pws = parseInt(j.ws_port, 10) || 0;
+        var secureLink = location.protocol === 'https:';
+        var pws = parseInt(secureLink ? j.wss_port : j.ws_port, 10) || 0;
         if (pws && pws !== S.pendingPair.port && S.pendingPair.scheme !== 'wss') { S.pendingPair.port = pws; changed = true; }
+        if (secureLink && S.pendingPair.scheme !== 'wss') { S.pendingPair.scheme = 'wss'; S.pendingPair.port = pws || 47800; changed = true; }
         if ($('inHost')) $('inHost').value = S.pendingPair.host;
         if ($('inPort')) $('inPort').value = String(S.pendingPair.port);
         if (changed && !S.wsOpen && !S.pairSent) { connect(); }

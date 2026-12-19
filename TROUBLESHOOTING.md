@@ -125,9 +125,13 @@ on plain `ws://` (Edge, the phone, and TLS `wss://` are unaffected) — YConnect
 server sends the challenge immediately. The page now retries once over the PC's
 TLS gateway (`wss://<pc-ip>:47800`) automatically:
 - If that succeeds, pairing continues over the encrypted socket.
-- If the browser rejects the PC's self-signed certificate, the page tells you
-  to open `https://<pc-ip>:47800` once, click **Advanced → Proceed**, then pair
-  again — or simply open the same pairing link in **Microsoft Edge**.
+- If the browser rejects the PC's certificate, make sure the local CA is
+  trusted: on the PC run `tools\https-cert.ps1` (the app also does this on
+  startup, which trusts the CA for the current Windows user with no prompt).
+  On a phone or another PC install `http://<pc-ip>:47880/yconnect-ca.cer`
+  once, then open the `https://<pc-ip>:47881/` pairing link — no warning.
+  As a fallback you can still open `https://<pc-ip>:47800` once, click
+  **Advanced → Proceed**, then pair again, or use **Microsoft Edge**.
 
 To tell "the request never arrived" apart from "the browser got no frames",
 check `<data>\logs\gateway.log` on the PC: every accepted plain-WS connection
@@ -148,7 +152,8 @@ before sending anything.
 - The PC's LAN address is shown in Settings → About this node.
 
 **The QR scanner does not open the camera**
-Camera access needs HTTPS; the phone UI is plain HTTP on the LAN in 0.1.0.
+The phone UI is available over HTTPS (`https://<pc-ip>:47881/`) once the CA
+is installed, but the in-app QR camera scanner is not implemented yet.
 Type the 6-digit code shown on the PC instead.
 
 **Pairing says "Wrong pairing code"**

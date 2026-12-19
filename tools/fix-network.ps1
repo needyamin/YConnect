@@ -30,7 +30,7 @@ $ErrorActionPreference = "Continue"
 
 $Rules = @(
   @{ Name = "YConnect Control";     Protocol = "TCP"; Port = "47800-47801" },
-  @{ Name = "YConnect UI";          Protocol = "TCP"; Port = "47880" },
+  @{ Name = "YConnect UI";          Protocol = "TCP"; Port = "47880-47881" },
   @{ Name = "YConnect Discovery";   Protocol = "UDP"; Port = "47810" },
   @{ Name = "YConnect Trusted LAN"; Protocol = "TCP"; Port = "47802" }
 )

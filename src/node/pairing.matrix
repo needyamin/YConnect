@@ -76,6 +76,13 @@ public fn phone_url(ip: string, ui_port: int, ws_port: int, token: string, code:
         + "&host=" + ip + "&port=" + string(ws_port) + "&pub=" + pc_pub;
 }
 
+// Same link over https: the page is served on https_port and the control
+// socket is wss:// on the TLS gateway port (47800), so no mixed content.
+public fn phone_url_https(host: string, https_port: int, wss_port: int, token: string, code: string, pc_pub: string) -> string {
+    return "https://" + host + ":" + string(https_port) + "/#pair=" + token + "&code=" + code
+        + "&host=" + host + "&port=" + string(wss_port) + "&pub=" + pc_pub;
+}
+
 // ---- transcript ------------------------------------------------------------
 
 public fn transcript(token: string, pc_pub: string, phone_pub: string, code: string) -> string {

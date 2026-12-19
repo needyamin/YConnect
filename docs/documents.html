@@ -613,7 +613,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
         <div class="hero-meta">
           <div class="hm"><b>0</b><span>Cloud accounts, relays or telemetry</span></div>
           <div class="hm"><b>5</b><span>LAN ports, private firewall profile only</span></div>
-          <div class="hm"><b>28.1 MB</b><span>Single exe, Spid3r runtime bundled</span></div>
+          <div class="hm"><b>28.3 MB</b><span>Single exe, Spid3r runtime bundled</span></div>
           <div class="hm"><b>41 / 41</b><span>Security checklist items verified OK</span></div>
         </div>
       </div>
@@ -1111,6 +1111,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
               <tr><td class="port">47800</td><td>TCP</td><td>Control channel (TLS / WSS) — native shell, PC ↔ PC</td><td><span class="pill">YConnect Control (private)</span></td></tr>
               <tr><td class="port">47801</td><td>TCP</td><td>Bulk file transfer (TLS)</td><td><span class="pill">YConnect Control (private)</span></td></tr>
               <tr><td class="port">47880</td><td>TCP</td><td>Phone UI + HTTP upload / download API</td><td><span class="pill">YConnect UI (private)</span></td></tr>
+              <tr><td class="port">47881</td><td>TCP</td><td>Phone UI over HTTPS (local-CA certificate)</td><td><span class="pill">YConnect UI (private)</span></td></tr>
               <tr><td class="port">47810</td><td>UDP</td><td>Signed discovery beacons</td><td><span class="pill">YConnect Discovery (private)</span></td></tr>
               <tr><td class="port">47802</td><td>TCP</td><td>Plain-WS control — <b>on by default; only while Trusted LAN is on</b></td><td><span class="pill warn">YConnect Trusted LAN (private)</span></td></tr>
             </tbody>
@@ -1119,7 +1120,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
         <p class="table-note"><b>Outbound:</b> UDP 9 / 7 for Wake-on-LAN magic packets. No other ports. Every firewall rule is asserted to be <code>profile=private</code> — never public, never any.</p>
       </div>
       <div class="proto-grid">
-        <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><h3>Transport</h3><p>TLS on the control channel (47800) and bulk channel (47801). The phone UI and its API are plain HTTP on 47880 in 0.1.0.</p></div>
+        <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><h3>Transport</h3><p>TLS on the control channel (47800) and bulk channel (47801). The phone UI and its API are served on HTTP 47880 and HTTPS 47881 (certificate signed by the YConnect Local CA, trusted automatically on the PC and installed once on other devices).</p></div>
         <div class="proto rv d1"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg><h3>Identity</h3><p>An Ed25519 key pair per PC and per phone in <code>&lt;data&gt;\identity</code>; the TLS certificate is generated on first run by <code>tools\make-cert.ps1</code>.</p></div>
         <div class="proto rv"><svg class="ic" aria-hidden="true"><use href="#i-wifi"/></svg><h3>Discovery</h3><p>Signed UDP beacons on 47810. Tampered or foreign beacons are rejected; nothing is broadcast beyond the LAN.</p></div>
         <div class="proto rv d1"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><h3>Transfer engine</h3><p>Chunk digests, a root hash, atomic commit and resume checkpoints at 20 / 50 / 80%. Symlinks are never followed.</p></div>
@@ -1178,7 +1179,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
       </div>
     </div>
     <div class="gap-grid">
-      <div class="gap rv"><span class="gn">GAP 01</span><b>Plain HTTP phone UI</b><p>The PWA shell, upload and download API on :47880 are unencrypted. TLS with a trusted certificate is the next planned step.</p></div>
+      <div class="gap rv"><span class="gn">GAP 01</span><b>Plain HTTP still listens</b><p>The phone UI also listens on plain HTTP :47880 for compatibility; use the HTTPS twin on :47881 with the local CA installed for encrypted traffic.</p></div>
       <div class="gap rv d1"><span class="gn">GAP 02</span><b>30-day bearer tokens</b><p>HTTP tokens live in memory only — cleared on restart and revoked with the device — but are not hashed at rest because they never reach disk.</p></div>
       <div class="gap rv d2"><span class="gn">GAP 03</span><b>Trusted LAN is unencrypted</b><p>Plain WebSocket on 47802 is on by default for fresh installs; it is protected only by the private-profile firewall rule, paired-device keys and scoped RPCs, and can be turned off in Settings.</p></div>
       <div class="gap rv d3"><span class="gn">GAP 04</span><b>Firewall needs admin</b><p>A non-elevated session cannot add rules; the app reports <code>needs_admin</code> with the exact <code>netsh</code> commands to run.</p></div>
@@ -1197,29 +1198,29 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
 
     <div class="dl-grid" id="download">
       <article class="dl rv" style="grid-column:1/-1">
-        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg></span><div><h3>Microsoft Store package (MSIX)</h3><div class="dl-meta">YConnect-0.1.0-x64.msix · x64 · 28.9 MB · Store ID 9PFJSCDWZKQS · listing in draft</div></div></div>
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg></span><div><h3>Microsoft Store package (MSIX)</h3><div class="dl-meta">YConnect-0.1.0-x64.msix · x64 · 29.0 MB · Store ID 9PFJSCDWZKQS · listing in draft</div></div></div>
         <p>Full-trust MSIX for the Microsoft Store: package identity <code>ANSNEWTECH.YConnect</code>, publisher <b>ANSNEW TECH.</b> (<code>CN=087A9974-75CB-44FC-B893-8D3999E5E5E5</code>), PFN <code>ANSNEWTECH.YConnect_7gnedkmjvvvj0</code>. Built by <code>tools\build.ps1</code> with the Windows SDK <code>makeappx.exe</code> and by GitHub Actions on every push; the Store signs the package during certification. Data lives in the package's virtualized <code>%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect</code>.</p>
         <div class="hash"><code>ANSNEWTECH.YConnect · 9PFJSCDWZKQS</code><button type="button" class="copy" data-copy="ANSNEWTECH.YConnect">Copy</button></div>
-        <div class="hash"><code>dc50db7ae5e596ffab9b2819afb8821d9a77fb2ffd51c911adb0377a67568916</code><button type="button" class="copy" data-copy="dc50db7ae5e596ffab9b2819afb8821d9a77fb2ffd51c911adb0377a67568916">Copy</button></div>
+        <div class="hash"><code>f619ca47d77f335769e29b51d31fccd2380be37b2464b0b28f99754d828b855a</code><button type="button" class="copy" data-copy="f619ca47d77f335769e29b51d31fccd2380be37b2464b0b28f99754d828b855a">Copy</button></div>
         <a class="dl-link" href="https://github.com/needyamin/YConnect/releases/download/v0.1.0/YConnect-0.1.0-x64.msix" target="_blank" rel="noopener">Download the MSIX <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
         <a class="dl-link" href="../store/README.md" target="_blank" rel="noopener">Store identity, submission notes &amp; MSIX details <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </article>
       <article class="dl rv" style="grid-column:1/-1">
         <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></span><div><h3>Windows installer (NSIS)</h3><div class="dl-meta">YConnect-0.1.0-setup-win-x64.exe · 21.7 MB · per-user, no admin</div></div></div>
         <p>Double-click, pick <b>Install</b>, done. Installs to <code>%LOCALAPPDATA%\Programs\YConnect</code>, adds the Start Menu shortcut and an <b>Apps &amp; Features</b> entry, and offers optional desktop shortcut, Start with Windows and firewall rules (one UAC prompt). Uninstall from Settings → Apps. Silent: <code>/S</code>.</p>
-        <div class="hash"><code>0305639ad8b01dc6f649b9fb2f30114031834903387cfc9e91e3424bdf08272f</code><button type="button" class="copy" data-copy="0305639ad8b01dc6f649b9fb2f30114031834903387cfc9e91e3424bdf08272f">Copy</button></div>
+        <div class="hash"><code>98c740c76279e575038d3dc0c5840dbedba25e6cf7f0227d8551ddb8194354c1</code><button type="button" class="copy" data-copy="98c740c76279e575038d3dc0c5840dbedba25e6cf7f0227d8551ddb8194354c1">Copy</button></div>
         <a class="dl-link" href="https://github.com/needyamin/YConnect/releases/download/v0.1.0/YConnect-0.1.0-setup-win-x64.exe" target="_blank" rel="noopener">Download the installer <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </article>
       <article class="dl rv">
-        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg></span><div><h3>Portable zip</h3><div class="dl-meta">YConnect-0.1.0-portable-win-x64.zip · 28.7 MB</div></div></div>
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg></span><div><h3>Portable zip</h3><div class="dl-meta">YConnect-0.1.0-portable-win-x64.zip · 28.8 MB</div></div></div>
         <p>Extract anywhere, then run <code>install.ps1</code> for the per-user install or launch <code>YConnect.exe</code> straight from the folder.</p>
-        <div class="hash"><code>caf2e744b2ec0899d4b18e2c9d23b07af6453bda61ba278234c43cd7777c0e6e</code><button type="button" class="copy" data-copy="caf2e744b2ec0899d4b18e2c9d23b07af6453bda61ba278234c43cd7777c0e6e">Copy</button></div>
+        <div class="hash"><code>396c17954eb7b5df365f90cb2ab97944ee9269de5af5d0122fdb891a6514b700</code><button type="button" class="copy" data-copy="396c17954eb7b5df365f90cb2ab97944ee9269de5af5d0122fdb891a6514b700">Copy</button></div>
         <a class="dl-link" href="https://github.com/needyamin/YConnect/releases/download/v0.1.0/YConnect-0.1.0-portable-win-x64.zip" target="_blank" rel="noopener">Download the zip <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </article>
       <article class="dl rv d1">
-        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-cpu"/></svg></span><div><h3>Single executable</h3><div class="dl-meta">YConnect-0.1.0-win-x64/YConnect.exe · 28.1 MB</div></div></div>
+        <div class="dl-top"><span class="dl-ic"><svg class="ic" aria-hidden="true"><use href="#i-cpu"/></svg></span><div><h3>Single executable</h3><div class="dl-meta">YConnect-0.1.0-win-x64/YConnect.exe · 28.3 MB</div></div></div>
         <p>One file with the Spid3r 1.7.2 runtime bundled, the UI payload embedded and the app icon in its resources. Data lives in <code>.\data</code> next to it.</p>
-        <div class="hash"><code>5b7ba4481bb8f3a02a74a5ad1487a7f01e6a9da546edd67dd43af24a07cf6439</code><button type="button" class="copy" data-copy="5b7ba4481bb8f3a02a74a5ad1487a7f01e6a9da546edd67dd43af24a07cf6439">Copy</button></div>
+        <div class="hash"><code>27042679036bee2e537b21b9eef1387313e10bfd1a8297c679e8b46dc88e8dbf</code><button type="button" class="copy" data-copy="27042679036bee2e537b21b9eef1387313e10bfd1a8297c679e8b46dc88e8dbf">Copy</button></div>
         <a class="dl-link" href="https://github.com/needyamin/YConnect/releases/download/v0.1.0/YConnect-0.1.0-portable-win-x64.zip" target="_blank" rel="noopener">Inside the portable zip <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </article>
       <article class="dl rv d2">
@@ -1288,7 +1289,7 @@ YConnect.exe --minimized   :: start hidden in the system tray</code></div>
       </div>
       <div class="xcard rv d1">
         <h3><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>Windows Firewall</h3>
-        <p>Private-profile rules named <code>YConnect *</code>: Control (47800 + 47801), UI (47880), Discovery (47810) and Trusted LAN (47802, only while Trusted LAN is on).</p>
+        <p>Private-profile rules named <code>YConnect *</code>: Control (47800 + 47801), UI (47880 + 47881), Discovery (47810) and Trusted LAN (47802, only while Trusted LAN is on).</p>
         <ul>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Settings → Windows Firewall</b> has Check, Add rules and Remove, shows the exact <code>netsh</code> preview, and tells you when elevation is needed.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Scriptable too:</b> <code>tools\firewall.ps1 status | add [-NoTrustedLan] | remove</code>.</span></li>
@@ -1352,7 +1353,7 @@ YConnect.exe --minimized   :: start hidden in the system tray</code></div>
                 <td><b>Windows 10/11 x64</b></td>
                 <td><span class="pill ok">Yes — bundled exe</span></td>
                 <td><span class="pill ok">NSIS setup</span> + <code>install.ps1</code></td>
-                <td><span class="pill ok">Yes — HTTP :47880</span></td>
+                <td><span class="pill ok">Yes — HTTPS :47881</span></td>
                 <td><code>bin/yconnect-input.exe</code></td>
                 <td><code>tools/capture_worker.ps1</code></td>
               </tr>
@@ -1380,7 +1381,7 @@ YConnect.exe --minimized   :: start hidden in the system tray</code></div>
       <div class="limits rv d1">
         <h3><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>Known limitations (v0.1.0)</h3>
         <ul>
-          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Phone UI is plain HTTP</b> on the LAN — no installable HTTPS PWA or offline service worker yet. Camera QR scanning needs HTTPS, so type the 6-digit code on the phone.</span></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>HTTPS needs a one-time CA install on other devices</b> — open <code>http://&lt;pc-ip&gt;:47880/yconnect-ca.cer</code> once, then use <code>https://&lt;pc-ip&gt;:47881/</code>. The in-app QR scanner is not implemented, so type the 6-digit code on the phone.</span></li>
           <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>No access from outside the LAN:</b> no relay, no port forwarding, no cloud.</span></li>
           <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>The executable is not code-signed,</b> so SmartScreen may warn on first run — <i>More info → Run anyway</i>.</span></li>
           <li><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>Firewall rules need an elevated prompt;</b> the app reports this and shows the exact <code>netsh</code> commands when it cannot add them.</span></li>

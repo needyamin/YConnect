@@ -271,9 +271,12 @@ not been executed on a Linux or macOS host yet.
 
 1. On the PC click **Pair a device**. A 3-minute window opens with a QR code
    and a 6-digit code.
-2. On the phone (same Wi-Fi/LAN) open `http://<pc-ip>:47880/` and enter the
-   6-digit code (or scan the QR — camera access needs HTTPS, so on plain
-   HTTP type the code).
+2. On the phone (same Wi-Fi/LAN) open the pairing link — HTTPS
+   `https://<pc-ip>:47881/` when the certificate is set up (Windows bootstraps
+   a local CA automatically), or `http://<pc-ip>:47880/` — and enter the
+   6-digit code. A phone/other PC installs the CA once from
+   `http://<pc-ip>:47880/yconnect-ca.cer` to open the HTTPS link with no
+   browser warning; this PC trusts it automatically.
 3. The phone appears on the PC; choose scopes (Files / Remote control /
    Power) and click **Allow**. Screen view is never granted at pairing; it
    can be enabled per device later and asks the PC user on every session.
@@ -285,6 +288,7 @@ not been executed on a Linux or macOS host yet.
 | 47800 | TCP | Control channel (TLS/WSS) | YConnect Control (private) |
 | 47801 | TCP | Bulk file transfer (TLS) | YConnect Control (private) |
 | 47880 | TCP | Phone UI + HTTP upload/download API | YConnect UI (private) |
+| 47881 | TCP | Phone UI over HTTPS (browser-trusted local CA) | YConnect UI (private) |
 | 47810 | UDP | Signed discovery beacons | YConnect Discovery (private) |
 | 47802 | TCP | Plain-WS control — **on by default; only while Trusted LAN is on** | YConnect Trusted LAN (private) |
 
@@ -308,7 +312,7 @@ include the :47802 rule by default (`-NoTrustedLan` skips it).
 |------|-----------|----------------|
 | App files | `%LOCALAPPDATA%\Programs\YConnect` | extracted folder / repo |
 | Data | `%LOCALAPPDATA%\YConnect` | `.\data` |
-| Certs | `<data>\certs` (server.p12, server.cer, pass.txt) | same |
+| Certs | `<data>\certs` (server.p12, server.cer, pass.txt; https.p12, https.pass.txt, yconnect-ca.cer from `tools\https-cert.ps1`) | same |
 | Identity | `<data>\identity` (Ed25519 key pair) | same |
 | Inbox | `<data>\inbox` | same |
 | Database | `<data>\yconnect.db` (devices, transfers, audit) | same |
@@ -331,9 +335,10 @@ The release artifacts are Windows x64 only.
 
 ## Known limitations (v0.1.0)
 
-- The phone UI is plain HTTP on the LAN; an installable HTTPS PWA (service
-  worker, offline shell) is future work. Camera QR scanning needs HTTPS, so
-  use the 6-digit code on the phone.
+- The phone UI is served over both HTTP (:47880) and HTTPS (:47881). The
+  HTTPS twin uses a local CA (`tools\https-cert.ps1`, trusted automatically
+  on this PC); other devices install `yconnect-ca.cer` once. The in-app QR
+  scanner is not implemented, so enter the 6-digit code on the phone.
 - No access from outside the LAN: no relay, no port forwarding, no cloud.
 - The Windows executable is not code-signed, so SmartScreen may warn on
   first run ("More info → Run anyway").

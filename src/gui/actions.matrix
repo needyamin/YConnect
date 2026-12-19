@@ -103,8 +103,13 @@ public fn make_ctx(home: string) -> map {
         "http_tokens_lock", mutex(1),
         "pwa_listener", null,
         "pwa_stop", false,
+        "https_listener", null,
+        "https_on", false,
+        "https_trusted", false,
+        "https_port", 47881,
+        "https_host", "",
         "mobile_dir", "ui/mobile",
-        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false),
+        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "https", false, "cert_missing", false),
         // Phase 10: install location, firewall/autostart hooks + cached views.
         "app_dir", config.app_dir(),
         "installed", config.is_installed(),
@@ -202,8 +207,13 @@ public fn preview_ctx() -> map {
         "http_tokens_lock", mutex(1),
         "pwa_listener", null,
         "pwa_stop", false,
+        "https_listener", null,
+        "https_on", false,
+        "https_trusted", false,
+        "https_port", 47881,
+        "https_host", "",
         "mobile_dir", "ui/mobile",
-        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false),
+        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "https", false, "cert_missing", false),
         "app_dir", "",
         "installed", false,
         "exe", "",
@@ -260,6 +270,35 @@ public fn handle_pair_open(ctx: map, _args) -> map {
     let pub = ctx["identity"]["pub"];
     let payload = pairing.qr_payload(w, ctx["ip"], ctx["ws_port"], ctx["ui_port"], pub);
     let url = pairing.phone_url(ctx["ip"], ctx["ui_port"], ctx["ws_port"], w["token"], w["code"], pub);
+    // With HTTPS up, offer the https:// link too. When its certificate is
+    // browser-trusted (local CA installed / public CA) it becomes the main link,
+    // because https pages talk wss:// and never hit mixed-content blocking.
+    let http_url = url;
+    let https_url = "";
+    let https_on = false;
+    let https_trusted = false;
+    if ctx.has("https_on") and ctx["https_on"] == true {
+        https_on = true;
+        let hhost = string(ctx["ip"]);
+        if ctx.has("https_host") and ctx["https_host"] != null and string(ctx["https_host"]).trim() != "" {
+            hhost = string(ctx["https_host"]).trim();
+        }
+        https_url = pairing.phone_url_https(hhost, ctx["https_port"], ctx["port"], w["token"], w["code"], pub);
+        if ctx.has("https_trusted") and ctx["https_trusted"] == true {
+            https_trusted = true;
+            url = https_url;
+        }
+    }
+    // One-time CA download link for other devices (served over plain HTTP so it
+    // works before the device trusts the CA). Empty when no local CA exists.
+    let ca_url = "";
+    if ctx.has("certs_dir") and ctx["certs_dir"] != null {
+        try {
+            if file_exists(path_join(string(ctx["certs_dir"]), "yconnect-ca.cer")) {
+                ca_url = "http://" + string(ctx["ip"]) + ":" + string(ctx["ui_port"]) + "/yconnect-ca.cer";
+            }
+        } catch (_e) { ca_url = ""; }
+    }
     return map(
         "token", w["token"],
         "code", w["code"],
@@ -272,7 +311,13 @@ public fn handle_pair_open(ctx: map, _args) -> map {
         "ws_port", ctx["ws_port"],
         "ui_port", ctx["ui_port"],
         "payload", payload,
-        "url", url
+        "url", url,
+        "http_url", http_url,
+        "https_url", https_url,
+        "https_on", https_on,
+        "https_trusted", https_trusted,
+        "https_port", ctx["https_port"],
+        "ca_url", ca_url
     );
 }
 
@@ -506,7 +551,7 @@ public fn handle_settings_set(ctx: map, args) -> map {
     return map(
         "ok", true, "settings", r["settings"], "changed", changed,
         "previous_trusted_lan", r["previous_trusted_lan"],
-        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "cert_missing", gw["cert_missing"]),
+        "gateway", gateway_view(gw),
         "closed_sessions", closed,
         "firewall", fw,
         "autostart", ast,
@@ -889,6 +934,12 @@ public fn transfer_views(ctx: map) -> list {
 
 // ---- app.state -------------------------------------------------------------
 
+fn gateway_view(gw: map) -> map {
+    let https = false;
+    if gw.has("https") and gw["https"] == true { https = true; }
+    return map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "https", https, "cert_missing", gw["cert_missing"]);
+}
+
 fn firewall_view(ctx: map) -> map {
     if ctx != null and ctx.has("firewall") and ctx["firewall"] != null { return ctx["firewall"]; }
     return map(
@@ -904,7 +955,7 @@ fn network_view(ctx: map) -> map {
     return map(
         "ok", true, "issues", [], "lan_ip", "", "lan_alias", "", "lan_public", false,
         "profiles", [], "profile_available", false, "trusted_lan", true,
-        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false),
+        "gateway", map("wss", false, "ws", false, "bulk", false, "pwa", false, "https", false, "cert_missing", false),
         "fixable", false, "checked_at", 0, "not_checked", true
     );
 }
@@ -936,8 +987,22 @@ public fn app_state(ctx: map) -> map {
         if w["pending"] != null { pending = w["pending"]; }
     }
     let id = ctx["identity"];
-    let gw = map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false);
+    let gw = map("wss", false, "ws", false, "bulk", false, "pwa", false, "https", false, "cert_missing", false);
     if ctx.has("gateway") and ctx["gateway"] != null { gw = ctx["gateway"]; }
+    let https_on = false;
+    let https_trusted = false;
+    let https_port = 47881;
+    let https_host = "";
+    if ctx.has("https_on") and ctx["https_on"] == true { https_on = true; }
+    if ctx.has("https_trusted") and ctx["https_trusted"] == true { https_trusted = true; }
+    if ctx.has("https_port") and ctx["https_port"] != null { https_port = int(ctx["https_port"]); }
+    if ctx.has("https_host") and ctx["https_host"] != null { https_host = string(ctx["https_host"]); }
+    let ca_url = "";
+    if ctx.has("certs_dir") and ctx["certs_dir"] != null {
+        try {
+            if file_exists(path_join(string(ctx["certs_dir"]), "yconnect-ca.cer")) { ca_url = "/yconnect-ca.cer"; }
+        } catch (_e) { ca_url = ""; }
+    }
     let peers = [];
     if ctx.has("peers") and ctx["peers"] != null {
         peers = discovery.list_peers(ctx["peers"], unix_ms());
@@ -999,7 +1064,12 @@ public fn app_state(ctx: map) -> map {
         "pairing_expires_at", exp,
         "pairing_pending", pending,
         "trusted_lan", string(s["trusted_lan"]),
-        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "cert_missing", gw["cert_missing"]),
+        "gateway", gateway_view(gw),
+        "https_on", https_on,
+        "https_trusted", https_trusted,
+        "https_port", https_port,
+        "https_host", https_host,
+        "ca_url", ca_url,
         "peers", peers,
         "peer_count", len(peers),
         "settings", s,

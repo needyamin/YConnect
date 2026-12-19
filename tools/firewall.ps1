@@ -21,7 +21,7 @@ $ErrorActionPreference = "Continue"
 
 $Rules = @(
   @{ Name = "YConnect Control";     Protocol = "TCP"; Port = "47800-47801"; Purpose = "Control (TLS/WSS) and bulk transfer (TLS)" },
-  @{ Name = "YConnect UI";          Protocol = "TCP"; Port = "47880";       Purpose = "Phone UI and upload/download API" },
+  @{ Name = "YConnect UI";          Protocol = "TCP"; Port = "47880-47881"; Purpose = "Phone UI (HTTP/HTTPS) and upload/download API" },
   @{ Name = "YConnect Discovery";   Protocol = "UDP"; Port = "47810";       Purpose = "Signed discovery beacons" },
   @{ Name = "YConnect Trusted LAN"; Protocol = "TCP"; Port = "47802";       Purpose = "Plain-WS control (only while Trusted LAN mode is on)" }
 )

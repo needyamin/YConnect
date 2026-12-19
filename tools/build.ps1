@@ -148,7 +148,7 @@ Write-Host "== stamp YConnect.exe publisher (ANSNEW TECH.)"
 Copy-Item (Join-Path $root "ui\desktop\index.html") (Join-Path $appDir "index.html") -Force
 Copy-Item -Recurse -Force (Join-Path $root "ui") (Join-Path $appDir "ui")
 New-Item -ItemType Directory -Force (Join-Path $appDir "tools") | Out-Null
-foreach ($f in @("capture_worker.ps1", "make-cert.ps1", "firewall.ps1", "fix-network.ps1", "tray.ps1")) {
+foreach ($f in @("capture_worker.ps1", "make-cert.ps1", "https-cert.ps1", "firewall.ps1", "fix-network.ps1", "tray.ps1")) {
   Copy-Item (Join-Path $root ("tools\" + $f)) (Join-Path $appDir ("tools\" + $f)) -Force
 }
 New-Item -ItemType Directory -Force (Join-Path $appDir "bin") | Out-Null

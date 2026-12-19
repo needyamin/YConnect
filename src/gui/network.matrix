@@ -164,7 +164,7 @@ public fn diagnose(ctx: map) -> map {
     if ctx != null and ctx.has("db") and ctx["db"] != null {
         try { tl = settings.get_trusted_lan(ctx) == "on"; } catch (_e) { tl = true; }
     }
-    let gw = map("wss", false, "ws", false, "bulk", false, "pwa", false, "cert_missing", false);
+    let gw = map("wss", false, "ws", false, "bulk", false, "pwa", false, "https", false, "cert_missing", false);
     if ctx != null and ctx.has("gateway") and ctx["gateway"] != null { gw = ctx["gateway"]; }
     let issues = [];
     let lan_public = false;
@@ -199,7 +199,7 @@ public fn diagnose(ctx: map) -> map {
         issues.push(map(
             "code", "firewall_missing",
             "title", "Windows Firewall rules are missing",
-            "detail", "The inbound rules for TCP 47800-47801, TCP 47802, TCP 47880 and UDP 47810 are not in place."
+            "detail", "The inbound rules for TCP 47800-47801, TCP 47802, TCP 47880-47881 and UDP 47810 are not in place."
         ));
     }
     if not tl {
@@ -233,7 +233,7 @@ public fn diagnose(ctx: map) -> map {
         "profile_available", pi["available"] == true,
         "trusted_lan", tl,
         "firewall", fw,
-        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "cert_missing", gw["cert_missing"]),
+        "gateway", map("wss", gw["wss"], "ws", gw["ws"], "bulk", gw["bulk"], "pwa", gw["pwa"], "https", (gw.has("https") and gw["https"] == true), "cert_missing", gw["cert_missing"]),
         "fixable", fixable,
         "checked_at", unix_ms()
     );

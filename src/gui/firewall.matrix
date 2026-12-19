@@ -16,7 +16,7 @@ public const RULE_TRUSTED_LAN = "YConnect Trusted LAN";
 public fn rules(include_trusted_lan: bool) -> list {
     let out = [
         map("name", RULE_CONTROL, "protocol", "TCP", "port", "47800-47801", "purpose", "Control (TLS/WSS) and bulk transfer (TLS)", "trusted_lan", false),
-        map("name", RULE_UI, "protocol", "TCP", "port", "47880", "purpose", "Phone UI and upload/download API", "trusted_lan", false),
+        map("name", RULE_UI, "protocol", "TCP", "port", "47880-47881", "purpose", "Phone UI (HTTP and HTTPS) and upload/download API", "trusted_lan", false),
         map("name", RULE_DISCOVERY, "protocol", "UDP", "port", "47810", "purpose", "Signed discovery beacons", "trusted_lan", false)
     ];
     if include_trusted_lan {
@@ -142,6 +142,21 @@ fn parse_show(name: string, r: map) -> map {
     );
 }
 
+fn expected_rule(name: string) -> map {
+    for r in rules(true) {
+        if string(r["name"]) == name { return r; }
+    }
+    return map();
+}
+
+// Port ranges compare without whitespace so "47880-47881" matches netsh output
+// that may pad with spaces.
+fn port_matches(actual: string, expected: string) -> bool {
+    let a = actual.replace(" ", "").trim();
+    let e = expected.replace(" ", "").trim();
+    return a == e;
+}
+
 // Current state of all four rules. Never throws; on non-Windows returns
 // available=false with the reason.
 public fn status(ctx: map) -> map {
@@ -159,10 +174,16 @@ public fn status(ctx: map) -> map {
     for name in all_rule_names() {
         let r = exec_netsh(ctx, show_argv(name));
         let row = parse_show(name, r);
+        // A rule left over from an older build (for example "YConnect UI" only
+        // covering 47880, before HTTPS added 47881) must be rewritten, so a
+        // present rule only counts when its LocalPort matches the expected range.
+        let exp = expected_rule(name);
+        let port_ok = row["present"] and exp.has("port") and port_matches(string(row["port"]), string(exp["port"]));
+        row["port_ok"] = port_ok;
         out.push(row);
-        if not row["present"] { all_present = false; }
-        if name != RULE_TRUSTED_LAN and not row["present"] { base_present = false; }
-        if name == RULE_TRUSTED_LAN and row["present"] { trusted_present = true; }
+        if not row["present"] or not port_ok { all_present = false; }
+        if name != RULE_TRUSTED_LAN and (not row["present"] or not port_ok) { base_present = false; }
+        if name == RULE_TRUSTED_LAN and row["present"] and port_ok { trusted_present = true; }
     }
     return map(
         "available", true, "rules", out, "all_present", all_present,
