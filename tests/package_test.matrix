@@ -1138,7 +1138,7 @@ fn main() -> int {
         // The node bootstraps the certificate and trusts it before TLS starts.
         let main = read_file("src/main.matrix").unwrap();
         assert(main.contains("bootstrap_https_cert") && main.contains("https_cert_needed"), "startup wires the HTTPS certificate bootstrap");
-        assert(main.contains("https.source.txt") && main.contains("https.expires.txt") && main.contains("Refresh"), "startup re-imports renewed public certs and renews the local CA leaf before expiry");
+        assert(main.contains("https.source.txt") && main.contains("https.expires.txt") && main.contains("https.mode.txt") && main.contains("Refresh"), "startup re-imports renewed public certs, migrates legacy certs and renews the local CA leaf before expiry");
         // Both TLS listeners and the HTTPS UI use the CA-signed identity.
         assert(read_file("src/node/gateway.matrix").unwrap().contains("https.p12"), "gateway prefers https.p12");
         assert(read_file("src/node/bulk.matrix").unwrap().contains("https.p12"), "bulk listener prefers https.p12");

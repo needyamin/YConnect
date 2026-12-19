@@ -74,6 +74,13 @@ fn https_cert_needed(ctx: map) -> bool {
         return false;
     }
     let mode = read_marker(path_join(dir, "https.mode.txt"));
+    if mode == "" {
+        // Certificate from an older build (no mode marker): a local-CA identity
+        // has https.lan.txt and yconnect-ca.cer, so run once to write the
+        // renewal markers. A legacy public PFX has neither and is left alone.
+        if file_exists(path_join(dir, "https.lan.txt")) or file_exists(path_join(dir, "yconnect-ca.cer")) { return true; }
+        return false;
+    }
     if mode == "pfx" { return false; }
     // Local CA leaf: renew 30 days before https.expires.txt (unix seconds).
     let exp = read_marker(path_join(dir, "https.expires.txt"));
