@@ -7,6 +7,15 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **One pairing link, no second certificate link**: the Pair a device dialog
+  now shows a single pairing link (and the QR encodes the same address),
+  always `http://<pc-ip>:47880/#pair=…`, so it opens on any phone or PC with
+  no certificate warning or setup. The phone page itself offers the optional
+  HTTPS upgrade ("Install certificate" + "Open secure link" in its banner).
+  The separate CA download input and Copy CA link button were removed from the
+  dialog; `pair.open` keeps returning `https_url` for the page upgrade but no
+  longer swaps the main link to `https://`.
+
 - **HTTPS certificate lifecycle: automatic renewal, Let's Encrypt option and
   persistent public certificates**: `tools\https-cert.ps1` now writes
   `https.mode.txt` / `https.expires.txt` markers. On startup YConnect renews
@@ -34,12 +43,12 @@ power between a Windows PC and a phone on the same network.
   CA PFX instead. Startup bootstraps the certificate automatically (and again
   when the LAN IP changes), and the TLS gateway (:47800) and bulk listener
   (:47801) share the same identity with a self-signed fallback. `pair.open`
-  now emits `https_url`, `http_url`, `ca_url` and prefers the HTTPS link when
-  trusted; the PWA offers a secure-link + CA-install banner and dials `wss://`
-  on https pages; the desktop pairing modal shows the CA link and connection
-  health reports the HTTPS listener. The UI firewall rule now covers
-  47880-47881 and stale port ranges are flagged for repair. `https-cert.ps1`
-  ships in the portable, installer and MSIX builds.
+  now emits `https_url`, `http_url`, `ca_url`; the pairing link and QR stay on
+  `http://` so one link works on every device with no setup, and the PWA
+  offers the secure-link + CA-install banner to upgrade to HTTPS (`wss://` on
+  https pages); connection health reports the HTTPS listener. The UI firewall
+  rule now covers 47880-47881 and stale port ranges are flagged for repair.
+  `https-cert.ps1` ships in the portable, installer and MSIX builds.
 
 - **Microsoft Store MSIX package**: `tools\build.ps1` now also produces
   `dist\YConnect-0.1.0-x64.msix` through `tools\msix.ps1` (Windows SDK

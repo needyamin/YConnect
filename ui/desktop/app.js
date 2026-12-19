@@ -1117,22 +1117,6 @@
       }
     });
   }
-  function copyPairCaLink() {
-    if (!pairIsOpen() || !S.pair.win || !S.pair.win.ca_url) { return; }
-    var url = String(S.pair.win.ca_url);
-    copyText(url).then(function (ok) {
-      if (ok) {
-        var btn = $('pairCaBtn');
-        if (btn) { btn.innerHTML = ic('i-check') + ' Copied'; }
-        toast('Certificate link copied — open it on the phone or other PC once', 'ok');
-      } else {
-        var inp = $('pairCaUrl');
-        if (inp) { inp.focus(); inp.select(); }
-        toast('Could not copy automatically — the link is selected, press Ctrl+C', 'err');
-      }
-    });
-  }
-
   function modalPair() {
     var p = S.pair;
     var open = pairIsOpen();
@@ -1147,21 +1131,15 @@
     }).join('');
 
     var codeText = (open && p.win && p.win.code) ? formatCode(p.win.code) : '— — —';
-    var linkUrl = (open && p.win && p.win.url) ? String(p.win.url) : '';
+    // One pairing link only. It is always the plain HTTP address so it opens
+    // on any device with no certificate setup; the phone page itself offers
+    // the optional HTTPS upgrade (install the local CA once, then open the
+    // secure link). Keeping a second certificate URL box here confused users.
+    var linkUrl = (open && p.win && (p.win.http_url || p.win.url)) ? String(p.win.http_url || p.win.url) : '';
     var baseUrl = (open && p.win && p.win.ip && p.win.ui_port) ? ('http://' + p.win.ip + ':' + p.win.ui_port + '/') : '';
-    var httpsUrl = (open && p.win && p.win.https_url) ? String(p.win.https_url) : '';
-    var caUrl = (open && p.win && p.win.ca_url) ? String(p.win.ca_url) : '';
     var httpsNote = '';
-    if (linkUrl && p.win && p.win.https_on && httpsUrl) {
-      if (linkUrl.indexOf('https://') === 0 && caUrl) {
-        httpsNote = '<div class="pair-link-row" style="margin-top:6px">' +
-            '<input class="pair-link-url" id="pairCaUrl" type="text" readonly spellcheck="false" value="' + esc(caUrl) + '" aria-label="Certificate download link">' +
-            '<button class="btn ghost sm" id="pairCaBtn" type="button" data-action="pair-copy-ca">' + ic('i-shield') + ' Copy CA link</button>' +
-          '</div>' +
-          '<p class="pair-link-note"><b>HTTPS is active</b> (port ' + esc(p.win.https_port || 47881) + '). This PC already trusts the YConnect Local CA; a phone or another PC installs it once from the link above to open the https link with no browser warning.</p>';
-      } else if (linkUrl.indexOf('https://') !== 0) {
-        httpsNote = '<p class="pair-link-note">HTTPS is listening on port ' + esc(p.win.https_port || 47881) + ', but no trusted certificate is set up yet — links use HTTP until <code>tools\\https-cert.ps1</code> runs.</p>';
-      }
+    if (linkUrl && p.win && p.win.https_on) {
+      httpsNote = '<p class="pair-link-note"><b>One link, no setup.</b> It opens over HTTP on any device. HTTPS is also listening on port ' + esc(p.win.https_port || 47881) + ' — open the link and use the page\'s secure-link banner to install the certificate once.</p>';
     }
     var linkHtml = linkUrl
       ? '<div class="pair-link" id="pairLink">' +
@@ -1170,8 +1148,8 @@
             '<input class="pair-link-url" id="pairLinkUrl" type="text" readonly spellcheck="false" value="' + esc(linkUrl) + '" aria-label="Pairing link">' +
             '<button class="btn ghost sm" id="pairCopyBtn" type="button" data-action="pair-copy-link">' + ic('i-link') + ' Copy link</button>' +
           '</div>' +
-          httpsNote +
           '<p class="pair-link-note">Opens the same YConnect page in Chrome, Edge, Safari or Firefox on a PC, tablet or phone on this Wi-Fi. Remote control needs <b>Trusted LAN</b> mode, which is on by default. Or type ' + esc(baseUrl || 'the PC address') + ' and enter the code above.</p>' +
+          httpsNote +
         '</div>'
       : '';
     var hint;
@@ -1992,9 +1970,6 @@
         break;
       case 'pair-copy-link':
         copyPairLink();
-        break;
-      case 'pair-copy-ca':
-        copyPairCaLink();
         break;
 
       case 'send-files':

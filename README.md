@@ -256,10 +256,12 @@ On first launch (and whenever the LAN IP changes or the certificate is within
   renewal replaces it, and never overwrites a public certificate with the
   local CA.
 
-The pair dialog then hands out the `https://` link and the desktop
-**Connection health** card reports the HTTPS listener. Without a public
-domain, the local CA is the recommended method: Let's Encrypt cannot issue
-certificates for private LAN IP addresses.
+The pair dialog hands out a single `http://` pairing link (or QR) that works
+on every device with no setup; the page itself offers the one-tap HTTPS
+upgrade (install the certificate once, then **Open secure link**), and the
+desktop **Connection health** card reports the HTTPS listener. Without a
+public domain, the local CA is the recommended method: Let's Encrypt cannot
+issue certificates for private LAN IP addresses.
 
 ### Uninstall
 
@@ -305,12 +307,12 @@ not been executed on a Linux or macOS host yet.
 
 1. On the PC click **Pair a device**. A 3-minute window opens with a QR code
    and a 6-digit code.
-2. On the phone (same Wi-Fi/LAN) open the pairing link — HTTPS
-   `https://<pc-ip>:47881/` when the certificate is set up (Windows bootstraps
-   a local CA automatically), or `http://<pc-ip>:47880/` — and enter the
-   6-digit code. A phone/other PC installs the CA once from
-   `http://<pc-ip>:47880/yconnect-ca.cer` to open the HTTPS link with no
-   browser warning; this PC trusts it automatically.
+2. On the phone (same Wi-Fi/LAN) open the **one pairing link** (or scan the
+   QR) — always `http://<pc-ip>:47880/#pair=…`, so it opens on any device with
+   no certificate setup — and enter the 6-digit code if asked. The page itself
+   offers the optional HTTPS upgrade (install `yconnect-ca.cer` once, then
+   **Open secure link** to use `https://<pc-ip>:47881/` with no warning); this
+   PC trusts the local CA automatically. There is no second link to copy.
 3. The phone appears on the PC; choose scopes (Files / Remote control /
    Power) and click **Allow**. Screen view is never granted at pairing; it
    can be enabled per device later and asks the PC user on every session.

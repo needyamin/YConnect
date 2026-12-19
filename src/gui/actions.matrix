@@ -270,9 +270,12 @@ public fn handle_pair_open(ctx: map, _args) -> map {
     let pub = ctx["identity"]["pub"];
     let payload = pairing.qr_payload(w, ctx["ip"], ctx["ws_port"], ctx["ui_port"], pub);
     let url = pairing.phone_url(ctx["ip"], ctx["ui_port"], ctx["ws_port"], w["token"], w["code"], pub);
-    // With HTTPS up, offer the https:// link too. When its certificate is
-    // browser-trusted (local CA installed / public CA) it becomes the main link,
-    // because https pages talk wss:// and never hit mixed-content blocking.
+    // The pairing link (and QR code) is always the plain HTTP address: it opens
+    // on any phone or PC on the LAN with no certificate setup, and the page
+    // itself offers the one-tap HTTPS upgrade (install the local CA once, then
+    // "Open secure link"). https_url is still returned for callers that want
+    // the secure address directly, but it never replaces the single link the
+    // user has to copy or scan.
     let http_url = url;
     let https_url = "";
     let https_on = false;
@@ -286,7 +289,6 @@ public fn handle_pair_open(ctx: map, _args) -> map {
         https_url = pairing.phone_url_https(hhost, ctx["https_port"], ctx["port"], w["token"], w["code"], pub);
         if ctx.has("https_trusted") and ctx["https_trusted"] == true {
             https_trusted = true;
-            url = https_url;
         }
     }
     // One-time CA download link for other devices (served over plain HTTP so it

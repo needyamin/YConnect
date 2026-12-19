@@ -372,7 +372,7 @@ fn main() {
         db.close();
     });
 
-    tb.case("pair.open offers the HTTPS link and prefers it once trusted", fn(ctx) {
+    tb.case("pair.open keeps one HTTP pairing link and offers HTTPS as an upgrade", fn(ctx) {
         env_set("YCONNECT_LAN_IP", "192.168.77.11");
         let home = path_join(ctx["dir"], "home_https");
         let c = actions.make_ctx(home);
@@ -394,8 +394,9 @@ fn main() {
         c["https_host"] = "pc.example.test";
         let o2 = actions.handle_pair_open(c, map());
         assert_eq(o2["https_trusted"], true);
-        assert(o2["url"].starts_with("https://pc.example.test:47881/#pair=" + o2["token"]), "trusted https becomes the main link");
-        assert(o2["http_url"].starts_with("http://192.168.77.11:47880/"), "http fallback still returned");
+        assert(o2["url"].starts_with("http://192.168.77.11:47880/#pair=" + o2["token"]), "one HTTP pairing link works on any device with no certificate setup");
+        assert_eq(o2["http_url"], o2["url"]);
+        assert(o2["https_url"].starts_with("https://pc.example.test:47881/#pair=" + o2["token"]), "https upgrade link still offered to the page");
         assert(o2["https_url"].contains("&host=pc.example.test"));
         assert_eq(o2["ca_url"], "http://192.168.77.11:47880/yconnect-ca.cer");
         let st = actions.app_state(c);

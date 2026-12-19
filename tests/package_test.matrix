@@ -1149,7 +1149,7 @@ fn main() -> int {
         let mjs = read_file("ui/mobile/app.js").unwrap();
         assert(mjs.contains("https_trusted") && mjs.contains("yconnect-ca.cer"), "mobile client handles HTTPS trust and CA install");
         let djs = read_file("ui/desktop/app.js").unwrap();
-        assert(djs.contains("pair-copy-ca") && djs.contains("Copy CA link"), "desktop pair modal exposes the CA link");
+        assert(djs.contains("pairLinkUrl") && not djs.contains("pairCaUrl") && djs.contains("One link, no setup"), "desktop pair modal shows one pairing link (no second CA link box)");
     });
 
     // ---- network diagnostics (Public profile / missing rules) --------------
