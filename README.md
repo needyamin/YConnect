@@ -202,7 +202,8 @@ The Store build keeps data in the package's virtualized
 `%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect`
 folder and does not request elevation (firewall rules are added from an
 administrator prompt with the `netsh` commands Settings shows). Full details,
-submission notes, the Store privacy policy URL and sideload signing:/n[store/README.md](store/README.md). The privacy policy itself is
+submission notes, the Store privacy policy URL and sideload signing:
+[store/README.md](store/README.md). The privacy policy itself is
 [docs/privacy_policy.html](docs/privacy_policy.html) (published at
 https://needyamin.github.io/YConnect/docs/privacy_policy.html).
 
@@ -226,6 +227,39 @@ https://needyamin.github.io/YConnect/docs/privacy_policy.html).
 - Use **Settings → Quit YConnect** or the tray menu's **Quit YConnect** to
   exit for real. If the app does not close within 10 seconds of a tray quit,
   the tray helper stops the node itself.
+
+### HTTPS certificates (automatic)
+
+On first launch (and whenever the LAN IP changes or the certificate is within
+30 days of expiring) YConnect runs `tools\https-cert.ps1` automatically:
+
+- **Local CA (default, zero setup):** creates a private "YConnect Local CA",
+  signs a server certificate for `localhost`, the PC name and every LAN IPv4
+  address, trusts the CA for the current Windows user (no prompt), and serves
+  the phone UI at `https://<pc-ip>:47881/` plus `wss://<pc-ip>:47800`.
+  Phones and other PCs trust it once by installing
+  `http://<pc-ip>:47880/yconnect-ca.cer`.
+- **Let's Encrypt (public domain):** if you own a domain that resolves to this
+  PC and TCP port 80 reaches it, run once:
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tools\https-cert.ps1 -Mode LetsEncrypt -Domain pc.example.com -Email you@example.com
+  ```
+
+  This drives [win-acme](https://www.win-acme.com/) (`wacs.exe`, installed
+  separately or passed with `-AcmeClient <path>`) to obtain the certificate
+  and keep its renewal task; YConnect imports the renewed PFX on the next
+  start. Browsers on every device trust it with no CA install.
+- **Any public CA PFX:** `tools\https-cert.ps1 -Mode Pfx -PfxPath cert.pfx
+  -PfxPassword <pass> -HostName pc.example.com` imports a certificate you
+  obtained elsewhere. YConnect remembers the source file, re-imports it when a
+  renewal replaces it, and never overwrites a public certificate with the
+  local CA.
+
+The pair dialog then hands out the `https://` link and the desktop
+**Connection health** card reports the HTTPS listener. Without a public
+domain, the local CA is the recommended method: Let's Encrypt cannot issue
+certificates for private LAN IP addresses.
 
 ### Uninstall
 

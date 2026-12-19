@@ -1125,7 +1125,9 @@ fn main() -> int {
         for want in [
             "YConnect Local CA", "yconnect-ca.cer", "yconnect-ca.pem",
             "X509ContentType]::Pfx", "Export-LeafPfx", "certutil.exe -user -addstore -f Root",
-            "-NoInstallCa", "https.lan.txt", "2.5.29.17", "1.3.6.1.5.5.7.3.1"
+            "-NoInstallCa", "https.lan.txt", "2.5.29.17", "1.3.6.1.5.5.7.3.1",
+            "https.mode.txt", "https.expires.txt", "https.source.txt",
+            "LetsEncrypt", "Refresh", "wacs.exe", "win-acme"
         ] {
             assert(sc.contains(want), "https-cert.ps1 mentions " + want);
         }
@@ -1136,6 +1138,7 @@ fn main() -> int {
         // The node bootstraps the certificate and trusts it before TLS starts.
         let main = read_file("src/main.matrix").unwrap();
         assert(main.contains("bootstrap_https_cert") && main.contains("https_cert_needed"), "startup wires the HTTPS certificate bootstrap");
+        assert(main.contains("https.source.txt") && main.contains("https.expires.txt") && main.contains("Refresh"), "startup re-imports renewed public certs and renews the local CA leaf before expiry");
         // Both TLS listeners and the HTTPS UI use the CA-signed identity.
         assert(read_file("src/node/gateway.matrix").unwrap().contains("https.p12"), "gateway prefers https.p12");
         assert(read_file("src/node/bulk.matrix").unwrap().contains("https.p12"), "bulk listener prefers https.p12");

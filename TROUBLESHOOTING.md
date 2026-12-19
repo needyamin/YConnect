@@ -91,6 +91,29 @@ from the repo (Phase 2 tooling).
 No certificate (see above) or the port is already in use. Check with
 `netstat -ano | findstr :47800`.
 
+**I want a certificate browsers trust without installing anything on the phone**
+Use a public domain that resolves to this PC and Let's Encrypt:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\https-cert.ps1 -Mode LetsEncrypt -Domain pc.example.com -Email you@example.com
+```
+
+This needs [win-acme](https://www.win-acme.com/) (`wacs.exe` on PATH, in
+`%LOCALAPPDATA%\Programs\win-acme`, or passed with `-AcmeClient <path>`), the
+domain pointing at this PC from the internet, and TCP port 80 reaching this PC
+during validation. Already have a PFX from another CA? Import it with
+`-Mode Pfx -PfxPath cert.pfx -PfxPassword <pass> -HostName pc.example.com`.
+Both modes survive restarts: YConnect never replaces a public certificate with
+the local CA, and it re-imports the PFX automatically when a renewal updates
+the same file (check `<data>\certs\https.expires.txt` for the current expiry).
+Let's Encrypt cannot issue certificates for private LAN IPs such as
+`192.168.x.x` — use the default local CA there.
+
+**The local CA certificate is close to expiring**
+Nothing to do: the app renews the leaf automatically within 30 days of
+`https.expires.txt` on the next start (`tools\https-cert.ps1` re-run). If you
+rotated the CA itself, run the script once and restart.
+
 ## Phone cannot connect
 
 **Another PC opens the pairing link, but "Pair with code" says it cannot connect to port 47802**
@@ -157,8 +180,8 @@ is installed, but the in-app QR camera scanner is not implemented yet.
 Type the 6-digit code shown on the PC instead.
 
 **Pairing says "Wrong pairing code"**
-Five wrong codes close the window (rate limited). Click **Pair a phone**
-again for a fresh 60-second window.
+Five wrong codes close the window (rate limited). Click **Pair a device**
+again for a fresh 3-minute window.
 
 **Pairing says "This phone key is already paired"**
 That phone is still paired (not revoked). Revoke it from the Devices page

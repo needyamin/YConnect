@@ -83,7 +83,7 @@ Until one of those ships, expect no install prompt and no in-app camera on
 
 The phone generates an Ed25519 keypair locally (`crypto.getRandomValues` seed,
 stored in `localStorage`). Pairing always needs the PC user to tap **Allow**
-inside the 60-second window. The QR path carries the one-time token; the
+inside the 3-minute window. The QR path carries the one-time token; the
 manual path uses the 6-digit code, which is rate-limited (5 attempts) and
 burns a try on every wrong code. After Allow, the PC signs
 `yconnect-pair-v1|token|pc_pub|phone_pub|code`; the phone verifies it with the

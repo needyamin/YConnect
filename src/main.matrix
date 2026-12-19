@@ -37,20 +37,54 @@ fn bootstrap_cert(ctx: map) -> bool {
     return code == 0;
 }
 
+// Reads a small one-line marker file written by tools/https-cert.ps1.
+fn read_marker(path: string) -> string {
+    if not file_exists(path) { return ""; }
+    let r = read_file(path);
+    if r.is_err() { return ""; }
+    return string(r.unwrap()).trim();
+}
+
 // Browser-trusted HTTPS certificate (tools/https-cert.ps1): a local CA signs
 // the server certificate for every LAN IP, and the CA is trusted for the
 // current Windows user, so https://<pc>:47881 and wss://<pc>:47800 open with
-// no browser warning. Only runs when the certificate is missing or the LAN IP
-// changed; failures leave the self-signed server.p12 fallback in place.
+// no browser warning. Re-runs when the certificate is missing, when the LAN IP
+// changed, or when the local-CA leaf is within 30 days of expiring.
+//
+// A certificate from a public CA (Let's Encrypt / -Mode Pfx) is never replaced
+// by the local CA: when https.source.txt names a PFX, the app only re-imports
+// that PFX after a renewal replaced it (newer mtime than https.p12).
 fn https_cert_needed(ctx: map) -> bool {
     let dir = string(ctx["certs_dir"]);
     if not file_exists(path_join(dir, "https.p12")) { return true; }
     if not file_exists(path_join(dir, "https.pass.txt")) { return true; }
+    // External/public certificate (Let's Encrypt or imported PFX).
+    let src = read_marker(path_join(dir, "https.source.txt"));
+    if src != "" {
+        if not file_exists(src) { return false; }
+        try {
+            let ssr = fs_stat(src);
+            let psr = fs_stat(path_join(dir, "https.p12"));
+            if ssr.is_ok() and psr.is_ok() {
+                let ss = ssr.unwrap();
+                let ps = psr.unwrap();
+                if int(ss["mtime"]) > int(ps["mtime"]) { return true; }
+            }
+        } catch (_e) { }
+        return false;
+    }
+    let mode = read_marker(path_join(dir, "https.mode.txt"));
+    if mode == "pfx" { return false; }
+    // Local CA leaf: renew 30 days before https.expires.txt (unix seconds).
+    let exp = read_marker(path_join(dir, "https.expires.txt"));
+    if exp != "" {
+        let secs = -1;
+        try { secs = int(exp); } catch (_e) { secs = -1; }
+        if secs > 0 and unix_ms() + 2592000000 >= secs * 1000 { return true; }
+    }
     let marker = path_join(dir, "https.lan.txt");
     if not file_exists(marker) { return true; }
-    let mr = read_file(marker);
-    if mr.is_err() { return true; }
-    let saved = string(mr.unwrap()).trim();
+    let saved = read_marker(marker);
     let ip = "";
     if ctx.has("ip") and ctx["ip"] != null { ip = string(ctx["ip"]); }
     if ip != "" and saved != "" and saved != ip { return true; }
@@ -63,15 +97,22 @@ fn bootstrap_https_cert(ctx: map) -> bool {
     let found = false;
     try { found = file_exists(script); } catch (_e) { found = false; }
     if not found { return false; }
+    let dir = string(ctx["certs_dir"]);
     let argv = [
         "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
-        "-OutDir", string(ctx["certs_dir"])
+        "-OutDir", dir
     ];
-    let ip = "";
-    if ctx.has("ip") and ctx["ip"] != null { ip = string(ctx["ip"]); }
-    if ip != "" {
-        argv.push("-LanIp");
-        argv.push(ip);
+    if read_marker(path_join(dir, "https.source.txt")) != "" {
+        // A public certificate's source PFX was renewed: re-import it.
+        argv.push("-Mode");
+        argv.push("Refresh");
+    } else {
+        let ip = "";
+        if ctx.has("ip") and ctx["ip"] != null { ip = string(ctx["ip"]); }
+        if ip != "" {
+            argv.push("-LanIp");
+            argv.push(ip);
+        }
     }
     let r = exec_capture("powershell.exe", argv, null);
     if r.is_err() { return false; }

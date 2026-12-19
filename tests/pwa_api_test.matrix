@@ -269,6 +269,14 @@ fn main() {
         assert(file_exists(p12), "https.p12 written");
         assert(file_exists(pem), "yconnect-ca.pem written");
         assert(file_exists(path_join(string(c["certs_dir"]), pwa.CA_FILE)), "CA .cer written");
+        // Certificate lifecycle markers: mode + expiry (unix seconds) so the app
+        // can renew the leaf before it expires and never clobber a public cert.
+        assert_eq(read_file(path_join(string(c["certs_dir"]), "https.mode.txt")).unwrap().trim(), "localca");
+        let exps = read_file(path_join(string(c["certs_dir"]), "https.expires.txt")).unwrap().trim();
+        assert(len(exps) > 8, "https.expires.txt holds a unix timestamp");
+        let exp_n = 0;
+        try { exp_n = int(exps); } catch (_e) { exp_n = 0; }
+        assert(exp_n * 1000 > unix_ms(), "local CA leaf expiry is in the future");
 
         assert(pwa.start_https_server(c), "https server started");
         assert_eq(c["https_on"], true);
@@ -311,6 +319,59 @@ fn main() {
         assert(c["https_listener"] == null, "https listener cleared");
         c["stop"] = true;
         c["db"].close();
+    });
+
+    t.case("public HTTPS certificate: Pfx/Refresh keeps the external identity and tracks renewals", fn(ctx) {
+        if os_name() != "windows" {
+            return tc_skip("https-cert.ps1 is Windows-only");
+        }
+        let dir = path_join(ctx["dir"], "https_pub");
+        let certs = path_join(dir, "certs");
+        let script = "tools/https-cert.ps1";
+        // Start from a local-CA identity, then treat its leaf PFX as the
+        // "public" source (same format a Let's Encrypt PFX has: leaf + key).
+        let gen = exec_capture("powershell.exe", [
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+            "-OutDir", certs, "-LanIp", "127.0.0.1", "-NoInstallCa"
+        ], null);
+        assert_eq(int(gen.unwrap()["code"]), 0, "local CA generated");
+        let src = path_join(dir, "source.pfx");
+        let cp = exec_capture("powershell.exe", [
+            "-NoProfile", "-Command",
+            "Copy-Item -LiteralPath '" + path_join(certs, "https.p12") + "' -Destination '" + src + "' -Force"
+        ], null);
+        assert(cp.is_ok() && file_exists(src), "source PFX prepared");
+        let pass = read_file(path_join(certs, "https.pass.txt")).unwrap().trim();
+        // Point the source markers at the "renewed" PFX and refresh.
+        write_file_atomic(path_join(certs, "https.source.txt"), src);
+        write_file_atomic(path_join(certs, "https.source.pass.txt"), pass);
+        let ref = exec_capture("powershell.exe", [
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+            "-Mode", "Refresh", "-OutDir", certs, "-LanIp", "127.0.0.1"
+        ], null);
+        assert_eq(int(ref.unwrap()["code"]), 0, "Refresh imports the source PFX");
+        assert_eq(read_file(path_join(certs, "https.mode.txt")).unwrap().trim(), "pfx", "mode switches to pfx");
+        assert(read_file(path_join(certs, "https.source.txt")).unwrap().trim().ends_with("source.pfx"), "source path remembered");
+        assert_eq(read_file(path_join(certs, "https.source.pass.txt")).unwrap().trim(), pass, "source password remembered");
+        assert(not file_exists(path_join(certs, "yconnect-ca.cer")), "local CA download removed in public-cert mode");
+        let exp2 = read_file(path_join(certs, "https.expires.txt")).unwrap().trim();
+        assert(len(exp2) > 8, "expiry marker rewritten");
+        // A second Refresh (startup after a renewal) must keep working with the
+        // regenerated https.p12 password and source markers.
+        let ref2 = exec_capture("powershell.exe", [
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+            "-Mode", "Refresh", "-OutDir", certs
+        ], null);
+        assert_eq(int(ref2.unwrap()["code"]), 0, "Refresh is repeatable");
+        assert_eq(read_file(path_join(certs, "https.mode.txt")).unwrap().trim(), "pfx", "mode stays pfx");
+        // A PFX import with -HostName writes the host marker used for pairing links.
+        let imp = exec_capture("powershell.exe", [
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+            "-Mode", "Pfx", "-OutDir", certs, "-PfxPath", src, "-PfxPassword", pass, "-HostName", "pc.example.test"
+        ], null);
+        assert_eq(int(imp.unwrap()["code"]), 0, "Pfx import works");
+        assert_eq(read_file(path_join(certs, "https_host.txt")).unwrap().trim(), "pc.example.test", "host marker written");
+        assert_eq(read_file(path_join(certs, "https.mode.txt")).unwrap().trim(), "pfx", "Pfx mode marker");
     });
 
     // ---- bearer tokens + scopes -------------------------------------------

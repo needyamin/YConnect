@@ -2355,7 +2355,7 @@
       S.pair.expired = false;
       if (exp > 0) { S.pair.expiresLocal = Math.max(S.pair.expiresLocal, exp); }
       else if (Date.now() >= S.pair.expiresLocal) { S.pair.expiresLocal = Date.now() + 15000; }
-      var otherModal = S.modal === 'power' || S.modal === 'screen';
+      var otherModal = S.modal && S.modal !== 'pair';
       if (!otherModal) { S.modal = 'pair'; }
       toast((p.name || 'A device') + ' wants to pair — press “Allow this device”', 'info');
       renderChrome();

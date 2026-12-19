@@ -7,6 +7,23 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **HTTPS certificate lifecycle: automatic renewal, Let's Encrypt option and
+  persistent public certificates**: `tools\https-cert.ps1` now writes
+  `https.mode.txt` / `https.expires.txt` markers. On startup YConnect renews
+  the local-CA leaf automatically when it is within 30 days of expiring (and
+  when the LAN IP changes), and a rotated CA never reuses a leaf signed by the
+  previous CA key. Public certificates are first-class: `-Mode Pfx` imports a
+  certificate from any CA (for example Let's Encrypt) and remembers the source
+  file (`https.source.txt` + `https.source.pass.txt`), `-Mode Refresh`
+  re-imports it when a renewal replaces it, and the app never overwrites a
+  public certificate with the local CA. New `-Mode LetsEncrypt -Domain
+  <name> -Email <address>` obtains and renews a Let's Encrypt certificate
+  automatically through win-acme (`wacs.exe`, or `-AcmeClient <path>`), stores
+  the PFX under `data\certs\acme\` and imports it; win-acme keeps its renewal
+  task and YConnect picks the renewed PFX up on the next start. Also fixes the
+  Pfx summary printing `https:///` instead of the host name and updates the
+  stale 60-second pairing-window wording and a broken README link.
+
 - **Trusted HTTPS for the phone UI and control socket**: the phone PWA/API is
   now also served over HTTPS on port 47881 (`src/node/pwa_api.matrix`) using a
   certificate signed by a private "YConnect Local CA". `tools\https-cert.ps1`
