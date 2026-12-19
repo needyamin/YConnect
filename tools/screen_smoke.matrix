@@ -20,6 +20,13 @@ fn main() {
     let c = actions.make_ctx(home);
     let frames = [];
     c["screen_emit_frame"] = fn(_sid, data) { frames.push(len(data)); return true; };
+    let achunks = [];
+    let afirst = "";
+    c["screen_emit_audio"] = fn(_sid, data) {
+        if afirst == "" { afirst = hex_encode(data.slice(0, 4)); }
+        achunks.push(len(data));
+        return true;
+    };
     let sid = "sm_smoke";
     c["sessions"][sid] = map(
         "id", sid, "device_id", "dev_smoke", "scopes", "screen_view",
@@ -36,7 +43,7 @@ fn main() {
     let t0 = unix_ms();
     let sent = 0;
     let ticks = 0;
-    while unix_ms() - t0 < 2200 {
+    while unix_ms() - t0 < 3600 {
         let n = screen.tick(c, unix_ms());
         sent = sent + n;
         ticks = ticks + 1;
@@ -45,6 +52,7 @@ fn main() {
     let st = screen.status(c, unix_ms());
     let fp = screen.frame_path_for(c);
     println("frames=" + string(sent) + " ticks=" + string(ticks) + " bytes_per_frame=" + string(st["bytes_per_frame"]) + " capture_ms=" + string(st["capture_ms"]) + " fps=" + string(st["fps"]) + " frame_file_exists=" + string(file_exists(fp)));
+    println("audio=" + string(st["audio"]) + " audio_rate=" + string(st["audio_rate"]) + " audio_channels=" + string(st["audio_channels"]) + " audio_chunks=" + string(len(achunks)) + " audio_first_magic=" + afirst + " audio_reason=" + string(st["audio_reason"]));
     let stop = screen.stop(c, s, map(), unix_ms());
     println("stop=" + json_write(stop));
     let active_after = screen.status(c, unix_ms())["active"];
@@ -54,6 +62,10 @@ fn main() {
     c["db"].close();
     if sent < 1 or active_after != false or file_after != false {
         println("SMOKE FAIL");
+        return 1;
+    }
+    if st["audio"] == true and (len(achunks) < 1 or afirst != "59434155") {
+        println("SMOKE FAIL: audio worker reported ready but no YCAU chunks arrived");
         return 1;
     }
     println("SMOKE OK");

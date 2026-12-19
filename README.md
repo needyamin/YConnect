@@ -63,7 +63,11 @@ PC dashboard (WebView2 window)
 4. **Remote control** — phone: **Remote → Start remote control** gives you a
    trackpad, keys and clipboard paste; the PC shows a coral banner with Stop.
 5. **Screen view** — optional and off by default: the PC must grant the
-   `screen_view` scope per device and confirm every session.
+   `screen_view` scope per device and confirm every session. Frames include
+   the live mouse cursor (PC mouse and remote-control moves), and the PC's
+   system audio (what it plays) streams alongside; the phone toolbar has a
+   **Sound on / Sound off** toggle. In Direct control the phone also shows an
+   instant cursor ring that follows your finger or mouse.
 6. **Power** — phone: **Power** (or the home quick buttons) locks, sleeps,
    restarts or shuts down the PC after a 10-second cancelable countdown.
    Wake-on-LAN works through another online YConnect PC on the network.
@@ -354,6 +358,34 @@ not been executed on a Linux or macOS host yet.
    once the node answers. After the 3 minutes (or after Cancel / five wrong
    codes) click **Pair a device** for a fresh link.
 
+## Screen view: cursor and system audio
+
+- **Live cursor in every frame.** GDI screen capture (`CopyFromScreen`) never
+  includes the mouse pointer, so `tools\capture_worker.ps1` paints the real
+  Windows cursor onto each frame with `GetCursorInfo` + `DrawIconEx` before
+  scaling. The worker is also DPI-aware, so the pointer lands on the right
+  pixel on 125% / 150% scaled displays. This covers both the PC user's own
+  mouse and moves sent by remote control (Direct or Trackpad), so the phone
+  always sees where the pointer is.
+- **Instant cursor marker while controlling.** 4 fps frames lag behind your
+  hand, so in Direct control the phone draws a ring that follows the finger
+  or mouse immediately, stays at the last position, and pulses on click/tap.
+- **System audio (Windows, WASAPI loopback).** While a screen session is live
+  the node starts `tools\audio_worker.ps1`, which captures what the PC is
+  playing on its default output device — no external tools, no virtual audio
+  cable. It writes 100 ms 16-bit stereo PCM chunks; the node forwards them to
+  the phone as binary WebSocket messages prefixed with the 4-byte `YCAU`
+  magic (video frames stay raw JPEG), and the phone plays them through Web
+  Audio with a small jitter buffer. The phone toolbar has a **Sound on /
+  Sound off** toggle; the desktop consent prompt and the viewing banner say
+  when system audio is included. If the PC has no output device or capture
+  fails, screen view continues video-only and `screen.status` /
+  `screen.start` report `audio: false` with `audio_reason`.
+- **Limits (what is not mirrored):** only the primary monitor is captured;
+  DRM-protected windows (some streaming players) and exclusive-mode
+  full-screen apps render black; microphone input is not captured (speaker
+  loopback only); Linux captures video only (no audio worker).
+
 ## Ports
 
 | Port | Proto | Purpose | Firewall rule |
@@ -420,6 +452,9 @@ The release artifacts are Windows x64 only.
 - Firewall rules need an elevated prompt; the app reports this and shows
   the exact `netsh` commands when it cannot add them.
 - Screen view on macOS and remote control on macOS are hidden in 0.1.0.
+- Screen view captures the primary monitor only and, on Windows, streams
+  system audio (speaker loopback) — not microphone input; Linux screen view
+  is video-only.
 - Only Windows x64 release builds are produced.
 
 ## Build from source

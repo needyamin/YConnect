@@ -668,7 +668,7 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
         <span class="idx">04</span>
         <div class="feat-ic coral"><svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg></div>
         <h3>Screen view with two yeses</h3>
-        <p>Never granted at pairing. Enable it per device on the PC, and every session still waits for a 60-second consent prompt — with a banner that stops it instantly.</p>
+        <p>Never granted at pairing. Enable it per device on the PC, and every session still waits for a 60-second consent prompt — with a banner that stops it instantly. Frames include the live mouse cursor and this PC’s system audio.</p>
       </article>
       <article class="feat rv d1">
         <span class="idx">05</span>
@@ -953,10 +953,14 @@ td.port{font-family:var(--font-mono);font-weight:600;white-space:nowrap}
       <div class="deep-body">
         <ul class="blist rv">
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>1280×720 JPEG frames at up to 4 fps</b> — a live preview, not a video stream.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>The mouse cursor is drawn into every frame.</b> GDI screen capture never includes the pointer, so the capture worker composites it with <code>GetCursorInfo</code> + <code>DrawIconEx</code> (DPI-aware) — the PC user’s cursor and remote-control moves both show up.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Instant cursor marker on the phone</b> — in Direct control a ring follows your finger immediately, so you never wait for the next 4 fps frame.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>System audio comes along.</b> <code>tools/audio_worker.ps1</code> captures the PC’s speakers via WASAPI loopback (100 ms s16le stereo PCM, <code>YCAU</code> prefix), and the phone plays it through Web Audio with a <b>Sound on / Sound off</b> toggle. No audio device simply degrades to video-only.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Frames are deleted right after they are sent</b>; the audit log stores counters, never pixels or input events.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Paused while the pairing card is open</b> — the pairing code is never captured.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Stops on Stop, lock, disconnect, revoke or shutdown</b>; nothing is captured while consent is pending, and an expired prompt denies.</span></li>
           <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Capture workers:</b> <code>tools/capture_worker.ps1</code> on Windows, <code>ffmpeg x11grab</code> on Linux; hidden on macOS in 0.1.0.</span></li>
+          <li><span class="bk"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></span><span><b>Limits, stated plainly:</b> the primary monitor only; DRM-protected or exclusive-mode fullscreen apps capture black; system audio is Windows-only (no microphone, Linux video-only).</span></li>
         </ul>
         <div class="mcluster rv d1">
           <div class="m-row">

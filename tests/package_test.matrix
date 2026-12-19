@@ -1179,6 +1179,19 @@ fn main() -> int {
         assert(main_src.contains("for _t in 0..15") && main_src.contains("start_pwa_server(ctx) { pwa_ok = true; break; }"), "startup retries listener binds while a previous instance exits");
         let bat = read_file("start.bat").unwrap();
         assert(bat.contains(":stopports") && bat.contains("taskkill.exe\" /PID %%A") && bat.contains("Waiting for YConnect to come up") && bat.contains("YConnect is ready"), "start.bat stops any old YConnect holding the ports and waits until the UI answers");
+        // Screen view: the live mouse cursor is drawn into every frame, system
+        // audio is captured with WASAPI loopback and played by the phone, and
+        // direct control shows an instant cursor marker.
+        let cw = read_file("tools/capture_worker.ps1").unwrap();
+        assert(cw.contains("GetCursorInfo") && cw.contains("DrawIconEx") && cw.contains("SetProcessDPIAware"), "capture worker draws the live mouse cursor into every frame (DPI aware)");
+        assert(file_exists("tools/audio_worker.ps1"), "audio worker ships with the app");
+        let aw = read_file("tools/audio_worker.ps1").unwrap();
+        assert(aw.contains("IAudioCaptureClient") && aw.contains("0x00020000") && aw.contains("ready {0} {1}"), "audio worker captures system audio with WASAPI loopback");
+        assert(mjs.contains("YCAU") && mjs.contains("onAudioChunk") && mjs.contains("createBuffer") && mjs.contains("binaryType = 'arraybuffer'"), "phone plays YCAU PCM audio chunks over Web Audio");
+        assert(mjs.contains("showCursorRing") && read_file("ui/mobile/style.css").unwrap().contains(".cursor-ring.held"), "phone shows an instant cursor marker while controlling");
+        let mhtml = read_file("ui/mobile/index.html").unwrap();
+        assert(mhtml.contains("id=\"svAudioBtn\"") && mhtml.contains("i-volume"), "phone toolbar has a sound toggle");
+        assert(djs.contains("system audio") && djs.contains("mouse cursor drawn in"), "desktop consent and banner mention cursor and system audio");
     });
 
     // ---- network diagnostics (Public profile / missing rules) --------------

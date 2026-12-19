@@ -64,6 +64,8 @@
     <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7 14h10"/></symbol>
     <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5V3h6v1.5M9 10h6M9 14h6"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9.2a4 4 0 010 5.6M18 6.8a7.5 7.5 0 010 10.4"/></symbol>
+    <symbol id="i-volume-off" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
     <symbol id="i-wake" viewBox="0 0 24 24"><path d="M3 18h18M12 4v4M5.6 7.6l2.2 2.2M18.4 7.6l-2.2 2.2M2.5 14.5a9.5 9.5 0 0119 0"/></symbol>
@@ -367,6 +369,7 @@
             </div>
           </div>
           <div class="rm-right">
+            <button class="btn ghost sm" type="button" id="svAudioBtn" hidden title="Toggle the PC's system audio"><svg class="ic"><use href="#i-volume"/></svg><span>Sound on</span></button>
             <button class="btn primary sm" type="button" id="svStartBtn"><svg class="ic"><use href="#i-eye"/></svg><span>Show screen</span></button>
             <button class="btn danger sm" type="button" id="svStopBtn" hidden><svg class="ic"><use href="#i-x"/></svg><span>Stop view</span></button>
             <button class="btn ghost sm" type="button" id="remoteStartBtn"><svg class="ic"><use href="#i-mouse"/></svg><span>Start control</span></button>

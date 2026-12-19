@@ -279,6 +279,31 @@ It stops on the lock screen, when the pairing window opens, when the phone
 disconnects, on revoke, on desktop **Stop**, and after 5 consecutive capture
 failures. Start it again from the phone.
 
+**No mouse cursor is visible in the screen view**
+Current builds draw the live Windows cursor into every frame
+(`tools\capture_worker.ps1`: `GetCursorInfo` + `DrawIconEx`, DPI-aware), so
+both the PC mouse and remote-control moves are visible. If you still see no
+pointer: make sure you are running this build (restart with `start.bat` after
+updating), remember only the primary monitor is captured, and note that
+Windows hides the cursor itself in some exclusive full-screen apps or while
+the secure desktop (UAC / lock screen) is up. While controlling in Direct
+mode the phone also shows its own ring marker that follows your finger
+immediately; if that ring is missing, switch the phone to **Control** (it
+needs an active remote session).
+
+**No sound from the phone during screen view**
+- Tap **Show screen** first — browsers only allow audio after a tap, and that
+  tap unlocks Web Audio on the phone.
+- Check the toolbar button: it should read **Sound on** (tap it to toggle).
+  If it reads **No audio**, the PC reported `audio: false` — hover/long-press
+  the button for the reason (`screen.status` → `audio_reason`).
+- On the PC there must be a default playback device, and the sound must go
+  through it (WASAPI loopback captures what the PC plays; apps using
+  exclusive-mode audio bypass it, and microphone input is not captured).
+- System audio capture is Windows-only in 0.1.0; on Linux the view is
+  video-only. The consent prompt and the desktop banner mention when system
+  audio is included.
+
 **Power action did not run**
 It waits 10 seconds with a Cancel button on the PC; active transfers require
 an explicit confirmation first.

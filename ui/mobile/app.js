@@ -231,7 +231,8 @@
     power: { ticket: null, action: null, deadline: 0, ttl: 10000, busy: false, last: '', lastTicket: null },
     wake: { busy: false, targetId: null, targetName: '', until: 0, timer: null, pollTimer: null, timedOut: false, last: '' },
     remote: { active: false, backend: '', since: 0, busy: false, mods: [], sent: 0, lastEnded: '', lastError: '', inputMode: isDesktop() ? 'direct' : 'direct' },
-    sv: { state: 'idle', mode: 'view', busy: false, frames: 0, bytes: 0, fps: 0, frameTimes: [], lastFrameAt: 0, since: 0, width: 1280, height: 720, fpsCap: 4, imgUrl: null, error: '', stalled: false, timer: null, reqId: '', fsMode: false },
+    sv: { state: 'idle', mode: 'view', busy: false, frames: 0, bytes: 0, fps: 0, frameTimes: [], lastFrameAt: 0, since: 0, width: 1280, height: 720, fpsCap: 4, imgUrl: null, error: '', stalled: false, timer: null, reqId: '', fsMode: false,
+      auOn: true, auAvail: false, auReason: '', auRate: 48000, auCh: 2, auChunks: 0, auBytes: 0, auCtx: null, auGain: null, auNext: 0, auLast: 0 },
     sheetOpen: false,
     toastTimer: null,
     renderQueued: false,
@@ -1134,6 +1135,65 @@
   }
   function svClearTimers() { if (S.sv.timer) { clearInterval(S.sv.timer); S.sv.timer = null; } }
   function svStartTimers() { svClearTimers(); S.sv.timer = setInterval(svWatch, 400); }
+  function auEnsureCtx() {
+    if (S.sv.auCtx) return S.sv.auCtx;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { S.sv.auReason = 'Web Audio is not available in this browser.'; return null; }
+    try {
+      var ctx = new AC();
+      var gain = ctx.createGain();
+      gain.gain.value = S.sv.auOn ? 1 : 0;
+      gain.connect(ctx.destination);
+      S.sv.auCtx = ctx; S.sv.auGain = gain; S.sv.auNext = 0;
+    } catch (e) { S.sv.auReason = 'Could not start audio playback.'; S.sv.auCtx = null; }
+    return S.sv.auCtx;
+  }
+  function auResume() {
+    var ctx = auEnsureCtx();
+    if (ctx && ctx.state === 'suspended' && ctx.resume) { try { ctx.resume().catch(function () { }); } catch (e) { } }
+  }
+  function auSuspend() {
+    var ctx = S.sv.auCtx;
+    if (ctx && ctx.state === 'running' && ctx.suspend) { try { ctx.suspend().catch(function () { }); } catch (e) { } }
+  }
+  // Binary audio chunks from the PC: 4-byte "YCAU" magic + s16le PCM at auRate / auCh.
+  function onAudioChunk(buf) {
+    if (S.sv.state !== 'active' || !S.sv.auOn) return;
+    var ctx = auEnsureCtx(); if (!ctx) return;
+    if (ctx.state === 'suspended' && ctx.resume) { try { ctx.resume().catch(function () { }); } catch (e) { } }
+    var len = buf.byteLength - 4;
+    var pcm = new Int16Array(buf, 4, Math.floor(len / 2));
+    var ch = S.sv.auCh || 2, rate = S.sv.auRate || 48000;
+    if (ch < 1 || ch > 2) ch = 2;
+    if (rate < 8000) rate = 48000;
+    var frames = Math.floor(pcm.length / ch);
+    if (frames < 1) return;
+    try {
+      var ab = ctx.createBuffer(ch, frames, rate);
+      for (var c = 0; c < ch; c++) {
+        var f = new Float32Array(frames);
+        for (var i = 0; i < frames; i++) f[i] = pcm[i * ch + c] / 32768;
+        if (ab.copyToChannel) ab.copyToChannel(f, c); else ab.getChannelData(c).set(f);
+      }
+      var src = ctx.createBufferSource();
+      src.buffer = ab;
+      src.connect(S.sv.auGain);
+      var now = ctx.currentTime;
+      var startAt = Math.max(now + 0.04, S.sv.auNext || 0);
+      if (startAt - now > 0.8) startAt = now + 0.04; // far ahead: resync to keep latency low
+      src.start(startAt);
+      S.sv.auNext = startAt + frames / rate;
+      S.sv.auChunks++; S.sv.auBytes += len; S.sv.auLast = Date.now();
+    } catch (e) { }
+    paintSvStats();
+  }
+  function toggleSvAudio() {
+    S.sv.auOn = !S.sv.auOn;
+    if (S.sv.auGain) S.sv.auGain.gain.value = S.sv.auOn ? 1 : 0;
+    S.sv.auNext = 0;
+    if (S.sv.auOn) auResume(); else auSuspend();
+    renderScreenView();
+  }
   function svRevokeImg() {
     if (S.sv.imgUrl) { try { URL.revokeObjectURL(S.sv.imgUrl); } catch (e) { } S.sv.imgUrl = null; }
     var img = $('svImg');
@@ -1145,6 +1205,9 @@
     svRevokeImg();
     S.sv.state = 'idle'; S.sv.busy = false; S.sv.frames = 0; S.sv.bytes = 0; S.sv.fps = 0;
     S.sv.frameTimes = []; S.sv.lastFrameAt = 0; S.sv.reqId = ''; S.sv.error = '';
+    S.sv.auAvail = false; S.sv.auChunks = 0; S.sv.auBytes = 0; S.sv.auNext = 0; S.sv.auLast = 0;
+    auSuspend();
+    hideCursorRing();
     if (reason !== 'stalled') S.sv.stalled = false;
     if (was) {
       if (reason === 'offline') toast('Screen view stopped — connection lost');
@@ -1161,6 +1224,11 @@
     S.sv.height = Number((p && p.height) || screenCaps().height) || 720;
     S.sv.fpsCap = Number((p && p.fps) || screenCaps().fps) || 4;
     S.sv.frames = 0; S.sv.bytes = 0; S.sv.fps = 0; S.sv.frameTimes = []; S.sv.lastFrameAt = Date.now();
+    if (p && p.audio !== undefined) { S.sv.auAvail = p.audio === true; S.sv.auReason = p.audio_reason || ''; }
+    if (p && p.audio_rate) S.sv.auRate = Number(p.audio_rate) || 48000;
+    if (p && p.audio_channels) S.sv.auCh = Number(p.audio_channels) || 2;
+    S.sv.auChunks = 0; S.sv.auBytes = 0; S.sv.auNext = 0; S.sv.auLast = 0;
+    if (S.sv.auAvail) auResume();
     svStartTimers();
     renderScreenView();
   }
@@ -1168,6 +1236,7 @@
     if (S.sv.busy || S.sv.state === 'active' || S.sv.state === 'pending') return;
     var why = svWhy();
     if (why) { toast(why); renderScreenView(); return; }
+    auResume(); // unlock Web Audio inside the user gesture
     S.sv.busy = true; S.sv.stalled = false; S.sv.error = ''; S.sv.state = 'starting';
     renderScreenView();
     rpc('screen.start', {}, 20000).then(function (r) {
@@ -1193,8 +1262,12 @@
       S.sv.error = p.hint || 'The PC user declined screen view.'; toast(S.sv.error); renderScreenView();
     }
   }
-  function onScreenFrame(blob) {
-    if (S.sv.state !== 'active' || !blob) return;
+  function onScreenFrame(data) {
+    if (S.sv.state !== 'active' || !data) return;
+    var blob = data;
+    try {
+      if (typeof Blob !== 'undefined' && !(data instanceof Blob)) blob = new Blob([data], { type: 'image/jpeg' });
+    } catch (e) { return; }
     var url;
     try { url = URL.createObjectURL(blob); } catch (e) { return; }
     var img = $('svImg');
@@ -1232,10 +1305,14 @@
     var age = Math.max(0, Date.now() - S.sv.lastFrameAt);
     var ageTxt = age < 1000 ? Math.round(age) + ' ms' : (age / 1000).toFixed(1) + ' s';
     st.hidden = false;
-    st.textContent = S.sv.fps.toFixed(1) + ' fps \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height + ' \u00b7 ' + S.sv.frames + 'f \u00b7 ' + ageTxt;
+    var auTxt = '';
+    if (S.sv.auAvail) auTxt = S.sv.auOn ? (' \u00b7 \u266a ' + (S.sv.auChunks > 0 ? 'audio' : 'audio\u2026')) : ' \u00b7 muted';
+    else if (S.sv.auReason) auTxt = ' \u00b7 no audio';
+    st.textContent = S.sv.fps.toFixed(1) + ' fps \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height + ' \u00b7 ' + S.sv.frames + 'f \u00b7 ' + ageTxt + auTxt;
     if (tag) {
       tag.hidden = false;
-      tag.textContent = S.sv.frames === 0 ? ('WAITING \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height) : ('LIVE \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height + ' \u00b7 ' + S.sv.fps.toFixed(1) + ' fps');
+      var soundTag = (S.sv.auAvail && S.sv.auOn) ? ' \u00b7 sound' : '';
+      tag.textContent = S.sv.frames === 0 ? ('WAITING \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height) : ('LIVE \u00b7 ' + S.sv.width + '\u00d7' + S.sv.height + ' \u00b7 ' + S.sv.fps.toFixed(1) + ' fps' + soundTag);
     }
   }
   function toggleStageFullscreen() {
@@ -1317,7 +1394,18 @@
     }
     if ($('svStartBtn')) { $('svStartBtn').hidden = active || pending; $('svStartBtn').disabled = !can || S.sv.busy; }
     if ($('svStopBtn')) { $('svStopBtn').hidden = !(active || pending); $('svStopBtn').disabled = S.sv.busy; }
+    var ab = $('svAudioBtn');
+    if (ab) {
+      ab.hidden = !active;
+      ab.disabled = !active || !S.sv.auAvail;
+      var aicon = ab.querySelector('use');
+      if (aicon) aicon.setAttribute('href', S.sv.auOn ? '#i-volume' : '#i-volume-off');
+      var albl = ab.querySelector('span');
+      if (albl) albl.textContent = !S.sv.auAvail ? 'No audio' : (S.sv.auOn ? 'Sound on' : 'Sound off');
+      ab.title = !S.sv.auAvail ? (S.sv.auReason || 'System audio is not available on this PC') : (S.sv.auOn ? 'Mute the PC\u2019s system audio' : 'Unmute the PC\u2019s system audio');
+    }
     if ($('svStage')) $('svStage').classList.toggle('controlling', remoteCanDrive() && S.remote.inputMode === 'direct');
+    if (!(active && remoteCanDrive() && S.remote.inputMode === 'direct')) hideCursorRing();
     paintSvStats();
   }
 
@@ -1454,16 +1542,27 @@
     };
   }
 
-  function showCursorPulse(clientX, clientY) {
+  // Cursor feedback on the phone. The PC cursor is also composited into every
+  // captured frame, but at 4 fps that lags; this marker follows the finger or
+  // mouse instantly while direct control is active (held = stays at the last
+  // position, pulse = a click/tap).
+  function showCursorRing(clientX, clientY, pulse) {
     var stage = $('svStage'), ring = $('cursorRing');
     if (!stage || !ring) return;
     var sr = stage.getBoundingClientRect();
     ring.hidden = false;
     ring.style.left = (clientX - sr.left) + 'px';
     ring.style.top = (clientY - sr.top) + 'px';
+    ring.classList.add('held');
+    if (pulse === false) { ring.classList.remove('pulse'); return; }
     ring.classList.remove('pulse');
     void ring.offsetWidth;
     ring.classList.add('pulse');
+  }
+  function showCursorPulse(clientX, clientY) { showCursorRing(clientX, clientY, true); }
+  function hideCursorRing() {
+    var ring = $('cursorRing');
+    if (ring) { ring.hidden = true; ring.classList.remove('pulse'); ring.classList.remove('held'); }
   }
 
   function buttonName(b) { return b === 2 ? 'right' : (b === 1 ? 'middle' : 'left'); }
@@ -1516,6 +1615,7 @@
       if (ev.pointerType === 'touch' && directState.downPt) {
         if (Math.hypot(ev.clientX - directState.downPt.x, ev.clientY - directState.downPt.y) > 8) directState.moved = true;
       }
+      showCursorRing(ev.clientX, ev.clientY, false);
       var now = Date.now();
       if (now - directState.lastMoveMs < 24) return;
       var c = normCoordsFromEvent(ev);
@@ -1856,7 +1956,7 @@
       if (isPair) { failPairConnect(target, 'WebSocket failed to open (' + errText(e) + ').'); return; }
       setConn('offline'); scheduleReconnect(S.backoff); return;
     }
-    ws.binaryType = 'blob';
+    ws.binaryType = 'arraybuffer';
     S.ws = ws;
     if (isPair) {
       S.wsConnectTimer = setTimeout(function () {
@@ -1932,8 +2032,24 @@
       catch (e) { clearTimeout(timer); S.pending.delete(id); rej({ code: 'offline', hint: 'Send failed' }); }
     });
   }
+  // Binary WS messages are either a JPEG frame (starts 0xFF 0xD8) or a system
+  // audio chunk prefixed with the 4-byte "YCAU" magic.
+  function onBinary(data) {
+    if (!data) return;
+    if (typeof data === 'string') return;
+    if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) {
+      if (data.byteLength >= 4) {
+        var h = new Uint8Array(data, 0, 4);
+        if (h[0] === 0x59 && h[1] === 0x43 && h[2] === 0x41 && h[3] === 0x55) { onAudioChunk(data); return; }
+      }
+      onScreenFrame(data);
+      return;
+    }
+    // Blob (older browsers / tests): audio chunks arrive as ArrayBuffer only.
+    onScreenFrame(data);
+  }
   function onMessage(ev) {
-    if (typeof ev.data !== 'string') { onScreenFrame(ev.data); return; }
+    if (typeof ev.data !== 'string') { onBinary(ev.data); return; }
     var m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
     if (!m || typeof m !== 'object') return;
@@ -2579,6 +2695,7 @@
 
     if ($('svStartBtn')) $('svStartBtn').onclick = svStart;
     if ($('svStopBtn')) $('svStopBtn').onclick = function () { svStop(false); };
+    if ($('svAudioBtn')) $('svAudioBtn').onclick = toggleSvAudio;
     if ($('remoteStartBtn')) $('remoteStartBtn').onclick = function () { remoteStart(true); };
     if ($('remoteStopBtn')) $('remoteStopBtn').onclick = remoteStop;
     if ($('remotePasteBtn')) $('remotePasteBtn').onclick = pasteOnPc;

@@ -50,6 +50,11 @@ public const MAX_FPS = 8;
 public const CONSENT_TIMEOUT_MS = 60000;  // unanswered consent request expires
 public const GRAB_TIMEOUT_MS = 3000;      // wait for one "ok" line from the worker
 public const MAX_ERRORS = 5;              // consecutive capture failures stop the session
+public const AUDIO_CHUNK_MS = 100;        // PCM chunk size written by the audio worker
+public const AUDIO_MAX_CHUNKS = 12;       // worker keeps at most ~1.2 s of unsent audio
+public const AUDIO_MAX_PER_TICK = 4;      // cap chunks forwarded per tick (keeps latency low)
+public const AUDIO_MAGIC = "YCAU";        // 4-byte prefix of binary audio messages (s16le PCM)
+public const AUDIO_HEADER_BYTES = 4;
 
 // ---- capabilities ----------------------------------------------------------
 
@@ -168,6 +173,64 @@ public fn worker_program(backend: string) -> string {
     if backend == "powershell" { return "powershell.exe"; }
     if backend == "ffmpeg" { return "ffmpeg"; }
     return "";
+}
+
+// ---- system audio (WASAPI loopback) ----------------------------------------
+// While a screen session is active the node also runs tools/audio_worker.ps1,
+// which captures the default output device (loopback) and writes s16le PCM
+// chunks to <home>/staging/audio/audio_<seq>.pcm. Each tick forwards pending
+// chunks as binary WS messages: 4-byte "YCAU" magic + raw PCM. The phone plays
+// them through Web Audio; frames stay raw JPEG (0xFF 0xD8) so the two binary
+// streams never collide.
+
+public fn audio_worker_path() -> string {
+    let v = null;
+    try { v = env("YCONNECT_AUDIO_WORKER"); } catch (_e) { v = null; }
+    if v != null and v.is_some() {
+        let s = string(v.unwrap()).trim();
+        if s != "" { return s; }
+    }
+    let rel = "tools/audio_worker.ps1";
+    let present = false;
+    try { present = file_exists(rel); } catch (_e) { present = false; }
+    if present { return rel; }
+    try {
+        let c = cwd();
+        if c.is_ok() {
+            let p = path_join(string(c.unwrap()), rel);
+            if file_exists(p) { return p; }
+        }
+    } catch (_e) { }
+    try {
+        let a = path_join(config.app_dir(), rel);
+        if file_exists(a) { return a; }
+    } catch (_e) { }
+    return rel;
+}
+
+public fn audio_dir_for(ctx: map) -> string {
+    let home = "";
+    if ctx != null and ctx.has("home") and ctx["home"] != null { home = string(ctx["home"]); }
+    if home == "" { return "staging/audio"; }
+    return path_join(path_join(home, "staging"), "audio");
+}
+
+// Fixed argv for the audio worker (no shell string).
+public fn audio_worker_argv(script: string, dir: string, chunk_ms: int, max_chunks: int) -> list {
+    return [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", script,
+        "-Dir", dir, "-ChunkMs", string(chunk_ms), "-MaxChunks", string(max_chunks)
+    ];
+}
+
+// Audio is captured on Windows (WASAPI loopback). ctx["screen_audio"] == false
+// disables it for tests or a future setting.
+public fn audio_enabled(ctx: map, backend: string) -> bool {
+    if ctx != null and ctx.has("screen_audio") and ctx["screen_audio"] == false { return false; }
+    if backend == "fake" { return false; }
+    if backend != "powershell" { return false; }
+    return true;
 }
 
 // Fixed argv for the persistent capture worker (no shell string, ever).
@@ -293,8 +356,121 @@ fn emit_state_locked(ctx: map, now_ms: int, reason: string) {
 
 // ---- capture worker --------------------------------------------------------
 
+fn clean_audio_dir(dir: string) {
+    let names = null;
+    try { names = list_dir(dir); } catch (_e) { names = null; }
+    if names == null { return null; }
+    for n in names.unwrap() {
+        let s = string(n);
+        if s.starts_with("audio_") {
+            try { file_delete(path_join(dir, s)); } catch (_e) { }
+        }
+    }
+    return null;
+}
+
+// Stops the audio worker and deletes any unsent PCM chunks (lock held).
+fn stop_audio_locked(ctx: map) {
+    if ctx == null { return null; }
+    let h = null;
+    if ctx.has("audio_worker") { h = ctx["audio_worker"]; }
+    if h != null and type_of(h) != "string" {
+        try { proc_kill(h); } catch (_e) { }
+    }
+    ctx["audio_worker"] = null;
+    ctx["audio_ok"] = false;
+    let dir = "";
+    if ctx.has("audio_dir") and ctx["audio_dir"] != null { dir = string(ctx["audio_dir"]); }
+    if dir != "" { clean_audio_dir(dir); }
+    return null;
+}
+
+// Starts the WASAPI loopback audio worker (lock held). Never fails the screen
+// session: when no output device / worker is available the session continues
+// video-only with the reason in ctx["audio_reason"].
+fn start_audio_locked(ctx: map, backend: string) -> map {
+    if ctx.has("audio_fake") and ctx["audio_fake"] == true {
+        ctx["audio_worker"] = "fake";
+        ctx["audio_ok"] = true;
+        if not ctx.has("audio_dir") or ctx["audio_dir"] == null or string(ctx["audio_dir"]) == "" {
+            ctx["audio_dir"] = audio_dir_for(ctx);
+        }
+        let fdir = string(ctx["audio_dir"]);
+        try { dir_create(fdir); } catch (_e) { }
+        ctx["audio_rate"] = 48000;
+        ctx["audio_channels"] = 2;
+        ctx["audio_reason"] = "";
+        return map("ok", true, "reason", "");
+    }
+    if not audio_enabled(ctx, backend) {
+        let why = "System audio is captured on Windows only.";
+        if ctx.has("screen_audio") and ctx["screen_audio"] == false { why = "System audio is off."; }
+        ctx["audio_ok"] = false;
+        ctx["audio_reason"] = why;
+        return map("ok", false, "reason", why);
+    }
+    if ctx.has("audio_worker") and ctx["audio_worker"] != null and ctx["audio_ok"] == true {
+        return map("ok", true, "reason", "");
+    }
+    let script = audio_worker_path();
+    if not file_exists(script) {
+        let why = "Audio capture worker is missing (" + script + ")";
+        ctx["audio_ok"] = false;
+        ctx["audio_reason"] = why;
+        return map("ok", false, "reason", why);
+    }
+    let dir = audio_dir_for(ctx);
+    try { dir_create(dir); } catch (_e) { }
+    clean_audio_dir(dir);
+    let argv = audio_worker_argv(script, dir, AUDIO_CHUNK_MS, AUDIO_MAX_CHUNKS);
+    let r = proc_spawn("powershell.exe", argv, map("hidden", true));
+    if r.is_err() {
+        let why = "Could not start the audio capture worker: " + string(r.unwrap_err());
+        ctx["audio_ok"] = false;
+        ctx["audio_reason"] = why;
+        return map("ok", false, "reason", why);
+    }
+    let h = r.unwrap();
+    let rate = 48000;
+    let ch = 2;
+    let ok = false;
+    let why = "Audio capture worker did not start";
+    let rr = proc_read_line(h, 8000);
+    if rr.is_ok() {
+        let line = rr.unwrap();
+        if line != null {
+            let s = string(line).trim();
+            if s.starts_with("ready") {
+                let parts = s.split(" ");
+                if len(parts) >= 3 {
+                    rate = int(parts[1]);
+                    ch = int(parts[2]);
+                    ok = true;
+                }
+            } elif s.starts_with("err") {
+                why = "System audio unavailable: " + s;
+            }
+        }
+    }
+    if not ok {
+        try { proc_kill(h); } catch (_e) { }
+        clean_audio_dir(dir);
+        ctx["audio_ok"] = false;
+        ctx["audio_reason"] = why;
+        return map("ok", false, "reason", why);
+    }
+    ctx["audio_worker"] = h;
+    ctx["audio_dir"] = dir;
+    ctx["audio_rate"] = rate;
+    ctx["audio_channels"] = ch;
+    ctx["audio_ok"] = true;
+    ctx["audio_reason"] = "";
+    return map("ok", true, "reason", "");
+}
+
 // Stops the worker and removes any frame file (lock held).
 fn stop_worker_locked(ctx: map) {
+    stop_audio_locked(ctx);
     let h = ctx["screen_worker"];
     if h != null {
         try { proc_write(h, "quit\n"); } catch (_e) { }
@@ -481,6 +657,73 @@ fn send_frame_locked(ctx: map, rec: map, data) -> bool {
     return true;
 }
 
+// Sends one audio payload (YCAU header + PCM) to a phone session (lock held).
+fn send_audio_locked(ctx: map, rec: map, data) -> bool {
+    if ctx.has("screen_emit_audio") and ctx["screen_emit_audio"] != null {
+        let f = ctx["screen_emit_audio"];
+        let ok = false;
+        try { ok = f(string(rec["sid"]), data); } catch (_e) { ok = false; }
+        return ok == true;
+    }
+    let s = null;
+    try { s = sessions.sessions_get(ctx, string(rec["sid"])); } catch (_e) { s = null; }
+    if s == null or s["conn"] == null { return false; }
+    let r = ws_send_bytes(s["conn"], data);
+    if r.is_err() { return false; }
+    return true;
+}
+
+// Forwards pending PCM chunks from the audio worker to every active session.
+// Each chunk file is deleted right after it is read; chunks are sent in file
+// name order (audio_00000001.pcm ...). Returns the number of chunks sent.
+fn audio_poll_locked(ctx: map, now_ms: int) -> int {
+    if ctx == null or not ctx.has("screen_sessions") or ctx["screen_sessions"] == null { return 0; }
+    let have_worker = ctx.has("audio_worker") and ctx["audio_worker"] != null;
+    if not have_worker { return 0; }
+    let dir = "";
+    if ctx.has("audio_dir") and ctx["audio_dir"] != null { dir = string(ctx["audio_dir"]); }
+    if dir == "" { return 0; }
+    let names_r = null;
+    try { names_r = list_dir(dir); } catch (_e) { names_r = null; }
+    if names_r == null { return 0; }
+    let pending = [];
+    for n in names_r.unwrap() {
+        let s = string(n);
+        if s.starts_with("audio_") and s.ends_with(".pcm") { pending.push(s); }
+    }
+    if len(pending) == 0 { return 0; }
+    pending.sort();
+    let sent = 0;
+    let taken = 0;
+    for name in pending {
+        if taken >= AUDIO_MAX_PER_TICK { break; }
+        let fp = path_join(dir, string(name));
+        let rb = null;
+        try { rb = read_bytes(fp); } catch (_e) { rb = null; }
+        try { file_delete(fp); } catch (_e) { }
+        taken = taken + 1;
+        if rb == null or rb.is_err() { continue; }
+        let pcm = rb.unwrap();
+        if len(pcm) == 0 { continue; }
+        let payload = bytes_concat([bytes(AUDIO_MAGIC), pcm]);
+        let n = len(payload);
+        let sids = [];
+        for k in ctx["screen_sessions"].keys() { sids.push(k); }
+        for sid in sids {
+            if not ctx["screen_sessions"].has(sid) { continue; }
+            let rec = ctx["screen_sessions"][sid];
+            if rec["state"] != "active" { continue; }
+            if send_audio_locked(ctx, rec, payload) {
+                rec["audio_chunks"] = int(rec["audio_chunks"]) + 1;
+                rec["audio_bytes"] = int(rec["audio_bytes"]) + n;
+                rec["audio_last_at"] = now_ms;
+                sent = sent + 1;
+            }
+        }
+    }
+    return sent;
+}
+
 // ---- session registry ------------------------------------------------------
 
 fn find_locked(ctx: map, sid: string) {
@@ -552,19 +795,26 @@ fn start_locked(ctx: map, sess, now_ms: int, caps: map, via: string) -> map {
         "since", now_ms,
         "state", "active",
         "frames", 0, "bytes", 0, "capture_ms", 0,
-        "last_frame_at", 0, "last_grab", 0, "last_size", 0, "errors", 0
+        "last_frame_at", 0, "last_grab", 0, "last_size", 0, "errors", 0,
+        "audio_chunks", 0, "audio_bytes", 0, "audio_last_at", 0
     );
     ctx["screen_sessions"][sid] = rec;
-    log_audit(ctx, device_id, "screen.start", device + " backend=" + backend + " via=" + via + " " + string(SCREEN_WIDTH) + "x" + string(SCREEN_HEIGHT) + "@" + string(fps));
+    let au = start_audio_locked(ctx, backend);
+    let audio_on = au["ok"] == true;
+    log_audit(ctx, device_id, "screen.start", device + " backend=" + backend + " via=" + via + " " + string(SCREEN_WIDTH) + "x" + string(SCREEN_HEIGHT) + "@" + string(fps) + " audio=" + string(audio_on));
     notify_phone(ctx, sid, map(
         "state", "active", "id", rec["id"], "device", device, "since", now_ms,
-        "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", fps, "reason", ""
+        "width", SCREEN_WIDTH, "height", SCREEN_HEIGHT, "fps", fps, "reason", "",
+        "audio", audio_on, "audio_rate", ctx["audio_rate"], "audio_channels", ctx["audio_channels"],
+        "audio_reason", ctx["audio_reason"]
     ));
     emit_state_locked(ctx, now_ms, "started");
     return map(
         "ok", true, "state", "active", "already", false, "id", rec["id"],
         "since", now_ms, "device", device, "width", SCREEN_WIDTH,
-        "height", SCREEN_HEIGHT, "fps", fps, "backend", backend
+        "height", SCREEN_HEIGHT, "fps", fps, "backend", backend,
+        "audio", audio_on, "audio_rate", ctx["audio_rate"], "audio_channels", ctx["audio_channels"],
+        "audio_reason", ctx["audio_reason"]
     );
 }
 
@@ -900,6 +1150,9 @@ public fn tick(ctx: map, now_ms: int) -> int {
                     }
                 }
             }
+            // System audio chunks are forwarded independently of frame pacing
+            // (video stays 4 fps, audio runs at 10 x 100 ms chunks per second).
+            audio_poll_locked(ctx, now_ms);
         }
     }
     lock.unlock();
@@ -938,7 +1191,8 @@ public fn status(ctx: map, now_ms: int) -> map {
                 "id", rec["id"], "device", rec["device"], "device_id", rec["device_id"],
                 "since", rec["since"], "frames", rec["frames"], "bytes", rec["bytes"],
                 "last_frame_at", rec["last_frame_at"], "last_age_ms", age,
-                "capture_ms", rec["capture_ms"], "last_size", rec["last_size"], "errors", rec["errors"]
+                "capture_ms", rec["capture_ms"], "last_size", rec["last_size"], "errors", rec["errors"],
+                "audio_chunks", rec["audio_chunks"], "audio_bytes", rec["audio_bytes"]
             ));
             if not active {
                 active = true;
@@ -976,6 +1230,22 @@ public fn status(ctx: map, now_ms: int) -> map {
         let elapsed = now_ms - int(s0["since"]);
         if elapsed > 0 { fps = (int(s0["frames"]) * 1000) / elapsed; }
     }
+    let audio_on = false;
+    let audio_rate = 0;
+    let audio_ch = 0;
+    let audio_chunks = 0;
+    let audio_bytes = 0;
+    let audio_reason = "";
+    if ctx != null {
+        if ctx.has("audio_ok") and ctx["audio_ok"] == true { audio_on = true; }
+        if ctx.has("audio_rate") and ctx["audio_rate"] != null { audio_rate = int(ctx["audio_rate"]); }
+        if ctx.has("audio_channels") and ctx["audio_channels"] != null { audio_ch = int(ctx["audio_channels"]); }
+        if ctx.has("audio_reason") and ctx["audio_reason"] != null { audio_reason = string(ctx["audio_reason"]); }
+        if len(sessions_out) > 0 {
+            audio_chunks = int(sessions_out[0]["audio_chunks"]);
+            audio_bytes = int(sessions_out[0]["audio_bytes"]);
+        }
+    }
     return map(
         "available", caps["available"],
         "backend", backend,
@@ -992,6 +1262,12 @@ public fn status(ctx: map, now_ms: int) -> map {
         "fps", fps,
         "bytes_per_frame", bytes,
         "capture_ms", capture_ms,
+        "audio", audio_on,
+        "audio_rate", audio_rate,
+        "audio_channels", audio_ch,
+        "audio_chunks", audio_chunks,
+        "audio_bytes", audio_bytes,
+        "audio_reason", audio_reason,
         "reason", reason,
         "consent_ms", CONSENT_TIMEOUT_MS
     );
@@ -1032,6 +1308,10 @@ public fn session_status(ctx: map, sess, now_ms: int) -> map {
         "width", st["width"],
         "height", st["height"],
         "fps", st["fps_cap"],
+        "audio", st["audio"],
+        "audio_rate", st["audio_rate"],
+        "audio_channels", st["audio_channels"],
+        "audio_reason", st["audio_reason"],
         "reason", st["reason"]
     );
 }

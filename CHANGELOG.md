@@ -7,6 +7,28 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **Screen view shows the mouse cursor — and system audio**: the screen view
+  used to be a silent, cursor-less JPEG stream. `tools\capture_worker.ps1`
+  now paints the live Windows cursor into every frame (`GetCursorInfo` +
+  `DrawIconEx`, before scaling) and runs DPI-aware so the pointer sits on the
+  right pixel at 125% / 150% scaling; this covers both the PC user's own mouse
+  and moves sent by remote control (Direct or Trackpad). In Direct control the
+  phone also draws an instant cursor ring that follows the finger or mouse,
+  stays at the last position and pulses on click/tap (4 fps frames alone lag
+  behind your hand). A new `tools\audio_worker.ps1` captures what the PC is
+  playing with WASAPI loopback (no external tools or virtual cable), writing
+  100 ms s16le stereo PCM chunks; the node forwards them as binary WebSocket
+  messages prefixed with the `YCAU` magic (video stays raw JPEG) and the phone
+  plays them through Web Audio with a jitter buffer. The phone toolbar gains a
+  **Sound on / Sound off** toggle, `screen.start` / `screen.status` report
+  `audio`, `audio_rate`, `audio_channels` and `audio_reason`, and a missing
+  output device only turns audio off — screen view keeps working video-only.
+  The desktop consent prompt and viewing banner now mention the cursor and
+  system audio. Verified with the live smoke (13 frames + 35 YCAU chunks in
+  3.6 s against the real capture/audio workers), a 440 Hz loopback capture
+  test, and a headless-Chromium phone run (18/18: sound toggle, audio stats,
+  cursor ring following the pointer, move_abs sent).
+
 - **`start.bat` (source launcher) no longer leaves pairing links dead**:
   `yconnect\start.bat` now stops any previous YConnect process still holding
   ports 47800/47801/47802/47880/47881 (source run, portable exe or installed

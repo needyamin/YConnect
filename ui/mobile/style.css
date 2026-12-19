@@ -839,6 +839,9 @@ a { color: var(--accent); text-decoration: none; }
   transition: transform .18s ease-out, opacity .25s ease-out;
 }
 .cursor-ring.pulse { opacity: 1; transform: translate(-50%, -50%) scale(1.25); }
+.cursor-ring.held { opacity: 0.9; transform: translate(-50%, -50%) scale(1); }
+.cursor-ring.held.pulse { opacity: 1; transform: translate(-50%, -50%) scale(1.25); }
+.sv-stage.controlling .cursor-ring.held { box-shadow: 0 0 0 2px rgba(7, 10, 15, 0.55); }
 
 .fs-hud {
   position: absolute; bottom: 10px; right: 10px; left: 10px;

@@ -370,7 +370,7 @@
       if (viewing) {
         var who = scr.device || 'A phone';
         var extra = (Number(scr.viewers) || 1) > 1 ? ' (+' + ((Number(scr.viewers) || 1) - 1) + ' more)' : '';
-        $('screenBannerText').textContent = 'Screen is being viewed by ' + who + extra;
+        $('screenBannerText').textContent = 'Screen is being viewed by ' + who + extra + (scr.audio ? ' \u2014 screen and system audio' : '');
         var sbtn = $('screenStopBtn');
         if (sbtn) { sbtn.disabled = !!S.screenStopBusy; }
       }
@@ -1666,7 +1666,7 @@
     return '<div class="modal-back" data-action="modal-back" data-modal="screen">' +
       '<div class="modal small" role="dialog" aria-modal="true" aria-label="Screen view request">' +
       '<div class="modal-head"><div><h3>' + esc(r.device || 'A phone') + ' wants to view this PC\u2019s screen</h3>' +
-      '<p>Frames are captured on demand at 1280\u00d7720 JPEG, up to 4 fps, and sent only to this phone while the session is live. Nothing is recorded to disk.</p></div>' +
+      '<p>Frames are captured on demand at 1280\u00d7720 JPEG, up to 4 fps, with the mouse cursor drawn in, together with this PC\u2019s system audio (speaker loopback), and sent only to this phone while the session is live. Nothing is recorded to disk.</p></div>' +
       '<button class="icon-btn" type="button" data-action="screen-consent-deny" aria-label="Deny screen view">' + ic('i-x') + '</button></div>' +
       '<div class="screen-consent-meta"><span class="chip warn" id="screenConsentChip"><i></i><span id="screenConsentLeft">Expires in ' + left + 's</span></span></div>' +
       (S.screenConsent.error ? '<p class="msg err" role="alert">' + esc(S.screenConsent.error) + '</p>' : '') +
@@ -1674,7 +1674,7 @@
       '<button class="btn ghost" type="button" data-action="screen-consent-deny"' + (S.screenConsent.busy ? ' disabled' : '') + '>Deny</button>' +
       '<button class="btn dark" type="button" data-action="screen-consent-allow" id="screenAllowBtn"' + (S.screenConsent.busy ? ' disabled' : '') + '>' + ic('i-eye') + (S.screenConsent.busy ? ' Answering\u2026' : ' Allow screen view') + '</button>' +
       '</div>' +
-      '<p class="modal-note">While a phone is viewing, a persistent banner stays pinned to the top of this window with a Stop button. Capture pauses while the pairing window is open and stops when the PC locks.</p>' +
+      '<p class="modal-note">While a phone is viewing, a persistent banner stays pinned to the top of this window with a Stop button. Capture pauses while the pairing window is open and stops when the PC locks. System audio (what this PC plays) is streamed only while the screen view is live.</p>' +
       '</div></div>';
   }
 

@@ -97,6 +97,26 @@ fn main() {
         screen.loop(c);
         return null;
     };
+    // System audio: fake loopback feeder. While a screen session is active it
+    // writes 100 ms s16le stereo PCM chunks (19200 bytes) into the audio dir;
+    // screen.tick forwards them to the phone as YCAU-prefixed binary messages.
+    c["audio_fake"] = true;
+    let audio_dir = path_join(OUT, "audio");
+    try { dir_create(audio_dir); } catch (_e) { }
+    c["audio_dir"] = audio_dir;
+    c["e2e_audio_seq"] = 0;
+    spawn fn() {
+        while not c["stop"] {
+            sleep_ms(100);
+            if len(c["screen_sessions"]) == 0 { continue; }
+            c["e2e_audio_seq"] = int(c["e2e_audio_seq"]) + 1;
+            let s = string(c["e2e_audio_seq"]);
+            while len(s) < 8 { s = "0" + s; }
+            let nm = "audio_" + s + ".pcm";
+            try { write_file(path_join(audio_dir, nm), "0".repeat(19200)); } catch (_e) { }
+        }
+        return null;
+    };
     let dev_id = "";
     let pair_enabled = true;
     // Same scopes a phone gets when the user keeps the defaults.
