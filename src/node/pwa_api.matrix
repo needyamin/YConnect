@@ -738,7 +738,13 @@ public fn stop_pwa_server(ctx: map) -> bool {
     return not plain_up and not tls_up;
 }
 
-fn https_accept_loop(ctx: map, listener) {
+// tls_accept() blocks inside the TLS handshake with no handshake timeout: one
+// idle TCP connection (browser preconnect / WebSocket backup socket) would
+// stall every HTTPS page load. Several workers keep serving while a silent
+// socket occupies one of them (same fix as the wss gateway).
+public const HTTPS_ACCEPT_WORKERS = 16;
+
+fn https_accept_worker(ctx: map, listener) {
     while not ctx["stop"] and not ctx["pwa_stop"] {
         let r = tls_accept(listener, 400);
         if r == null { continue; }
@@ -757,6 +763,16 @@ fn https_accept_loop(ctx: map, listener) {
     ctx["https_listener"] = null;
     ctx["https_on"] = false;
     try { tcp_close(listener); } catch (_e) { }
+    return null;
+}
+
+fn https_accept_loop(ctx: map, listener) {
+    for _i in range(HTTPS_ACCEPT_WORKERS) {
+        spawn fn() {
+            https_accept_worker(ctx, listener);
+            return null;
+        };
+    }
     return null;
 }
 

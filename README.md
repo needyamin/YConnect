@@ -274,6 +274,12 @@ on every device with no setup. The page finishes the secure setup by itself:
   Trusted LAN; the banner still offers the manual certificate install
   (`yconnect-ca.cer`) and **Open secure link** to switch to HTTPS.
 
+The TLS listeners (`wss://` 47800, HTTPS UI 47881, bulk 47801) each run a pool
+of accept workers, so an idle browser preconnect socket cannot stall other
+clients. If a browser loads the HTTPS page but rejects the certificate for
+`wss://`, the page returns to the plain-HTTP pairing link and offers the
+certificate installer instead of failing with "Could not open wss://…".
+
 The desktop **Connection health** card reports the HTTPS listener. Without a
 public domain, the local CA is the recommended method: Let's Encrypt cannot
 issue certificates for private LAN IP addresses.

@@ -374,7 +374,13 @@ public fn handle_bulk(ctx: map, conn) {
 
 // ---- listener --------------------------------------------------------------
 
-public fn bulk_accept_loop(ctx: map, listener) {
+// tls_accept() blocks inside the TLS handshake with no handshake timeout, so a
+// single idle TCP connection would stall every bulk transfer. Several accept
+// workers keep transfers moving while a silent socket occupies one of them
+// (same fix as the wss gateway and the HTTPS PWA host).
+public const BULK_ACCEPT_WORKERS = 8;
+
+fn bulk_accept_worker(ctx: map, listener) {
     while not ctx["stop"] {
         let r = tls_accept(listener, 400);
         if r == null { continue; }
@@ -389,6 +395,16 @@ public fn bulk_accept_loop(ctx: map, listener) {
         }
     }
     try { tcp_close(listener); } catch (_e) { }
+    return null;
+}
+
+public fn bulk_accept_loop(ctx: map, listener) {
+    for _i in range(BULK_ACCEPT_WORKERS) {
+        spawn fn() {
+            bulk_accept_worker(ctx, listener);
+            return null;
+        };
+    }
     return null;
 }
 

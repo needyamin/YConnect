@@ -357,12 +357,23 @@ public fn handle_peer(ctx: map, conn, kind: string) {
 
 // ---- accept loops ----------------------------------------------------------
 
-public fn tls_accept_loop(ctx: map, listener) {
+// tls_accept() blocks inside the TLS handshake with no handshake timeout. One
+// idle/half-open TCP connection (a browser preconnect or WebSocket backup
+// socket that never starts TLS, a dropped client) would therefore stall the
+// single accept loop and every other wss:// client would time out. A small
+// pool of accept workers fixes that: a silent socket occupies one worker, the
+// rest keep accepting and completing handshakes. 16 workers cover the handful
+// of idle sockets browsers open while still allowing concurrent connections. Extra workers matter when a browser leaves several
+// half-open sockets behind after repeated attempts.
+public const TLS_ACCEPT_WORKERS = 16;
+
+fn tls_accept_worker(ctx: map, listener) {
     while not ctx["stop"] {
         let r = tls_accept(listener, 400);
         if r == null { continue; }
         if r.is_ok() {
             let stream = r.unwrap();
+            gw_log(ctx, "wss connection accepted on :" + string(ctx["port"]));
             spawn fn() {
                 handle_peer(ctx, stream, "wss");
                 return null;
@@ -372,6 +383,16 @@ public fn tls_accept_loop(ctx: map, listener) {
         }
     }
     try { tcp_close(listener); } catch (_e) { }
+    return null;
+}
+
+public fn tls_accept_loop(ctx: map, listener) {
+    for _i in range(TLS_ACCEPT_WORKERS) {
+        spawn fn() {
+            tls_accept_worker(ctx, listener);
+            return null;
+        };
+    }
     return null;
 }
 

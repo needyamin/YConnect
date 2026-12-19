@@ -205,7 +205,7 @@
     pending: new Map(), nextId: 1,
     backoff: 1000, reconnectTimer: null, pairTries: 0,
     info: null, ping: null, latency: null,
-    secure: { probing: false, trusted: false, helperTried: false, helperShown: false, helperUrl: '' },
+    secure: { probing: false, trusted: false, failed: false, helperTried: false, helperShown: false, helperUrl: '' },
     files: [], active: [],
     queue: [],
     screen: 'home',
@@ -341,6 +341,23 @@
   function helperUrl() {
     return '/yconnect-connect.cmd?h=' + encodeURIComponent(S.startLinkHash || location.hash || '');
   }
+  // The HTTPS page loaded (this browser accepted it for the page) but the
+  // wss:// socket was rejected — for example a certificate exception that only
+  // covers the page port, or a browser with its own certificate store. The
+  // fallback link carries nf=1 in its fragment (http and https origins do not
+  // share storage) so the plain-HTTP page does not bounce straight back to
+  // https://, and instead offers the certificate installer.
+  function httpsFailedHere() {
+    if (location.protocol === 'https:') return false;
+    return /[#&]nf=1(&|$)/.test(S.startLinkHash || '');
+  }
+  function httpOriginWithHash() {
+    var host = location.hostname || (S.ping && S.ping.https_host) || '';
+    var port = parseInt(S.ping && S.ping.ui_port, 10) || 47880;
+    var hash = S.startLinkHash || '';
+    if (hash && !/[#&]nf=1(&|$)/.test(hash)) hash += '&nf=1';
+    return 'http://' + host + ':' + port + '/' + hash;
+  }
   function triggerHelperDownload() {
     var url = helperUrl();
     S.secure.helperUrl = url;
@@ -372,6 +389,22 @@
   }
   function maybeAutoSecure() {
     if (location.protocol === 'https:' || !httpsReady()) return;
+    // Already tried https:// for this link and the secure socket was rejected:
+    // stay on http:// and guide the certificate install instead of looping.
+    if (httpsFailedHere()) {
+      S.secure.trusted = false;
+      S.secure.failed = true;
+      if (S.pendingPair && S.startLinkHash) autoDownloadHelper();
+      if (S.pendingPair && !S.pairFailed) {
+        S.pairFailed = {
+          code: 'offline',
+          hint: pairFailHint({ scheme: 'wss', host: location.hostname, port: parseInt(S.ping.wss_port, 10) || 47800 })
+        };
+        renderPair();
+      }
+      renderBanner();
+      return;
+    }
     if (S.secure.probing) return;
     S.secure.probing = true;
     probeHttpsTrust().then(function (ok) {
@@ -413,14 +446,16 @@
       var ca = S.ping.ca_url || '';
       // Windows PCs: one-click installer that trusts the local CA and reopens
       // this exact link over HTTPS, where wss:// pairs automatically.
-      if (isWindowsDesktop() && helperAvailable() && (S.secure.helperShown || !!S.pendingPair || !!S.pairFailed || !S.pc)) {
-        var msg = S.secure.helperShown
-          ? 'The installer <b>YConnect-Connect.cmd</b> was downloaded. Open it once — it installs the certificate on this PC and reopens this link over HTTPS.'
-          : 'Secure WebSocket (wss://) needs the PC\'s certificate on this PC. Download the one-click installer, open it once, and this link continues over HTTPS automatically.';
+      if (isWindowsDesktop() && helperAvailable() && (S.secure.helperShown || S.secure.failed || !!S.pendingPair || !!S.pairFailed || !S.pc)) {
+        var msg = S.secure.failed
+          ? 'This browser rejected YConnect\'s certificate for the secure socket. Open <b>YConnect-Connect.cmd</b> once — it installs the certificate on this PC and reopens this link over HTTPS.'
+          : S.secure.helperShown
+            ? 'The installer <b>YConnect-Connect.cmd</b> was downloaded. Open it once — it installs the certificate on this PC and reopens this link over HTTPS.'
+            : 'Secure WebSocket (wss://) needs the PC\'s certificate on this PC. Download the one-click installer, open it once, and this link continues over HTTPS automatically.';
         b.hidden = false; b.className = 'banner';
         b.innerHTML = '<span>' + msg + '</span>' +
           '<span class="banner-actions">' +
-          '<button type="button" id="bnInstallCert">' + (S.secure.helperShown ? 'Download again' : 'Install certificate') + '</button>' +
+          '<button type="button" id="bnInstallCert">' + ((S.secure.helperShown || S.secure.failed) ? 'Download again' : 'Install certificate') + '</button>' +
           '<button type="button" id="bnSecureOpen">Open secure link</button>' +
           '</span>';
         var ic = $('bnInstallCert');
@@ -1705,13 +1740,14 @@
     var host = (target && target.host) || '';
     var port = (target && target.port) || 47802;
     if (target && target.scheme === 'wss' && location.protocol === 'https:') {
-      return 'Could not open wss://' + host + ':' + port + '. Make sure YConnect is running, the Windows Firewall rule covers port ' + port + ', and that this device trusts the PC\'s certificate (install ' + location.origin + '/yconnect-ca.cer once, or open https://' + host + ':' + port + ' and accept it).';
+      return 'Could not open wss://' + host + ':' + port + '. This browser loaded the HTTPS page but rejected YConnect\'s certificate for the secure socket. Install ' + location.origin + '/yconnect-ca.cer on this device, or open the pairing link over http://' + host + ':' + (parseInt(S.ping && S.ping.ui_port, 10) || 47880) + '/ so it can set the certificate up for you.';
     }
     if (target && target.scheme === 'wss') {
       if (httpsReady() && isWindowsDesktop()) {
         return 'Could not open wss://' + host + ':' + port + ' — this PC does not trust YConnect\'s certificate yet. Open the downloaded YConnect-Connect.cmd (or click Install certificate in the banner above); it installs the certificate and reopens this link over HTTPS automatically.';
       }
-      return 'Could not open wss://' + host + ':' + port + ' — the browser is probably rejecting the PC\'s self-signed certificate. Open https://' + host + ':' + port + ' once, click Advanced → Proceed, then try again. Or open this pairing link in Microsoft Edge.';
+      var caUrl = (S.ping && S.ping.ca_url) ? location.origin + S.ping.ca_url : 'the YConnect certificate';
+      return 'Could not open wss://' + host + ':' + port + ' — this browser does not trust YConnect\'s certificate yet. Install ' + caUrl + ' on this device, then open this link again.';
     }
     if (S.ping && S.ping.trusted_lan === false) {
       return 'Trusted LAN mode is OFF on the PC, so plain WebSocket port ' + port + ' is closed. On the PC open YConnect → Settings → Trusted LAN mode, turn it on, then try again.';
@@ -1746,8 +1782,18 @@
     }
     return 'Connected to ws://' + host + ':' + port + ', but the browser never received any data from the PC. Chrome and Firefox on Windows can stall plain ws:// connections like this. Open this same link in Microsoft Edge instead, or pair from your phone.';
   }
-  function failPairConnect(target, reason) {
+  function failPairConnect(target, reason, socketFailed) {
     clearWsConnectTimer();
+    // https:// page whose wss:// socket never opened: the browser accepted the
+    // page (or the user clicked through a warning) but rejects the certificate
+    // for the secure socket. Go back to the plain-HTTP link with the same
+    // pairing fragment, flagged so it stays there and offers the certificate
+    // installer instead of bouncing to https:// again.
+    if (socketFailed && location.protocol === 'https:' && target && target.scheme === 'wss' && S.startLinkHash) {
+      dropSocket();
+      location.replace(httpOriginWithHash());
+      return;
+    }
     var host = (target && target.host) || '';
     var port = (target && target.port) || 47802;
     S.pairConnecting = false;
@@ -1816,7 +1862,7 @@
       S.wsConnectTimer = setTimeout(function () {
         if (gen !== S.wsGen || S.wsOpen) return;
         dropSocket();
-        failPairConnect(target, 'Timed out connecting to ' + scheme + '://' + dialHost + ':' + port + '. Windows Firewall may be blocking port ' + port + ', or the PC network profile is set to Public.');
+        failPairConnect(target, 'Timed out connecting to ' + scheme + '://' + dialHost + ':' + port + '. Windows Firewall may be blocking port ' + port + ', or the PC network profile is set to Public.', true);
       }, 6000);
     }
     ws.onopen = function () {
@@ -1841,7 +1887,7 @@
       if (S.pendingPair && !S.wsOpen) {
         var tgt = S.pendingPair;
         dropSocket();
-        failPairConnect(tgt);
+        failPairConnect(tgt, undefined, true);
       }
     };
   }
@@ -1864,7 +1910,7 @@
     if (S.pendingPair) {
       var wasSent = S.pairSent;
       var tgt = S.pendingPair;
-      failPairConnect(tgt, wasSent ? 'PC closed the pairing connection before approval (window may have expired or been cancelled).' : undefined);
+      failPairConnect(tgt, wasSent ? 'PC closed the pairing connection before approval (window may have expired or been cancelled).' : undefined, !wasSent);
       return;
     }
     if (S.pc && !S.authFailed) {
@@ -1959,7 +2005,7 @@
       } catch (e) { verified = false; }
       if (!verified) throw new Error('Pairing transcript signature invalid');
       S.pc = { host: pp.host, port: pp.port || 47802, scheme: pp.scheme === 'wss' ? 'wss' : 'ws', pcPub: pcPub, name: pcName(), deviceId: r.device_id, token: r.http_token || '', scopes: r.scopes || ['files'] };
-      S.authFailed = null; savePc();
+      S.authFailed = null; S.secure.failed = false; savePc();
       toast('Paired with ' + pcName());
       connect();
       showScreen('files');
@@ -2629,7 +2675,10 @@
     showScreen('pair');
     // On an https page the link's port is the plain ws port, so wait for
     // /api/ping (boot) to learn the TLS gateway port before dialling wss://.
-    if (location.protocol === 'https:' && !S.ping) { renderPair(); }
+    // After an https attempt that could not open wss://, this plain-HTTP page
+    // waits for maybeAutoSecure() to show the certificate installer instead of
+    // dialling again.
+    if ((location.protocol === 'https:' && !S.ping) || httpsFailedHere()) { renderPair(); }
     else { connect(); }
     // A new link pasted into an already-open tab gets the same secure upgrade.
     if (location.protocol !== 'https:' && S.ping) { S.secure.helperTried = false; maybeAutoSecure(); }
@@ -2668,7 +2717,7 @@
         if (secureLink && S.pendingPair.scheme !== 'wss') { S.pendingPair.scheme = 'wss'; changed = true; }
         if ($('inHost')) $('inHost').value = S.pendingPair.host;
         if ($('inPort')) $('inPort').value = String(S.pendingPair.port);
-        if ((changed || !S.wsOpen) && !S.pairSent && !S.pairConnecting) { connect(); }
+        if ((changed || !S.wsOpen) && !S.pairSent && !S.pairConnecting && !httpsFailedHere()) { connect(); }
       }
       renderAll();
       // One link, automatic setup: jump to https:// when this device already

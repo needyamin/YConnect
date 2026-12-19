@@ -7,6 +7,29 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **"Could not open wss://<pc-ip>:47800" fixed — idle TCP sockets no longer
+  stall the TLS listeners**: `tls_accept()` blocks inside the TLS handshake
+  with no handshake timeout, so a single idle/half-open TCP connection to port
+  47800 (a browser preconnect or WebSocket backup socket that never starts
+  TLS, or a socket left behind by an aborted attempt) froze the only accept
+  loop and every real `wss://` handshake timed out — the pairing page then
+  showed "Could not open wss://<pc-ip>:47800" even though YConnect was running
+  and the certificate was trusted. The wss gateway (47800), the HTTPS PWA host
+  (47881) and the bulk TLS listener (47801) now each run a small pool of
+  accept workers (16/16/8): a silent socket occupies one worker while the
+  rest keep accepting and completing handshakes. Verified with idle raw TCP
+  sockets held open on 47800/47881: TLS handshakes and full `wss://` pairing
+  complete in milliseconds.
+- **HTTPS pairing failures recover instead of dead-ending**: when a browser
+  loads `https://<pc-ip>:47881/` but rejects the certificate for the
+  `wss://` socket (for example a one-off certificate exception that only
+  covers the page port, or a browser with its own certificate store), the
+  page now returns to the plain-HTTP pairing link with the same fragment plus
+  `nf=1`, stays there, and offers the `YConnect-Connect.cmd` installer (or the
+  manual CA install on non-Windows devices) instead of showing the old
+  "open https://…:47800 and accept it" hint. The failure hint text now
+  explains the real cause and how to fix it.
+
 - **PWA service worker is network-first (fixes stale `app.js` after an
   update)**: the worker cached `index.html`/`app.js` cache-first under a fixed
   `yconnect-pwa-v1` name, so browsers that had visited the HTTPS page kept

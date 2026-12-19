@@ -169,8 +169,31 @@ TLS gateway (`wss://<pc-ip>:47800`) automatically:
 - On a phone or a PC where you prefer the manual path, install
   `http://<pc-ip>:47880/yconnect-ca.cer` once, then click **Open secure
   link** in the banner (`https://<pc-ip>:47881/`) — no warning.
-- As a fallback you can still open `https://<pc-ip>:47800` once, click
-  **Advanced → Proceed**, then pair again, or use **Microsoft Edge**.
+- As a fallback you can use **Microsoft Edge**, or install the CA on the
+  device (`http://<pc-ip>:47880/yconnect-ca.cer`) and reload the pairing link.
+
+**The pairing page says "Could not open wss://<pc-ip>:47800"**
+Port 47800 is the TLS control gateway; the page reached the PC (the HTTPS page
+loaded) but the secure WebSocket handshake never completed. Two causes:
+
+1. **Old build (fixed):** `tls_accept()` had no handshake timeout, so one idle
+   TCP connection to 47800 — a browser preconnect/WebSocket backup socket that
+   never starts TLS, or a socket left behind by an earlier aborted attempt —
+   blocked the only accept loop and every real `wss://` handshake timed out.
+   Current builds run a pool of 16 accept workers on 47800 (and on the HTTPS
+   and bulk listeners), so a silent socket cannot stall other clients. Update
+   to the current build and restart YConnect.
+2. **The browser rejects the certificate for `wss://`:** for example a
+   certificate exception that only covers the page port, or a browser with its
+   own certificate store. The page now detects this and returns to the
+   plain-HTTP pairing link, where the banner offers **Install certificate**
+   (`YConnect-Connect.cmd` on Windows, or `yconnect-ca.cer` manually on other
+   devices). Install it once and reopen the link.
+
+Do **not** try to "accept" `https://<pc-ip>:47800` in the browser — a
+WebSocket handshake shows no certificate warning page, so that does not help.
+Check `<data>\logs\gateway.log`: each accepted secure socket now logs
+`wss connection accepted on :47800`.
 
 To tell "the request never arrived" apart from "the browser got no frames",
 check `<data>\logs\gateway.log` on the PC: every accepted plain-WS connection

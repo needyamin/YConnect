@@ -1162,6 +1162,15 @@ fn main() -> int {
         assert(sw.contains("c.navigate") && sw.contains("caches.delete(k)"), "service worker deletes old caches and reloads stale pages once");
         let djs = read_file("ui/desktop/app.js").unwrap();
         assert(djs.contains("pairLinkUrl") && not djs.contains("pairCaUrl") && djs.contains("One link, automatic setup"), "desktop pair modal shows one pairing link (no second CA link box)");
+        // TLS listeners run a pool of accept workers: tls_accept() blocks in the
+        // handshake with no timeout, so one idle browser preconnect socket must
+        // not stall every other wss:// / https:// client.
+        let gw_src = read_file("src/node/gateway.matrix").unwrap();
+        assert(gw_src.contains("TLS_ACCEPT_WORKERS") && gw_src.contains("tls_accept_worker") && gw_src.contains("for _i in range(TLS_ACCEPT_WORKERS)"), "wss gateway runs a pool of TLS accept workers");
+        assert(pwa_src.contains("HTTPS_ACCEPT_WORKERS") && pwa_src.contains("https_accept_worker") && pwa_src.contains("for _i in range(HTTPS_ACCEPT_WORKERS)"), "HTTPS PWA host runs a pool of TLS accept workers");
+        let bulk_src = read_file("src/node/bulk.matrix").unwrap();
+        assert(bulk_src.contains("BULK_ACCEPT_WORKERS") && bulk_src.contains("bulk_accept_worker") && bulk_src.contains("for _i in range(BULK_ACCEPT_WORKERS)"), "bulk TLS listener runs a pool of accept workers");
+        assert(mjs.contains("httpsFailedHere") && mjs.contains("nf=1") && mjs.contains("httpOriginWithHash") && mjs.contains("socketFailed"), "mobile client falls back to the HTTP link with the installer when wss:// is rejected on https");
     });
 
     // ---- network diagnostics (Public profile / missing rules) --------------
