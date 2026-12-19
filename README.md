@@ -346,6 +346,13 @@ not been executed on a Linux or macOS host yet.
 3. The phone appears on the PC; choose scopes (Files / Remote control /
    Power) and click **Allow**. Screen view is never granted at pairing; it
    can be enabled per device later and asks the PC user on every session.
+4. If YConnect restarts while the window is open — for example when you run
+   `yconnect\start.bat` again to pick up source changes — the window is
+   restored from `<data>\pair_window.json` for the rest of its 3 minutes, so
+   the link you already copied keeps working. `start.bat` first stops any
+   older YConnect still holding the ports and prints `YConnect is ready.`
+   once the node answers. After the 3 minutes (or after Cancel / five wrong
+   codes) click **Pair a device** for a fresh link.
 
 ## Ports
 
@@ -382,6 +389,7 @@ include the :47802 rule by default (`-NoTrustedLan` skips it).
 | Identity | `<data>\identity` (Ed25519 key pair) | same |
 | Inbox | `<data>\inbox` | same |
 | Database | `<data>\yconnect.db` (devices, transfers, audit) | same |
+| Pairing window | `<data>\pair_window.json` (open 3-minute window, restored on restart, removed on allow/cancel/expiry) | same |
 | Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YConnect` | — |
 | Firewall | 4 rules named `YConnect *`, private profile only | — |
 | MSIX (Store) build | data in `%LOCALAPPDATA%\Packages\ANSNEWTECH.YConnect_7gnedkmjvvvj0\LocalCache\Local\YConnect`, app in `C:\Program Files\WindowsApps\ANSNEWTECH.YConnect_…` | — |
