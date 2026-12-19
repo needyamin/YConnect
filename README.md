@@ -237,8 +237,10 @@ On first launch (and whenever the LAN IP changes or the certificate is within
   signs a server certificate for `localhost`, the PC name and every LAN IPv4
   address, trusts the CA for the current Windows user (no prompt), and serves
   the phone UI at `https://<pc-ip>:47881/` plus `wss://<pc-ip>:47800`.
-  Phones and other PCs trust it once by installing
-  `http://<pc-ip>:47880/yconnect-ca.cer`.
+  Other Windows PCs get the certificate from the pairing link itself (the page
+  downloads `YConnect-Connect.cmd`, which trusts the CA for that user and
+  reopens the link over HTTPS); phones can install
+  `http://<pc-ip>:47880/yconnect-ca.cer` once.
 - **Let's Encrypt (public domain):** if you own a domain that resolves to this
   PC and TCP port 80 reaches it, run once:
 
@@ -256,10 +258,23 @@ On first launch (and whenever the LAN IP changes or the certificate is within
   renewal replaces it, and never overwrites a public certificate with the
   local CA.
 
-The pair dialog hands out a single `http://` pairing link (or QR) that works
-on every device with no setup; the page itself offers the one-tap HTTPS
-upgrade (install the certificate once, then **Open secure link**), and the
-desktop **Connection health** card reports the HTTPS listener. Without a
+The pair dialog hands out a single `http://` pairing link (or QR) that opens
+on every device with no setup. The page finishes the secure setup by itself:
+
+- **Windows PC that does not trust the certificate yet:** the page
+  automatically downloads `YConnect-Connect.cmd`. Opening it once installs the
+  local CA for that Windows user (`certutil`, no admin prompt) and reopens the
+  same pairing link over `https://<pc-ip>:47881/`, where the page connects the
+  control socket over `wss://<pc-ip>:47800` automatically. This is the path
+  that makes the WebSocket work in browsers that stall plain `ws://`.
+- **Device that already trusts the certificate:** the page probes the HTTPS
+  twin and jumps straight to it, so pairing continues over `wss://` with no
+  clicks.
+- **Phones and tablets:** plain `ws://` works there and pairing continues over
+  Trusted LAN; the banner still offers the manual certificate install
+  (`yconnect-ca.cer`) and **Open secure link** to switch to HTTPS.
+
+The desktop **Connection health** card reports the HTTPS listener. Without a
 public domain, the local CA is the recommended method: Let's Encrypt cannot
 issue certificates for private LAN IP addresses.
 
@@ -307,12 +322,15 @@ not been executed on a Linux or macOS host yet.
 
 1. On the PC click **Pair a device**. A 3-minute window opens with a QR code
    and a 6-digit code.
-2. On the phone (same Wi-Fi/LAN) open the **one pairing link** (or scan the
-   QR) — always `http://<pc-ip>:47880/#pair=…`, so it opens on any device with
-   no certificate setup — and enter the 6-digit code if asked. The page itself
-   offers the optional HTTPS upgrade (install `yconnect-ca.cer` once, then
-   **Open secure link** to use `https://<pc-ip>:47881/` with no warning); this
-   PC trusts the local CA automatically. There is no second link to copy.
+2. On the other device (same Wi-Fi/LAN) open the **one pairing link** (or scan
+   the QR) — always `http://<pc-ip>:47880/#pair=…`, so it opens on any device
+   with no certificate setup. On a Windows PC the page downloads
+   `YConnect-Connect.cmd` automatically: run it once and it installs the
+   certificate and reopens the link over HTTPS, then pairing continues over
+   `wss://` with no further steps. A device that already trusts the
+   certificate jumps straight to HTTPS. Phones pair over Trusted LAN, or
+   install `yconnect-ca.cer` from the banner to switch to HTTPS. There is no
+   second link to copy.
 3. The phone appears on the PC; choose scopes (Files / Remote control /
    Power) and click **Allow**. Screen view is never granted at pairing; it
    can be enabled per device later and asks the PC user on every session.
@@ -373,8 +391,9 @@ The release artifacts are Windows x64 only.
 
 - The phone UI is served over both HTTP (:47880) and HTTPS (:47881). The
   HTTPS twin uses a local CA (`tools\https-cert.ps1`, trusted automatically
-  on this PC); other devices install `yconnect-ca.cer` once. The in-app QR
-  scanner is not implemented, so enter the 6-digit code on the phone.
+  on this PC); the pairing link installs it on another Windows PC in one click
+  (`YConnect-Connect.cmd`), while phones install `yconnect-ca.cer` once. The
+  in-app QR scanner is not implemented, so enter the 6-digit code on the phone.
 - No access from outside the LAN: no relay, no port forwarding, no cloud.
 - The Windows executable is not code-signed, so SmartScreen may warn on
   first run ("More info → Run anyway").

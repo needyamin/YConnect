@@ -544,6 +544,96 @@ fn serve_ca(ctx: map, conn) {
     return null;
 }
 
+// ---- one-click certificate helper ------------------------------------------
+// GET /yconnect-connect.cmd?h=<#pair=... fragment>
+// Returns a Windows batch file that downloads yconnect-ca.cer from this PC,
+// trusts it for the current user (certutil, no admin prompt) and opens the
+// HTTPS link (with the pairing fragment) in the default browser. The pairing
+// page downloads this file automatically on a Windows PC, so ONE link installs
+// the certificate and continues the pairing over https:// + wss://.
+
+fn cmd_fragment_ok(frag: string) -> bool {
+    if frag == "" { return true; }
+    if len(frag) > 512 { return false; }
+    if not frag.starts_with("#") { return false; }
+    for ch in frag.chars() {
+        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#=&._-:".contains(ch) { return false; }
+    }
+    return true;
+}
+
+fn request_host(req: map) -> string {
+    let h = req["headers"];
+    if h == null or type_of(h) != "map" or not h.has("host") { return ""; }
+    let parts = string(h["host"]).trim().split(":");
+    if len(parts) == 0 { return ""; }
+    let host = string(parts[0]).trim();
+    if host.starts_with("[") {
+        // IPv6 literal: keep the address without brackets, drop the port.
+        let p = host.split("]");
+        host = string(p[0]).slice(1, len(string(p[0])));
+    }
+    return host;
+}
+
+fn handle_connect_cmd(ctx: map, conn, req: map, query: map) {
+    let https_on = ctx.has("https_on") and ctx["https_on"] == true;
+    let trusted = ctx.has("https_trusted") and ctx["https_trusted"] == true;
+    if not https_on or not trusted {
+        send_text(conn, 409, "HTTPS is not running with a trusted certificate on this PC yet. Restart YConnect so it can create the local certificate, then reload the pairing link.");
+        return null;
+    }
+    let frag = "";
+    if query != null and query.has("h") { frag = url_decode(string(query["h"])).trim(); }
+    if not cmd_fragment_ok(frag) {
+        send_text(conn, 400, "Invalid pairing link fragment.");
+        return null;
+    }
+    let host = request_host(req);
+    if host == "" and ctx.has("ip") and ctx["ip"] != null { host = string(ctx["ip"]); }
+    if host == "" { send_text(conn, 400, "Missing host"); return null; }
+    let ui_port = PWA_PORT;
+    if ctx.has("ui_port") and ctx["ui_port"] != null { ui_port = int(ctx["ui_port"]); }
+    let https_port = HTTPS_PORT;
+    if ctx.has("https_port") and ctx["https_port"] != null { https_port = int(ctx["https_port"]); }
+    let ca = "http://" + host + ":" + string(ui_port) + "/" + CA_FILE;
+    let secure = "https://" + host + ":" + string(https_port) + "/" + frag;
+    let nl = "\r\n";
+    let lines = [
+        "@echo off",
+        "setlocal",
+        "title YConnect - install certificate and connect",
+        "echo Installing the YConnect certificate for this Windows user...",
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"try { Invoke-WebRequest -UseBasicParsing -Uri '" + ca + "' -OutFile (Join-Path $env:TEMP 'yconnect-ca.cer'); exit 0 } catch { exit 1 }\"",
+        "if errorlevel 1 goto fail",
+        "certutil.exe -user -addstore -f Root \"%TEMP%\\yconnect-ca.cer\" >nul 2>&1",
+        "if errorlevel 1 goto failtrust",
+        "echo Certificate installed. Opening YConnect securely...",
+        "start \"\" \"" + secure + "\"",
+        "exit /b 0",
+        ":fail",
+        "echo Could not download the certificate from " + host + ". Check that YConnect is still running on the PC, then try again.",
+        "pause",
+        "exit /b 1",
+        ":failtrust",
+        "echo Windows could not trust the certificate. Run this file again, or install " + ca + " manually.",
+        "pause",
+        "exit /b 1",
+        ""
+    ];
+    let text = "";
+    for ln in lines { text = text + ln + nl; }
+    try {
+        http_write_response(conn, 200, map(
+            "Content-Type", "application/octet-stream",
+            "Content-Disposition", "attachment; filename=\"YConnect-Connect.cmd\"",
+            "Cache-Control", "no-store",
+            "X-Content-Type-Options", "nosniff"
+        ), bytes(text));
+    } catch (_e) { }
+    return null;
+}
+
 fn route(ctx: map, conn, req: map) {
     let method = string(req["method"]).upper();
     let path = string(req["path"]);
@@ -555,6 +645,7 @@ fn route(ctx: map, conn, req: map) {
         return null;
     }
     if path == "/" + CA_FILE { return serve_ca(ctx, conn); }
+    if path == "/yconnect-connect.cmd" { return handle_connect_cmd(ctx, conn, req, query); }
     let asset = static_asset(path);
     if asset == null {
         send_text(conn, 404, "Not found");

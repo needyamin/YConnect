@@ -148,12 +148,19 @@ on plain `ws://` (Edge, the phone, and TLS `wss://` are unaffected) — YConnect
 server sends the challenge immediately. The page now retries once over the PC's
 TLS gateway (`wss://<pc-ip>:47800`) automatically:
 - If that succeeds, pairing continues over the encrypted socket.
-- If the browser rejects the PC's certificate, make sure the local CA is
-  trusted: on the PC run `tools\https-cert.ps1` (the app also does this on
-  startup, which trusts the CA for the current Windows user with no prompt).
-  On a phone or another PC install `http://<pc-ip>:47880/yconnect-ca.cer`
-  once, then open the `https://<pc-ip>:47881/` pairing link — no warning.
-  As a fallback you can still open `https://<pc-ip>:47800` once, click
+- If the browser rejects the PC's certificate, the pairing page downloads
+  `YConnect-Connect.cmd` automatically on Windows. Open that file once: it
+  trusts the local CA for your Windows user and reopens the same link over
+  `https://<pc-ip>:47881/`, where the page pairs over `wss://` with no
+  warning. If the download did not start, click **Install certificate** in
+  the yellow banner at the top of the page. Browsers may ask you to **Keep**
+  `YConnect-Connect.cmd` and Windows SmartScreen may show **More info → Run
+  anyway** — the file is a short text script that only downloads
+  `yconnect-ca.cer` from this PC and trusts it for your user.
+- On a phone or a PC where you prefer the manual path, install
+  `http://<pc-ip>:47880/yconnect-ca.cer` once, then click **Open secure
+  link** in the banner (`https://<pc-ip>:47881/`) — no warning.
+- As a fallback you can still open `https://<pc-ip>:47800` once, click
   **Advanced → Proceed**, then pair again, or use **Microsoft Edge**.
 
 To tell "the request never arrived" apart from "the browser got no frames",

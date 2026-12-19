@@ -1,0 +1,93 @@
+// TEST HARNESS: real node core with HTTP PWA (47890), HTTPS twin (47891),
+// wss gateway (47900) and plain WS (47902), auto-allow pairing. Used to verify
+// the one-link certificate install / HTTPS auto-upgrade flow end to end.
+// Usage: spid3r run tools/connect_e2e_node.matrix
+// Files under data/_connect_e2e/: info.json, pair.json, allowed.json, stop.
+
+import "src/gui/actions.matrix" as actions;
+import "src/node/gateway.matrix" as gateway;
+import "src/node/pwa_api.matrix" as pwa;
+import "src/node/store.matrix" as store;
+
+const HOME = "data/_connect_e2e";
+const OUT = "data/_connect_e2e";
+const WS_PORT = 47902;
+const UI_PORT = 47890;
+const HTTPS_PORT = 47891;
+const WSS_PORT = 47900;
+
+fn put(name: string, value) {
+    try { write_file_atomic(path_join(OUT, name), json_write(value)); } catch (_e) { }
+    return null;
+}
+
+fn main() {
+    if is_dir(HOME) { try { dir_remove(HOME); } catch (_e) { } }
+    dir_create(HOME);
+    let c = actions.make_ctx(HOME);
+    c["ws_port"] = WS_PORT;
+    c["ui_port"] = UI_PORT;
+    c["https_port"] = HTTPS_PORT;
+    c["port"] = WSS_PORT;
+    c["bulk_port"] = 47901;
+    c["mac"] = "aa:bb:cc:dd:ee:01";
+    c["probe_mac"] = false;
+    store.set_setting(c["db"], "trusted_lan", "on");
+    // Copy the local-CA identity from the dev data home so this browser trusts it.
+    let cp = exec_capture("powershell.exe", [
+        "-NoProfile", "-Command",
+        "$d='data/_connect_e2e/certs'; Copy-Item 'data/certs/https.p12','data/certs/https.pass.txt','data/certs/yconnect-ca.cer','data/certs/https.mode.txt','data/certs/https.expires.txt','data/certs/https.lan.txt' $d -ErrorAction Stop"
+    ], null);
+    if cp.is_err() { println("copy certs failed: " + string(cp)); return 1; }
+    let tls_ok = gateway.start_tls_gateway(c);
+    if tls_ok { c["gateway"]["wss"] = true; }
+    let plain_ok = gateway.start_plain_gateway(c);
+    let pwa_ok = pwa.start_pwa_server(c);
+    let https_ok = pwa.start_https_server(c);
+    println("CONNECT e2e tls=" + string(tls_ok) + " plain=" + string(plain_ok) + " pwa=" + string(pwa_ok) + " https=" + string(https_ok) + " trusted=" + string(c["https_trusted"]));
+    if not pwa_ok or not https_ok { return 1; }
+    let pub = c["identity"]["pub"];
+    put("info.json", map("ws_port", WS_PORT, "ui_port", UI_PORT, "https_port", HTTPS_PORT, "wss_port", WSS_PORT, "pc_pub", pub));
+    let deadline = unix_ms() + 600000;
+    let seq = 0;
+    let last_allowed = "";
+    while unix_ms() < deadline {
+        if file_exists(path_join(OUT, "stop")) { break; }
+        let w = c["window"];
+        if w != null {
+            let exp = w["expires_at"];
+            if exp != null and unix_ms() > int(exp) { c["window"] = null; w = null; }
+        }
+        if w == null {
+            let o = actions.handle_pair_open(c, map());
+            seq = seq + 1;
+            put("pair.json", map(
+                "seq", seq, "token", o["token"], "code", o["code"], "pc_pub", o["pc_pub"],
+                "http_url", o["http_url"], "https_url", o["https_url"],
+                "url", "http://127.0.0.1:" + string(UI_PORT) + "/#pair=" + o["token"] + "&code=" + o["code"] + "&host=127.0.0.1&port=" + string(WS_PORT) + "&pub=" + o["pc_pub"]
+            ));
+            println("CONNECT pair window " + string(seq) + " code=" + o["code"]);
+        } else {
+            let cur = c["window"];
+            let pend = cur["pending"];
+            if pend != null and pend["id"] != last_allowed {
+                last_allowed = pend["id"];
+                sleep_ms(300);
+                let r = actions.handle_pair_allow(c, map("id", pend["id"], "scopes", ["files", "remote", "power"]));
+                if r["ok"] {
+                    println("CONNECT allowed " + pend["name"] + " device=" + string(r["device"]["id"]));
+                    put("allowed.json", map("device_id", r["device"]["id"], "name", pend["name"], "at", unix_ms()));
+                } else {
+                    println("CONNECT allow failed: " + string(r["error"]));
+                }
+            }
+        }
+        sleep_ms(120);
+    }
+    pwa.stop_pwa_server(c);
+    c["stop"] = true;
+    sleep_ms(300);
+    c["db"].close();
+    println("CONNECT done");
+    return 0;
+}

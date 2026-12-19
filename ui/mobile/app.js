@@ -205,6 +205,7 @@
     pending: new Map(), nextId: 1,
     backoff: 1000, reconnectTimer: null, pairTries: 0,
     info: null, ping: null, latency: null,
+    secure: { probing: false, trusted: false, helperTried: false, helperShown: false, helperUrl: '' },
     files: [], active: [],
     queue: [],
     screen: 'home',
@@ -293,6 +294,102 @@
     updateControls();
   }
 
+  // ---------------------------------------------------------------- one-link secure setup
+  // The single pairing link is plain HTTP so it opens on any device. When the
+  // PC serves a CA-signed HTTPS twin (https.p12), the page probes it:
+  //   - certificate already trusted on this device -> jump straight to https://
+  //     (the page then connects over wss://, no warning, no clicks);
+  //   - not trusted yet on a Windows PC -> auto-download YConnect-Connect.cmd,
+  //     which installs the local CA and reopens this same link over HTTPS.
+  function httpsReady() {
+    return !!(S.ping && S.ping.https_on && S.ping.https_trusted);
+  }
+  function helperAvailable() {
+    return httpsReady() && !!S.ping.ca_url;
+  }
+  function httpsOrigin() {
+    var host = location.hostname || (S.ping && S.ping.https_host) || '';
+    var port = parseInt(S.ping && S.ping.https_port, 10) || 47881;
+    return 'https://' + host + ':' + port + '/';
+  }
+  function secureLinkWithHash() {
+    var hash = S.startLinkHash || (location.hash && location.hash.indexOf('pair=') >= 0 ? location.hash : '');
+    return httpsOrigin() + (hash || '');
+  }
+  function isWindowsDesktop() {
+    var ua = navigator.userAgent || '';
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return false;
+    return /Windows/i.test(ua);
+  }
+  function probeHttpsTrust() {
+    return new Promise(function (resolve) {
+      if (!httpsReady()) { resolve(false); return; }
+      var done = false;
+      var img = new Image();
+      var finish = function (ok) {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        img.onload = null; img.onerror = null;
+        resolve(ok);
+      };
+      var timer = setTimeout(function () { finish(false); }, 1800);
+      img.onload = function () { finish(true); };
+      img.onerror = function () { finish(false); };
+      img.src = httpsOrigin() + 'favicon.ico?probe=' + Date.now();
+    });
+  }
+  function helperUrl() {
+    return '/yconnect-connect.cmd?h=' + encodeURIComponent(S.startLinkHash || location.hash || '');
+  }
+  function triggerHelperDownload() {
+    var url = helperUrl();
+    S.secure.helperUrl = url;
+    S.secure.helperShown = true;
+    try {
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'YConnect-Connect.cmd';
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { try { document.body.removeChild(a); } catch (e) { } }, 400);
+    } catch (e) { }
+    renderBanner();
+  }
+  function autoDownloadHelper() {
+    if (S.secure.helperTried) return;
+    if (!isWindowsDesktop() || !helperAvailable()) return;
+    S.secure.helperTried = true;
+    var key = S.startLinkHash || '';
+    try {
+      // Same link reloaded in this tab: keep the banner, don't download twice.
+      if (sessionStorage.getItem('yc_helper_dl') === key) { S.secure.helperShown = true; return; }
+      sessionStorage.setItem('yc_helper_dl', key);
+    } catch (e) { }
+    triggerHelperDownload();
+    toast('Downloaded YConnect-Connect.cmd — open it to install the certificate');
+  }
+  function maybeAutoSecure() {
+    if (location.protocol === 'https:' || !httpsReady()) return;
+    if (S.secure.probing) return;
+    S.secure.probing = true;
+    probeHttpsTrust().then(function (ok) {
+      S.secure.probing = false;
+      if (location.protocol === 'https:') return;
+      if (ok) {
+        S.secure.trusted = true;
+        location.replace(secureLinkWithHash());
+        return;
+      }
+      S.secure.trusted = false;
+      // Pairing link on a Windows PC: fetch the one-click installer right away
+      // so the certificate is trusted before the browser needs wss://.
+      if (S.pendingPair && S.startLinkHash) autoDownloadHelper();
+      renderBanner();
+    });
+  }
+
   function renderBanner() {
     var b = $('banner');
     if (!b) return;
@@ -303,26 +400,39 @@
       return;
     }
     var onHttps = location.protocol === 'https:';
-    var httpsReady = !onHttps && S.ping && S.ping.https_on && S.ping.https_trusted;
-    if (!onHttps && S.ping && S.ping.trusted_lan === false && !S.wsOpen && !httpsReady) {
+    var ready = !onHttps && httpsReady();
+    if (!onHttps && S.ping && S.ping.trusted_lan === false && !S.wsOpen && !ready) {
       b.hidden = false; b.className = 'banner';
       b.innerHTML = '<span>Trusted LAN mode is OFF on the PC (plain WS port 47802 closed). Enable it in YConnect Settings to connect over the browser.</span>';
       return;
     }
     // Plain-http page but the PC serves a browser-trusted HTTPS twin: offer it,
     // because https pages use wss:// (no ws:// stalls, no mixed-content blocks).
-    if (httpsReady && !S.wsOpen) {
-      var hh = S.ping.https_host || location.hostname;
-      var hu = 'https://' + hh + ':' + (S.ping.https_port || 47881) + '/';
-      // Keep a pairing link alive across the http -> https switch (the hash is
-      // consumed on load, so rebuild it from the stored original fragment).
-      if (S.startLinkHash && (S.pendingPair || S.pairFailed)) hu += S.startLinkHash;
-      var ca = S.ping.ca_url || '/yconnect-ca.cer';
-      var caHtml = (S.ping.ca_url || onHttps) ? '<a href="' + esc(ca) + '" style="font-weight:600;text-decoration:underline;color:inherit">Install certificate</a>' : '';
+    if (ready && (!S.wsOpen || S.pairFailed)) {
+      var hu = secureLinkWithHash();
+      var ca = S.ping.ca_url || '';
+      // Windows PCs: one-click installer that trusts the local CA and reopens
+      // this exact link over HTTPS, where wss:// pairs automatically.
+      if (isWindowsDesktop() && helperAvailable() && (S.secure.helperShown || !!S.pendingPair || !!S.pairFailed || !S.pc)) {
+        var msg = S.secure.helperShown
+          ? 'The installer <b>YConnect-Connect.cmd</b> was downloaded. Open it once — it installs the certificate on this PC and reopens this link over HTTPS.'
+          : 'Secure WebSocket (wss://) needs the PC\'s certificate on this PC. Download the one-click installer, open it once, and this link continues over HTTPS automatically.';
+        b.hidden = false; b.className = 'banner';
+        b.innerHTML = '<span>' + msg + '</span>' +
+          '<span class="banner-actions">' +
+          '<button type="button" id="bnInstallCert">' + (S.secure.helperShown ? 'Download again' : 'Install certificate') + '</button>' +
+          '<button type="button" id="bnSecureOpen">Open secure link</button>' +
+          '</span>';
+        var ic = $('bnInstallCert');
+        if (ic) ic.onclick = function () { S.secure.helperTried = true; triggerHelperDownload(); };
+        var so = $('bnSecureOpen');
+        if (so) so.onclick = function () { location.href = hu; };
+        return;
+      }
+      var caHtml = ca ? '<a href="' + esc(ca) + '" style="font-weight:600;text-decoration:underline;color:inherit">Install certificate</a> <span>·</span> ' : '';
       b.hidden = false; b.className = 'banner';
       b.innerHTML = '<span>A secure HTTPS version of this page is available (no browser warning once the certificate is installed).</span>' +
-        (caHtml ? caHtml + ' <span>·</span> ' : '') +
-        '<a href="' + esc(hu) + '" style="font-weight:600;text-decoration:underline;color:inherit">Open secure link</a>';
+        caHtml + '<a href="' + esc(hu) + '" style="font-weight:600;text-decoration:underline;color:inherit">Open secure link</a>';
       return;
     }
     b.hidden = true;
@@ -1570,6 +1680,7 @@
         ? '<svg class="ic"><use href="#i-clock"/></svg> ' + (S.pairSent ? 'Waiting for PC approval\u2026' : 'Connecting\u2026')
         : '<svg class="ic"><use href="#i-key"/></svg> Pair with code';
     });
+    renderBanner();
   }
 
   function clearWsConnectTimer() {
@@ -1597,6 +1708,9 @@
       return 'Could not open wss://' + host + ':' + port + '. Make sure YConnect is running, the Windows Firewall rule covers port ' + port + ', and that this device trusts the PC\'s certificate (install ' + location.origin + '/yconnect-ca.cer once, or open https://' + host + ':' + port + ' and accept it).';
     }
     if (target && target.scheme === 'wss') {
+      if (httpsReady() && isWindowsDesktop()) {
+        return 'Could not open wss://' + host + ':' + port + ' — this PC does not trust YConnect\'s certificate yet. Open the downloaded YConnect-Connect.cmd (or click Install certificate in the banner above); it installs the certificate and reopens this link over HTTPS automatically.';
+      }
       return 'Could not open wss://' + host + ':' + port + ' — the browser is probably rejecting the PC\'s self-signed certificate. Open https://' + host + ':' + port + ' once, click Advanced → Proceed, then try again. Or open this pairing link in Microsoft Edge.';
     }
     if (S.ping && S.ping.trusted_lan === false) {
@@ -1612,6 +1726,10 @@
     if (!tgt || tgt.scheme === 'wss' || tgt._wssTried) return false;
     var wp = parseInt(S.ping && S.ping.wss_port, 10) || 47800;
     if (S.ping && S.ping.wss_up === false) return false;
+    // Plain ws:// stalled and the browser has to fall back to wss://: on a
+    // Windows PC without the certificate this is where the one-click installer
+    // is needed, so fetch it now (no-op on other devices / when already tried).
+    if (S.pendingPair && S.startLinkHash) autoDownloadHelper();
     S.pendingPair = {
       host: tgt.host, port: wp, code: tgt.code || '', token: tgt.token || '',
       pub: tgt.pub || '', fromLink: tgt.fromLink, scheme: 'wss', _wssTried: true
@@ -1664,7 +1782,9 @@
     var dialHost = target.host;
     if (securePage) {
       dialHost = location.hostname || target.host;
-      port = parseInt(S.ping && S.ping.wss_port, 10) || (target.scheme === 'wss' ? parseInt(target.port, 10) : 0) || 47800;
+      // Pairing links carry the plain ws port; on https the control socket is
+      // always the TLS gateway (wss_port from /api/ping, else 47800).
+      port = parseInt(S.ping && S.ping.wss_port, 10) || 47800;
       if (isPair) { target.scheme = 'wss'; target.host = dialHost; target.port = port; }
       else {
         // Keep the saved device target on the TLS gateway too, so a reload on
@@ -2507,7 +2627,12 @@
     if ($('inPort')) $('inPort').value = String(pairLink.port || 47802);
     if ($('inCode') && pairLink.code) $('inCode').value = String(pairLink.code);
     showScreen('pair');
-    connect();
+    // On an https page the link's port is the plain ws port, so wait for
+    // /api/ping (boot) to learn the TLS gateway port before dialling wss://.
+    if (location.protocol === 'https:' && !S.ping) { renderPair(); }
+    else { connect(); }
+    // A new link pasted into an already-open tab gets the same secure upgrade.
+    if (location.protocol !== 'https:' && S.ping) { S.secure.helperTried = false; maybeAutoSecure(); }
     return true;
   }
 
@@ -2539,13 +2664,16 @@
         if (ph && S.pendingPair.host !== ph) { S.pendingPair.host = ph; changed = true; }
         var secureLink = location.protocol === 'https:';
         var pws = parseInt(secureLink ? j.wss_port : j.ws_port, 10) || 0;
-        if (pws && pws !== S.pendingPair.port && S.pendingPair.scheme !== 'wss') { S.pendingPair.port = pws; changed = true; }
-        if (secureLink && S.pendingPair.scheme !== 'wss') { S.pendingPair.scheme = 'wss'; S.pendingPair.port = pws || 47800; changed = true; }
+        if (pws && pws !== S.pendingPair.port) { S.pendingPair.port = pws; changed = true; }
+        if (secureLink && S.pendingPair.scheme !== 'wss') { S.pendingPair.scheme = 'wss'; changed = true; }
         if ($('inHost')) $('inHost').value = S.pendingPair.host;
         if ($('inPort')) $('inPort').value = String(S.pendingPair.port);
-        if (changed && !S.wsOpen && !S.pairSent) { connect(); }
+        if ((changed || !S.wsOpen) && !S.pairSent && !S.pairConnecting) { connect(); }
       }
       renderAll();
+      // One link, automatic setup: jump to https:// when this device already
+      // trusts the PC's certificate, or fetch the Windows certificate installer.
+      maybeAutoSecure();
     }).catch(function () { });
 
     if (hadPairLink) { /* applyPairHash already opened the pair screen and connected */ }

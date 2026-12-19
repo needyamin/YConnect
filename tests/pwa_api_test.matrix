@@ -250,6 +250,52 @@ fn main() {
         c["db"].close();
     });
 
+    // ---- one-click certificate helper (one link: install cert + connect) ----
+
+    t.case("one-click certificate helper installs the local CA and reopens the HTTPS pairing link", fn(ctx) {
+        let c = base_c(47986, path_join(ctx["dir"], "cmd1"));
+        assert(pwa.start_pwa_server(c), "server started");
+        sleep_ms(250);
+        let base = "http://127.0.0.1:47986";
+        // No trusted HTTPS listener yet: nothing to install, the helper refuses.
+        let off = hget(base + "/yconnect-connect.cmd?h=%23pair%3Dabc", map());
+        assert_eq(off["status"], 409);
+        assert(off["body"].contains("HTTPS"), "409 explains HTTPS is required");
+
+        write_text(path_join(string(c["certs_dir"]), pwa.CA_FILE), "FAKE-DER-CERTIFICATE-BYTES");
+        c["https_on"] = true;
+        c["https_trusted"] = true;
+        let token = "a".repeat(64);
+        let pub = "b".repeat(64);
+        let enc = "%23pair%3D" + token + "%26code%3D123456%26host%3D127.0.0.1%26port%3D47802%26pub%3D" + pub;
+        let r = hget(base + "/yconnect-connect.cmd?h=" + enc, map());
+        assert_eq(r["status"], 200);
+        assert_eq(string(r["headers"]["content-type"]), "application/octet-stream");
+        assert(string(r["headers"]["content-disposition"]).contains("YConnect-Connect.cmd"), "attachment named YConnect-Connect.cmd");
+        let body = r["body"];
+        assert(body.contains("@echo off") && body.contains("certutil.exe -user -addstore -f Root"), "helper trusts the CA for the current user");
+        assert(body.contains("http://127.0.0.1:47986/yconnect-ca.cer"), "helper downloads the CA from this PC");
+        assert(body.contains("https://127.0.0.1:47881/#pair=" + token + "&code=123456"), "helper reopens the HTTPS pairing link");
+        assert(body.contains("\r\n"), "batch file uses CRLF line endings");
+
+        // Injection guard: shell metacharacters in the fragment are refused.
+        let bad = hget(base + "/yconnect-connect.cmd?h=%23pair%3Dx%26calc%22%20%26%20echo%20pwned", map());
+        assert_eq(bad["status"], 400);
+        assert(bad["body"].contains("Invalid"), "quotes/spaces rejected");
+        let bad2 = hget(base + "/yconnect-connect.cmd?h=%23pair%3Dabc%25TEMP%25", map());
+        assert_eq(bad2["status"], 400, "percent signs rejected");
+
+        // No fragment: still installs the certificate and opens the secure root.
+        let root = hget(base + "/yconnect-connect.cmd", map());
+        assert_eq(root["status"], 200);
+        assert(root["body"].contains("start \"\" \"https://127.0.0.1:47881/\""), "empty fragment opens the HTTPS root");
+
+        assert(pwa.stop_pwa_server(c), "server stopped");
+        c["stop"] = true;
+        sleep_ms(150);
+        c["db"].close();
+    });
+
     t.case("HTTPS twin serves the PWA with a CA-signed leaf and stops cleanly", fn(ctx) {
         if os_name() != "windows" {
             return tc_skip("https-cert.ps1 is Windows-only");

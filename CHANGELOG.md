@@ -7,6 +7,23 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **One link installs the certificate and connects over HTTPS/WSS
+  automatically**: the single pairing link is still plain
+  `http://<pc-ip>:47880/#pair=…`, but the page now finishes the secure setup
+  on its own. When the PC serves the CA-signed HTTPS twin, the page probes it:
+  a device that already trusts the certificate jumps straight to
+  `https://<pc-ip>:47881/` (keeping the pairing fragment) and pairs over
+  `wss://<pc-ip>:47800` with no clicks; a Windows PC that does not trust it
+  yet automatically downloads `YConnect-Connect.cmd` (new
+  `/yconnect-connect.cmd?h=<fragment>` route), which installs the local CA for
+  the current user and reopens the same link over HTTPS. The banner explains
+  the installer and offers **Download again** / **Open secure link**, and the
+  failure hint points at the installer. Also fixes HTTPS pairing links that
+  carried the plain `ws` port (the page now waits for `/api/ping` and always
+  dials the TLS gateway port on `https://` pages). Verified end-to-end with
+  `tools/connect_e2e_node.matrix` (auto-upgrade + wss pairing, installer
+  download, banner and hints).
+
 - **One pairing link, no second certificate link**: the Pair a device dialog
   now shows a single pairing link (and the QR encodes the same address),
   always `http://<pc-ip>:47880/#pair=…`, so it opens on any phone or PC with

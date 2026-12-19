@@ -1145,11 +1145,15 @@ fn main() -> int {
         // Firewall UI rule covers both 47880 and 47881 everywhere.
         assert(read_file("tools/firewall.ps1").unwrap().contains("47880-47881"), "firewall.ps1 covers HTTPS port");
         assert(read_file("tools/fix-network.ps1").unwrap().contains("47880-47881"), "fix-network.ps1 covers HTTPS port");
-        // Client wiring: mobile offers the secure link + CA download; desktop pair modal shows the CA link.
+        // Client wiring: mobile auto-upgrades to HTTPS and downloads the
+        // one-click certificate installer on Windows; desktop shows one link.
         let mjs = read_file("ui/mobile/app.js").unwrap();
-        assert(mjs.contains("https_trusted") && mjs.contains("yconnect-ca.cer"), "mobile client handles HTTPS trust and CA install");
+        assert(mjs.contains("https_trusted") && mjs.contains("yconnect-connect.cmd") && mjs.contains("maybeAutoSecure") && mjs.contains("probeHttpsTrust"), "mobile client auto-upgrades to HTTPS and fetches the one-click certificate installer");
+        assert(mjs.contains("YConnect-Connect.cmd"), "mobile client names the installer file");
+        let pwa_src = read_file("src/node/pwa_api.matrix").unwrap();
+        assert(pwa_src.contains("yconnect-connect.cmd") && pwa_src.contains("certutil.exe -user -addstore -f Root"), "PWA host serves the certificate installer");
         let djs = read_file("ui/desktop/app.js").unwrap();
-        assert(djs.contains("pairLinkUrl") && not djs.contains("pairCaUrl") && djs.contains("One link, no setup"), "desktop pair modal shows one pairing link (no second CA link box)");
+        assert(djs.contains("pairLinkUrl") && not djs.contains("pairCaUrl") && djs.contains("One link, automatic setup"), "desktop pair modal shows one pairing link (no second CA link box)");
     });
 
     // ---- network diagnostics (Public profile / missing rules) --------------

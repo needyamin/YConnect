@@ -61,12 +61,18 @@ that polish is wanted, neither required for v1:
 * **(a) Native phone shell** built with Spid3r Studio: `tls_connect` with a
   pinned PC CA plus the OS keystore for the phone key, native camera for QR,
   native media view for frames.
-* **(b) HTTPS PWA**: serve the same static files from the PC behind a locally
-  trusted CA (self-signed cert installed on the phone), so `https://` makes
-  the page a secure context and `sw.js` can register.
+* **(b) HTTPS PWA (implemented)**: the same static files are also served from
+  the PC on `https://<pc>:47881` using the local CA (`tools/https-cert.ps1`),
+  so `https://` makes the page a secure context and `sw.js` registers. The
+  single `http://` pairing link upgrades itself: the page probes the HTTPS
+  twin and jumps to it when the certificate is already trusted, or (on a
+  Windows PC) automatically downloads `YConnect-Connect.cmd`, which installs
+  the CA for the current user and reopens the link over HTTPS, where the page
+  pairs over `wss://`.
 
-Until one of those ships, expect no install prompt and no in-app camera on
-`http://<pc>:47880`.
+The native shell (a) is not built; the HTTPS path (b) ships. On plain
+`http://<pc>:47880` (phones, or before the certificate is installed) expect
+no install prompt and no in-app camera.
 
 ## Files
 

@@ -1132,14 +1132,14 @@
 
     var codeText = (open && p.win && p.win.code) ? formatCode(p.win.code) : '— — —';
     // One pairing link only. It is always the plain HTTP address so it opens
-    // on any device with no certificate setup; the phone page itself offers
-    // the optional HTTPS upgrade (install the local CA once, then open the
-    // secure link). Keeping a second certificate URL box here confused users.
+    // on any device with no certificate setup. The page itself finishes the
+    // secure setup: on another Windows PC it installs the certificate with one
+    // click (YConnect-Connect.cmd) and continues over HTTPS + wss:// by itself.
     var linkUrl = (open && p.win && (p.win.http_url || p.win.url)) ? String(p.win.http_url || p.win.url) : '';
     var baseUrl = (open && p.win && p.win.ip && p.win.ui_port) ? ('http://' + p.win.ip + ':' + p.win.ui_port + '/') : '';
     var httpsNote = '';
     if (linkUrl && p.win && p.win.https_on) {
-      httpsNote = '<p class="pair-link-note"><b>One link, no setup.</b> It opens over HTTP on any device. HTTPS is also listening on port ' + esc(p.win.https_port || 47881) + ' — open the link and use the page\'s secure-link banner to install the certificate once.</p>';
+      httpsNote = '<p class="pair-link-note"><b>One link, automatic setup.</b> On another Windows PC the page installs the certificate in one click and reconnects over HTTPS/WSS by itself; on phones and tablets it connects over Trusted LAN, or installs the certificate from the page for HTTPS.</p>';
     }
     var linkHtml = linkUrl
       ? '<div class="pair-link" id="pairLink">' +
@@ -1148,7 +1148,7 @@
             '<input class="pair-link-url" id="pairLinkUrl" type="text" readonly spellcheck="false" value="' + esc(linkUrl) + '" aria-label="Pairing link">' +
             '<button class="btn ghost sm" id="pairCopyBtn" type="button" data-action="pair-copy-link">' + ic('i-link') + ' Copy link</button>' +
           '</div>' +
-          '<p class="pair-link-note">Opens the same YConnect page in Chrome, Edge, Safari or Firefox on a PC, tablet or phone on this Wi-Fi. Remote control needs <b>Trusted LAN</b> mode, which is on by default. Or type ' + esc(baseUrl || 'the PC address') + ' and enter the code above.</p>' +
+          '<p class="pair-link-note">Opens the same YConnect page in Chrome, Edge, Safari or Firefox on a PC, tablet or phone on this Wi-Fi. It connects the WebSocket automatically — on a Windows PC the page installs the certificate for you, and Trusted LAN stays on by default for phones. Or type ' + esc(baseUrl || 'the PC address') + ' and enter the code above.</p>' +
           httpsNote +
         '</div>'
       : '';

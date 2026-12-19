@@ -191,6 +191,8 @@ a { color: var(--accent); text-decoration: none; }
 .banner.err { background: var(--bad-soft); color: var(--bad); border-color: #f5c2be; }
 .banner.ok { background: var(--ok-soft); color: var(--ok); border-color: #b7e4c7; }
 .banner button { font-weight: 600; text-decoration: underline; }
+.banner-actions { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; white-space: nowrap; }
+.banner-actions button { background: none; border: 0; padding: 0; color: inherit; cursor: pointer; font: inherit; }
 
 /* ============================== SHELL & SIDEBAR ============================== */
 
