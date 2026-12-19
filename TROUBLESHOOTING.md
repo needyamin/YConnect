@@ -141,6 +141,15 @@ The phone-side message now distinguishes the cases: "Trusted LAN mode is OFF"
 (enable it in **Settings → Trusted LAN mode**) versus "port 47802 is blocked"
 (firewall / Public network).
 
+**The pairing page says "Timed out connecting to wss://<pc-ip>:47802"**
+Port 47802 is the plain-WS port; on an `https://` page the control socket is
+always the TLS gateway on port 47800. That message means the browser is
+running an old cached copy of the page (the service worker from a previous
+build). Reload the page once — the current build's worker is network-first and
+reloads stale pages automatically; if you still see it, press
+**Ctrl+F5** (or clear the site data for `https://<pc-ip>:47881`) and open the
+pairing link again.
+
 **A laptop browser says "Connected to ws://…:47802, but did not receive a pairing challenge" (phone works)**
 The TCP/WebSocket handshake succeeded but the browser never delivered a single
 frame. This is a browser-side stall seen with **Chrome and Firefox on Windows**

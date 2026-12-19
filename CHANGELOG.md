@@ -7,6 +7,18 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **PWA service worker is network-first (fixes stale `app.js` after an
+  update)**: the worker cached `index.html`/`app.js` cache-first under a fixed
+  `yconnect-pwa-v1` name, so browsers that had visited the HTTPS page kept
+  running the previous build's JavaScript even after YConnect was upgraded.
+  With the new HTTPS port handling, that stale script dialled
+  `wss://<pc-ip>:47802` (the plain ws port) and reported "Timed out connecting
+  to wss://…:47802". The worker now uses cache `yconnect-pwa-v2`, fetches
+  everything from the PC first (cache only as an offline fallback), never
+  caches `/api/`, `/yconnect-ca.cer`, `/yconnect-connect.cmd` or `/sw.js`, and
+  on activate deletes old caches and reloads open pages once so the new build
+  takes over immediately.
+
 - **One link installs the certificate and connects over HTTPS/WSS
   automatically**: the single pairing link is still plain
   `http://<pc-ip>:47880/#pair=…`, but the page now finishes the secure setup

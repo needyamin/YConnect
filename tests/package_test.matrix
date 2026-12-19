@@ -1152,6 +1152,14 @@ fn main() -> int {
         assert(mjs.contains("YConnect-Connect.cmd"), "mobile client names the installer file");
         let pwa_src = read_file("src/node/pwa_api.matrix").unwrap();
         assert(pwa_src.contains("yconnect-connect.cmd") && pwa_src.contains("certutil.exe -user -addstore -f Root"), "PWA host serves the certificate installer");
+        // The service worker is network-first with a bumped cache: a stale
+        // cached app.js from a previous build must never survive an update
+        // (it dialled wss:// on the plain ws port and timed out).
+        let sw = read_file("ui/mobile/sw.js").unwrap();
+        assert(sw.contains("yconnect-pwa-v2") && not sw.contains("yconnect-pwa-v1"), "service worker cache name bumped");
+        assert(sw.contains("fetch(req).then(function (res)") && sw.contains("caches.match(req).then(function (hit)"), "service worker is network-first with a cache fallback");
+        assert(sw.contains("isLive(url)") && sw.contains("/yconnect-connect.cmd") && sw.contains("/yconnect-ca.cer"), "service worker never caches the installer, CA or API");
+        assert(sw.contains("c.navigate") && sw.contains("caches.delete(k)"), "service worker deletes old caches and reloads stale pages once");
         let djs = read_file("ui/desktop/app.js").unwrap();
         assert(djs.contains("pairLinkUrl") && not djs.contains("pairCaUrl") && djs.contains("One link, automatic setup"), "desktop pair modal shows one pairing link (no second CA link box)");
     });
