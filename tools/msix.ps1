@@ -166,6 +166,7 @@ try {
     "tools\fix-network.ps1",
     "tools\tray.ps1",
     "tools\capture_worker.ps1",
+    "tools\audio_worker.ps1",
     "bin\yconnect-input.exe"
   )
   $missing = @()

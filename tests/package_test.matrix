@@ -1185,6 +1185,9 @@ fn main() -> int {
         let cw = read_file("tools/capture_worker.ps1").unwrap();
         assert(cw.contains("GetCursorInfo") && cw.contains("DrawIconEx") && cw.contains("SetProcessDPIAware"), "capture worker draws the live mouse cursor into every frame (DPI aware)");
         assert(file_exists("tools/audio_worker.ps1"), "audio worker ships with the app");
+        let bps = read_file("tools/build.ps1").unwrap();
+        let mps = read_file("tools/msix.ps1").unwrap();
+        assert(bps.contains("\"audio_worker.ps1\"") && mps.contains("tools\\audio_worker.ps1"), "audio worker is shipped in the portable folder, installer and MSIX");
         let aw = read_file("tools/audio_worker.ps1").unwrap();
         assert(aw.contains("IAudioCaptureClient") && aw.contains("0x00020000") && aw.contains("ready {0} {1}"), "audio worker captures system audio with WASAPI loopback");
         assert(mjs.contains("YCAU") && mjs.contains("onAudioChunk") && mjs.contains("createBuffer") && mjs.contains("binaryType = 'arraybuffer'"), "phone plays YCAU PCM audio chunks over Web Audio");
