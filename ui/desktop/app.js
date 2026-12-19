@@ -252,7 +252,7 @@
     if (s.pairing_open === true) {
       var pExp = Number(s.pairing_expires_at) || 0;
       if (!S.pair.win) {
-        S.pair.win = { code: '', url: '', ip: s.ip || '', ui_port: s.ui_port || 0, expires_at: pExp, adopted: true };
+        S.pair.win = { code: s.pairing_code || '', url: s.pairing_url || '', ip: s.ip || '', ui_port: s.ui_port || 0, expires_at: pExp, adopted: true };
         S.pair.ttlMs = Math.max(1000, pExp ? (pExp - Date.now()) : (S.pair.ttlMs || 180000));
         S.pair.expiresLocal = pExp || (Date.now() + S.pair.ttlMs);
         S.pair.closed = false;

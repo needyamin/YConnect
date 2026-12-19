@@ -372,6 +372,31 @@ fn main() {
         db.close();
     });
 
+    tb.case("pairing window survives an app restart for its 3-minute lifetime", fn(ctx) {
+        let home = path_join(ctx["dir"], "home_restart");
+        let c = actions.make_ctx(home);
+        let o = actions.handle_pair_open(c, map());
+        assert(file_exists(path_join(home, "pair_window.json")), "open window persisted");
+        c["db"].close();
+        // A restarted app (start.bat restarts a running instance) adopts the
+        // still-valid window so the already-copied link keeps working.
+        let c2 = actions.make_ctx(home);
+        assert(c2["window"] != null, "window restored on restart");
+        assert_eq(c2["window"]["token"], o["token"]);
+        assert_eq(c2["window"]["code"], o["code"]);
+        let st = actions.app_state(c2);
+        assert_eq(st["pairing_open"], true);
+        assert_eq(st["pairing_expires_at"], o["expires_at"]);
+        assert_eq(st["pairing_code"], o["code"]);
+        assert(st["pairing_url"].contains("#pair=" + o["token"]) && st["pairing_url"].contains("&code=" + o["code"]), "restored window exposes the same link to the dialog");
+        actions.handle_pair_cancel(c2, map());
+        assert(not file_exists(path_join(home, "pair_window.json")), "closed window removes the persisted copy");
+        c2["db"].close();
+        let c3 = actions.make_ctx(home);
+        assert(c3["window"] == null, "cancelled window is not restored");
+        c3["db"].close();
+    });
+
     tb.case("pair.open keeps one HTTP pairing link and offers HTTPS as an upgrade", fn(ctx) {
         env_set("YCONNECT_LAN_IP", "192.168.77.11");
         let home = path_join(ctx["dir"], "home_https");

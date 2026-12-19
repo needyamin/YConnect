@@ -32,6 +32,51 @@ public fn detect_lan_ip() -> string {
     return network.detect_lan_ip();
 }
 
+// ---- persisted pairing window ----------------------------------------------
+// The open pairing window is mirrored to <home>/pair_window.json so a pairing
+// link copied before an app restart (start.bat restarts a running instance)
+// still works for the rest of its 3-minute lifetime. Restoring it trusts
+// nothing by itself: pairing still needs the desktop user to press Allow.
+public fn pair_window_file(home: string) -> string {
+    return path_join(home, "pair_window.json");
+}
+
+public fn save_pair_window(ctx: map) {
+    let p = pair_window_file(string(ctx["home"]));
+    let w = ctx["window"];
+    try {
+        if w == null {
+            if file_exists(p) { remove_file(p); }
+            return null;
+        }
+        write_file_atomic(p, json_write(map(
+            "token", w["token"], "code", w["code"],
+            "opened_at", w["opened_at"], "expires_at", w["expires_at"],
+            "used", w["used"], "attempts", w["attempts"], "pending", null
+        )));
+    } catch (_e) { }
+    return null;
+}
+
+fn load_pair_window(home: string) -> map {
+    let p = pair_window_file(home);
+    if not file_exists(p) { return null; }
+    try {
+        let r = read_file(p);
+        if r.is_err() { return null; }
+        let d = json_parse(string(r.unwrap()));
+        if d == null or type_of(d) != "map" { return null; }
+        if not d.has("token") or not d.has("code") or not d.has("expires_at") { return null; }
+        let w = map(
+            "token", string(d["token"]), "code", string(d["code"]),
+            "opened_at", int(d["opened_at"]), "expires_at", int(d["expires_at"]),
+            "used", d["used"] == true, "attempts", int(d["attempts"]), "pending", null
+        );
+        if not pairing.window_valid(w, unix_ms()) { return null; }
+        return w;
+    } catch (_e) { return null; }
+}
+
 // Shared, mutable context captured by every bridge handler.
 public fn make_ctx(home: string) -> map {
     dir_create(home);
@@ -47,7 +92,7 @@ public fn make_ctx(home: string) -> map {
         "home", home,
         "identity", id,
         "db", db,
-        "window", null,
+        "window", load_pair_window(home),
         "approvals", map(),
         "ip", detect_lan_ip(),
         "ws_port", WS_PORT,
@@ -267,6 +312,7 @@ public fn handle_pair_open(ctx: map, _args) -> map {
     for k in ap.keys() { ap.remove(k); }
     let w = pairing.open_window(unix_ms());
     ctx["window"] = w;
+    save_pair_window(ctx);
     let pub = ctx["identity"]["pub"];
     let payload = pairing.qr_payload(w, ctx["ip"], ctx["ws_port"], ctx["ui_port"], pub);
     let url = pairing.phone_url(ctx["ip"], ctx["ui_port"], ctx["ws_port"], w["token"], w["code"], pub);
@@ -350,6 +396,7 @@ public fn handle_pair_allow(ctx: map, args) -> map {
         // the window disappears.
         if pending_id != "" { ctx["approvals"][pending_id] = r; }
         ctx["window"] = null;
+        save_pair_window(ctx);
         r["event_data"] = map("reason", "allowed", "device_id", r["device"]["id"]);
     }
     return r;
@@ -359,6 +406,7 @@ public fn handle_pair_allow(ctx: map, args) -> map {
 public fn handle_pair_cancel(ctx: map, _args) -> map {
     pairing.pair_cancel(ctx["window"], unix_ms(), "cancelled");
     ctx["window"] = null;
+    save_pair_window(ctx);
     return map("ok", true, "event_data", map("reason", "cancelled"));
 }
 
@@ -984,9 +1032,15 @@ public fn app_state(ctx: map) -> map {
     let open = pairing.window_valid(w, unix_ms());
     let exp = null;
     let pending = null;
+    let pcode = "";
+    let purl = "";
     if open {
         exp = w["expires_at"];
         if w["pending"] != null { pending = w["pending"]; }
+        // The UI adopts an open window after a restart/reload: hand it the
+        // code and link too so the Pair dialog shows the same pairing link.
+        pcode = string(w["code"]);
+        purl = pairing.phone_url(string(ctx["ip"]), int(ctx["ui_port"]), int(ctx["ws_port"]), string(w["token"]), pcode, string(ctx["identity"]["pub"]));
     }
     let id = ctx["identity"];
     let gw = map("wss", false, "ws", false, "bulk", false, "pwa", false, "https", false, "cert_missing", false);
@@ -1064,6 +1118,8 @@ public fn app_state(ctx: map) -> map {
         "inbox", ctx["dest_root"],
         "pairing_open", open,
         "pairing_expires_at", exp,
+        "pairing_code", pcode,
+        "pairing_url", purl,
         "pairing_pending", pending,
         "trusted_lan", string(s["trusted_lan"]),
         "gateway", gateway_view(gw),

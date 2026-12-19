@@ -7,6 +7,25 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **`start.bat` (source launcher) no longer leaves pairing links dead**:
+  `yconnect\start.bat` now stops any previous YConnect process still holding
+  ports 47800/47801/47802/47880/47881 (source run, portable exe or installed
+  copy), waits until those ports are free, launches the workspace source and
+  polls `http://127.0.0.1:47880/` until the node is listening — printing
+  **"YConnect is ready."** (or a clear warning after 60 s). Previously an old
+  copy kept the ports, the new instance failed to bind silently, and every
+  pairing link timed out even though the window had opened. The launcher also
+  uses `ping.exe` instead of `timeout.exe` for its waits, so it works when
+  started from a script or a terminal with redirected input.
+- **An open pairing window survives an app restart**: the 3-minute window
+  (token, 6-digit code, expiry) is saved to `data\pair_window.json` whenever
+  it is opened, allowed or cancelled, and restored on the next start for as
+  long as it is still valid. `app.state` reports `pairing_open`,
+  `pairing_code` and `pairing_url`, and the desktop window adopts the
+  restored window. Restarting YConnect with `start.bat` (or relaunching the
+  exe) therefore keeps the link you already copied working. The listeners also
+  retry their binds for a few seconds at startup while a previous instance
+  finishes exiting.
 - **"Could not open wss://<pc-ip>:47800" fixed — idle TCP sockets no longer
   stall the TLS listeners**: `tls_accept()` blocks inside the TLS handshake
   with no handshake timeout, so a single idle/half-open TCP connection to port

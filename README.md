@@ -39,12 +39,18 @@ PC dashboard (WebView2 window)
       └─ UDP 47810        ──►  signed discovery beacons
 ```
 
-1. **Start the PC app** — `start.bat` (workspace root), or `YConnect.exe` from
+1. **Start the PC app** — `start.bat` in the workspace root (built exe or
+   installed copy), or `yconnect\start.bat` to run the live source tree
+   (`spidr gui src\main.matrix`), or `YConnect.exe` from
    the portable folder, or the Start Menu shortcut after `install.ps1`.
+   The launchers stop any old YConnect still holding the YConnect ports and
+   wait until the node is listening (`YConnect is ready.`).
    First run creates a TLS certificate and an Ed25519 identity in the data
    folder; the dashboard window opens.
 2. **Pair a device** — click **Pair a device** on the PC. A 3-minute window
-   shows a QR code, a copyable pairing link and a 6-digit code. On the phone
+   shows a QR code, a copyable pairing link and a 6-digit code. The window is
+   saved in `data\pair_window.json`, so a still-valid link keeps working if
+   the app is restarted inside its 3-minute lifetime. On the phone
    scan the QR with the system camera app, or open the link in any browser on
    the same network (another PC, tablet or phone — the link opens
    `http://<pc-ip>:47880/#pair=…` directly); or open `http://<pc-ip>:47880/`

@@ -1171,6 +1171,14 @@ fn main() -> int {
         let bulk_src = read_file("src/node/bulk.matrix").unwrap();
         assert(bulk_src.contains("BULK_ACCEPT_WORKERS") && bulk_src.contains("bulk_accept_worker") && bulk_src.contains("for _i in range(BULK_ACCEPT_WORKERS)"), "bulk TLS listener runs a pool of accept workers");
         assert(mjs.contains("httpsFailedHere") && mjs.contains("nf=1") && mjs.contains("httpOriginWithHash") && mjs.contains("socketFailed"), "mobile client falls back to the HTTP link with the installer when wss:// is rejected on https");
+        // A restarted app keeps a still-valid pairing window (copied links keep
+        // working), and startup retries listener binds while an old copy exits.
+        let act_src = read_file("src/gui/actions.matrix").unwrap();
+        assert(act_src.contains("pair_window.json") && act_src.contains("save_pair_window") && act_src.contains("load_pair_window"), "pairing window persisted across restarts");
+        let main_src = read_file("src/main.matrix").unwrap();
+        assert(main_src.contains("for _t in 0..15") && main_src.contains("start_pwa_server(ctx) { pwa_ok = true; break; }"), "startup retries listener binds while a previous instance exits");
+        let bat = read_file("start.bat").unwrap();
+        assert(bat.contains(":stopports") && bat.contains("taskkill.exe\" /PID %%A") && bat.contains("Waiting for YConnect to come up") && bat.contains("YConnect is ready"), "start.bat stops any old YConnect holding the ports and waits until the UI answers");
     });
 
     // ---- network diagnostics (Public profile / missing rules) --------------

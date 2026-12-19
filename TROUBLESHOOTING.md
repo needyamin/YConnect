@@ -70,6 +70,13 @@ The running copy is brought to the front and the second launch exits. If the
 window does not appear, click the tray icon or end `YConnect.exe` in Task
 Manager and start it again.
 
+**`start.bat` warns "YConnect did not start listening on port 47880 within 60 seconds"**
+The node process exited before binding (a compile error in a modified source
+file, or a port still held by another program). Check the YConnect window /
+console for the error, then run `spidr check src` in the `yconnect` folder,
+and make sure nothing else listens on 47800–47881 (`netstat -ano | findstr :47880`).
+Run `start.bat` again.
+
 **Quit YConnect in the tray menu closed the icon but the app was slow to exit**
 The tray helper stops the node itself 10 seconds after a tray quit if the
 window has not closed, and releases the single-instance lock.
@@ -217,6 +224,17 @@ before sending anything.
 The phone UI is available over HTTPS (`https://<pc-ip>:47881/`) once the CA
 is installed, but the in-app QR camera scanner is not implemented yet.
 Type the 6-digit code shown on the PC instead.
+
+**The link worked, then I ran `yconnect\start.bat` again and the page says "No pairing window is open" or times out**
+`yconnect\start.bat` restarts YConnect from the workspace source so you always
+run the latest code. It now stops every old YConnect listener on
+47800/47801/47802/47880/47881, waits for those ports to be free, and polls
+`http://127.0.0.1:47880/api/ping` until the node answers (it prints
+**"YConnect is ready."**). The open 3-minute pairing window is also saved to
+`data\pair_window.json` and restored on startup, so a link copied just before
+the restart keeps working for the rest of its lifetime. A link only stops
+working when its 3 minutes have passed, the window was cancelled, or five
+wrong codes closed it — click **Pair a device** for a fresh link.
 
 **Pairing says "Wrong pairing code"**
 Five wrong codes close the window (rate limited). Click **Pair a device**

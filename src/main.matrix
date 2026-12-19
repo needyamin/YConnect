@@ -177,16 +177,38 @@ fn boot_ctx() -> map {
         // TLS transport identity (PKCS#12). Missing certs must not crash the
         // node: first run tries tools/make-cert.ps1 once, and if that fails the
         // GUI shows a "generate certificate" banner instead.
-        if gateway.start_tls_gateway(ctx) {
+        // Another instance (for example an older portable/installed copy) can
+        // still be shutting down and holding the ports for a moment. Retry the
+        // binds for a few seconds instead of silently running without a
+        // listener, which would leave every pairing link dead.
+        let tls_ok = false;
+        for _t in 0..15 {
+            if gateway.start_tls_gateway(ctx) { tls_ok = true; break; }
+            let has_id = file_exists(path_join(string(ctx["certs_dir"]), "https.p12")) or file_exists(path_join(string(ctx["certs_dir"]), "server.p12"));
+            if not has_id { break; }
+            sleep_ms(400);
+        }
+        if tls_ok {
             ctx["gateway"]["wss"] = true;
             // The bulk port (47801) shares the TLS identity; no cert, no bulk.
-            if bulk.start_bulk_listener(ctx) {
+            let bulk_ok = false;
+            for _t in 0..10 {
+                if bulk.start_bulk_listener(ctx) { bulk_ok = true; break; }
+                sleep_ms(400);
+            }
+            if bulk_ok {
                 ctx["gateway"]["bulk"] = true;
             }
         } else {
             let made = false;
             try { made = bootstrap_cert(ctx); } catch (_e) { made = false; }
-            if made and gateway.start_tls_gateway(ctx) {
+            if made {
+                for _t in 0..15 {
+                    if gateway.start_tls_gateway(ctx) { tls_ok = true; break; }
+                    sleep_ms(400);
+                }
+            }
+            if tls_ok {
                 ctx["gateway"]["wss"] = true;
                 if bulk.start_bulk_listener(ctx) {
                     ctx["gateway"]["bulk"] = true;
@@ -198,13 +220,23 @@ fn boot_ctx() -> map {
 
         // Plain-WS control on 47802 runs while trusted_lan is on (the default).
         if gateway.trusted_lan_on(ctx) {
-            ctx["gateway"]["ws"] = gateway.start_plain_gateway(ctx);
+            let ws_ok = false;
+            for _t in 0..10 {
+                if gateway.start_plain_gateway(ctx) { ws_ok = true; break; }
+                sleep_ms(400);
+            }
+            ctx["gateway"]["ws"] = ws_ok;
         }
 
         // Phone PWA host (static files + HTTP chunk upload/download) on 47880.
         // It is plain HTTP by design (see Phase 6): the page loads even when
         // Trusted LAN is off and explains why control is unavailable.
-        if pwa.start_pwa_server(ctx) {
+        let pwa_ok = false;
+        for _t in 0..15 {
+            if pwa.start_pwa_server(ctx) { pwa_ok = true; break; }
+            sleep_ms(400);
+        }
+        if pwa_ok {
             ctx["gateway"]["pwa"] = true;
         }
 
@@ -219,7 +251,12 @@ fn boot_ctx() -> map {
             }
         } catch (_e) { }
         try {
-            if pwa.start_https_server(ctx) {
+            let https_ok = false;
+            for _t in 0..15 {
+                if pwa.start_https_server(ctx) { https_ok = true; break; }
+                sleep_ms(400);
+            }
+            if https_ok {
                 ctx["gateway"]["https"] = true;
             }
         } catch (_e) { }
