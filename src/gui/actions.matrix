@@ -42,7 +42,10 @@ public fn pair_window_file(home: string) -> string {
 }
 
 public fn save_pair_window(ctx: map) {
-    let p = pair_window_file(string(ctx["home"]));
+    let home = string(ctx["home"]);
+    // Preview contexts have no data folder; never write into the working dir.
+    if home == "" { return null; }
+    let p = pair_window_file(home);
     let w = ctx["window"];
     try {
         if w == null {
@@ -59,6 +62,7 @@ public fn save_pair_window(ctx: map) {
 }
 
 fn load_pair_window(home: string) -> map {
+    if home == "" { return null; }
     let p = pair_window_file(home);
     if not file_exists(p) { return null; }
     try {

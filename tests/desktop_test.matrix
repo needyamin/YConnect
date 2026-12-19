@@ -920,6 +920,7 @@ fn main() {
     tm.case("app.state preview and live payloads stay secret-free and consistent", fn(ctx) {
         let p = actions.handle_pair_open(actions.preview_ctx(), map());
         assert(p["url"].starts_with("http://127.0.0.1:47880/#pair="), "preview pairing still works");
+        assert(not file_exists("pair_window.json"), "preview pairing window is never persisted to disk");
         let ps = actions.app_state(actions.preview_ctx());
         assert_eq(ps["preview"], true);
         assert_eq(ps["device_count"], 0);
