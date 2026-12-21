@@ -43,6 +43,8 @@
 //   app.quit        - real quit (the close button minimizes when
 //                     close_to_background is on); runs inline on the window
 //                     thread because gui_close() is only honoured there
+//   app.open_url    - open an http(s) link (footer credit link) in the user's
+//                     default browser
 //
 // Additions for the Windows system tray (tools/tray.ps1 + src/gui/tray.matrix):
 //   tray.quit       - event: the tray menu asked to quit; app.js answers with
@@ -60,7 +62,7 @@
 // in sync with the strings registered in bridge.matrix.
 
 public const INVOKES = [
-    "app.state", "app.quit",
+    "app.state", "app.quit", "app.open_url",
     "pair.open", "pair.allow", "pair.cancel",
     "device.list", "device.revoke", "device.scopes",
     "transfer.offer", "transfer.pause", "transfer.resume", "transfer.cancel",

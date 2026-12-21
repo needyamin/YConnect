@@ -1053,6 +1053,16 @@
     rpc('power.request', { action: action }).then(function (r) {
       S.power.busy = false;
       if (!r || r.ok === false) { toast((r && r.hint) || 'Power request refused'); return; }
+      var label = POWER_LABEL[action] || 'Power action';
+      // Superadmin devices run immediately: no countdown sheet or prompt.
+      if (r.pending === false || r.immediate === true) {
+        S.power.ticket = '';
+        S.power.lastTicket = '';
+        toast(label + (r.executed ? ' sent to the PC' : (r.simulated ? ' simulated' : ' requested')));
+        S.power.last = 'Last action: ' + label.toLowerCase() + ' \u00b7 just now';
+        renderPower();
+        return;
+      }
       S.power.ticket = r.ticket || r.id;
       S.power.action = action;
       S.power.ttl = (Number(r.seconds_left || r.seconds) || 10) * 1000;

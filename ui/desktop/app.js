@@ -5,7 +5,8 @@
              power.request/cancel/confirm, power.wol, remote.stop,
              screen.stop, screen.consent,
              settings.get/set, activity.list, drives.list,
-             firewall.status/apply/remove, autostart.status, app.quit
+             firewall.status/apply/remove, autostart.status, app.quit,
+             app.open_url
      events: app.state, state.changed, pair.pending, pair.closed, device.seen/gone,
              transfer.progress/done/error, power.tick/done, remote.session,
              screen.state, screen.request,
@@ -27,6 +28,10 @@
   // be granted later from a device's Manage panel on this PC.
   var SCREEN_SCOPE = { id: 'screen_view', title: 'Screen view', desc: 'See this PC\u2019s screen on the phone \u2014 asks you here first, every session', icon: 'i-eye' };
   var DEVICE_SCOPES = SCOPES.concat([SCREEN_SCOPE]);
+  // Per-device role offered in Devices -> Scopes & key. A superadmin device
+  // holds every scope and skips the screen-view consent prompt and the power
+  // confirmation countdown; ordinary devices keep every prompt.
+  var SUPERADMIN_OPTION = { id: 'superadmin', title: 'Superadmin', desc: 'Full access to every action \u2014 skips permission prompts (screen view, control, power)', icon: 'i-shield' };
   var POWER_LABEL = { lock: 'Lock', sleep: 'Sleep', restart: 'Restart', shutdown: 'Shut down' };
   var POWER_VERB = { lock: 'Locking', sleep: 'Sleeping', restart: 'Restarting', shutdown: 'Shutting down' };
   var POWER_DESC = {
@@ -60,7 +65,7 @@
     remoteStopBusy: false,
     screenStopBusy: false,
     screenConsent: { req: null, busy: false, error: '', deadlineLocal: 0 },
-    device: { id: null, scopes: [], busy: false, error: '' },
+    device: { id: null, scopes: [], superadmin: false, busy: false, error: '' },
     confirm: { title: '', body: '', okLabel: 'Confirm', danger: false, onOk: null },
     settingsDraft: null,
     settingsDirty: false,
@@ -85,6 +90,14 @@
   function invoke(name, args) {
     if (!bridge || typeof bridge.invoke !== 'function') { return Promise.reject(new Error('The Spidr bridge is not available')); }
     return bridge.invoke(name, args === undefined ? {} : args);
+  }
+  // Opens an http(s) link in the user's default browser through the node
+  // (app.open_url), falling back to window.open when the bridge is absent.
+  function openExternal(url) {
+    if (!/^https?:\/\//i.test(String(url || ''))) { return; }
+    invoke('app.open_url', { url: url }).catch(function () {
+      try { window.open(url, '_blank', 'noopener,noreferrer'); } catch (e) { }
+    });
   }
   function friendlyError(raw) {
     var m = String(raw == null ? 'Request failed' : (raw.message ? raw.message : raw));
@@ -402,7 +415,7 @@
   function deviceRow(d) {
     var mob = platformIcon(d.platform) === 'i-phone';
     var status = d.online ? 'online' : 'offline';
-    var scopes = (d.scopes || []).map(function (s) { return '<span class="chip-xs on">' + esc(s) + '</span>'; }).join('');
+    var scopes = (d.superadmin ? '<span class="chip-xs sa">superadmin</span>' : '') + (d.scopes || []).map(function (s) { return '<span class="chip-xs on">' + esc(s) + '</span>'; }).join('');
     if (!scopes) { scopes = '<span class="chip-xs">no scopes</span>'; }
     return '<div class="dev">' +
       '<span class="dev-ico' + (mob ? ' mob' : '') + '">' + ic(platformIcon(d.platform)) + '</span>' +
@@ -558,7 +571,7 @@
     }
     var cards = devs.map(function (d) {
       var mob = platformIcon(d.platform) === 'i-phone';
-      var scopes = (d.scopes || []).map(function (s) { return '<span class="chip-xs on">' + esc(s) + '</span>'; }).join('') || '<span class="chip-xs">no scopes</span>';
+      var scopes = (d.superadmin ? '<span class="chip-xs sa">superadmin</span>' : '') + ((d.scopes || []).map(function (s) { return '<span class="chip-xs on">' + esc(s) + '</span>'; }).join('') || '<span class="chip-xs">no scopes</span>');
       return '<div class="dev-card">' +
         '<div class="dev-card-top"><span class="dev-ico' + (mob ? ' mob' : '') + '">' + ic(platformIcon(d.platform)) + '</span>' +
         '<div style="flex:1;min-width:0"><h5>' + esc(d.name) + '</h5><small style="font-size:11px;color:var(--muted)">' + esc(platformLabel(d.platform)) + ' · ' + (d.online ? 'online' : 'offline') + '</small></div>' +
@@ -1601,12 +1614,18 @@
     for (var i = 0; i < devs.length; i++) { if (devs[i].id === S.device.id) { dev = devs[i]; break; } }
     if (!dev) { return ''; }
     var scopes = S.device.scopes || [];
+    var isSa = S.device.superadmin === true;
+    var saRow = '<label class="perm sa' + (isSa ? '' : ' off') + '">' +
+      '<span class="pico">' + ic(SUPERADMIN_OPTION.icon) + '</span>' +
+      '<span class="txt"><b>' + esc(SUPERADMIN_OPTION.title) + '</b><small>' + esc(SUPERADMIN_OPTION.desc) + '</small></span>' +
+      '<input type="checkbox" data-device-superadmin="1" aria-label="Grant Superadmin"' + (isSa ? ' checked' : '') + '>' +
+      '<span class="switch"></span></label>';
     var perms = DEVICE_SCOPES.map(function (s) {
-      var on = scopes.indexOf(s.id) >= 0;
-      return '<label class="perm' + (on ? '' : ' off') + '">' +
+      var on = isSa || scopes.indexOf(s.id) >= 0;
+      return '<label class="perm' + (on ? '' : ' off') + (isSa ? ' locked' : '') + '">' +
         '<span class="pico">' + ic(s.icon) + '</span>' +
         '<span class="txt"><b>' + esc(s.title) + '</b><small>' + esc(s.desc) + '</small></span>' +
-        '<input type="checkbox" data-device-scope="' + s.id + '" aria-label="Grant ' + esc(s.title) + '"' + (on ? ' checked' : '') + '>' +
+        '<input type="checkbox" data-device-scope="' + s.id + '" aria-label="Grant ' + esc(s.title) + '"' + (on ? ' checked' : '') + (isSa ? ' disabled' : '') + '>' +
         '<span class="switch"></span></label>';
     }).join('');
     return '<div class="modal-back" data-action="modal-back" data-modal="device">' +
@@ -1618,14 +1637,15 @@
       '<div class="kv"><span>Last seen</span><b>' + (dev.last_seen ? esc(fmtDate(dev.last_seen) + ' ' + fmtClock(dev.last_seen)) : 'never') + '</b></div>' +
       '<div class="kv"><span>Address</span><b>' + esc(dev.addr || '—') + '</b></div>' +
       '<span class="field-label">Scopes granted</span>' +
-      '<div class="perms" role="group" aria-label="Scopes">' + perms + '</div>' +
+      '<div class="perms" role="group" aria-label="Scopes">' + saRow + perms + '</div>' +
+      (isSa ? '<p class="msg ok" role="status">' + ic('i-shield') + ' Superadmin is on \u2014 this device gets every scope and skips permission prompts.</p>' : '') +
       (S.device.error ? '<p class="msg err" role="alert">' + esc(S.device.error) + '</p>' : '') +
       '<div class="modal-actions" style="justify-content:space-between">' +
       '<button class="btn danger-soft" type="button" data-action="device-revoke" data-id="' + esc(dev.id) + '">' + ic('i-trash') + ' Revoke access</button>' +
       '<span style="display:flex;gap:8px"><button class="btn ghost" type="button" data-action="device-close">Cancel</button>' +
-      '<button class="btn dark" type="button" data-action="device-save-scopes"' + (S.device.busy ? ' disabled' : '') + '>' + (S.device.busy ? 'Saving…' : 'Save scopes') + '</button></span>' +
+      '<button class="btn dark" type="button" data-action="device-save-scopes"' + (S.device.busy ? ' disabled' : '') + '>' + (S.device.busy ? 'Saving…' : 'Save access') + '</button></span>' +
       '</div>' +
-      '<p class="modal-note">Changing scopes closes the device\u2019s open sessions so the new set applies on its next connect. Revoking deletes the pinned key immediately.</p>' +
+      '<p class="modal-note">Changing scopes or Superadmin closes the device\u2019s open sessions so the new access applies on its next connect. Superadmin lets the device perform every action \u2014 including screen view, control and power \u2014 without a permission prompt on this PC. Revoking deletes the pinned key immediately.</p>' +
       '</div></div>';
   }
 
@@ -1634,7 +1654,7 @@
     var dev = null;
     for (var i = 0; i < devs.length; i++) { if (devs[i].id === id) { dev = devs[i]; break; } }
     if (!dev) { return; }
-    S.device = { id: dev.id, scopes: (dev.scopes || []).slice(), busy: false, error: '' };
+    S.device = { id: dev.id, scopes: (dev.scopes || []).slice(), superadmin: dev.superadmin === true, busy: false, error: '' };
     S.modal = 'device';
     renderModal();
   }
@@ -1644,11 +1664,13 @@
     S.device.busy = true;
     S.device.error = '';
     renderModal();
-    invoke('device.scopes', { id: S.device.id, scopes: S.device.scopes }).then(function (r) {
+    var payload = { id: S.device.id, scopes: S.device.scopes, superadmin: S.device.superadmin === true };
+    invoke('device.scopes', payload).then(function (r) {
       S.device.busy = false;
       S.modal = null;
       renderModal();
-      toast(r.changed ? ('Scopes updated' + (r.closed_sessions ? ' · ' + plural(r.closed_sessions, 'session') + ' closed, device must reconnect' : '')) : 'No scope changes', r.changed ? 'ok' : 'info');
+      var label = r.superadmin ? 'Superadmin access saved' : (r.changed ? 'Scopes updated' : 'No scope changes');
+      toast(r.changed ? (label + (r.closed_sessions ? ' · ' + plural(r.closed_sessions, 'session') + ' closed, device must reconnect' : '')) : 'No scope changes', r.changed ? 'ok' : 'info');
       refresh();
     }).catch(function (e) {
       S.device.busy = false;
@@ -1946,6 +1968,10 @@
       case 'nav':
         go(el.getAttribute('data-nav'));
         break;
+      case 'open-url':
+        if (ev && ev.preventDefault) { ev.preventDefault(); }
+        openExternal(el.getAttribute('data-url') || '');
+        break;
 
       case 'pair-open-modal':
         openPairModal();
@@ -2213,8 +2239,16 @@
       renderModal();
       return;
     }
+    var devSa = t.getAttribute('data-device-superadmin');
+    if (devSa) {
+      S.device.superadmin = !!t.checked;
+      S.device.error = '';
+      renderModal();
+      return;
+    }
     var devScope = t.getAttribute('data-device-scope');
     if (devScope) {
+      if (S.device.superadmin) { return; }
       var i = S.device.scopes.indexOf(devScope);
       if (t.checked && i < 0) { S.device.scopes.push(devScope); }
       if (!t.checked && i >= 0) { S.device.scopes.splice(i, 1); }

@@ -193,6 +193,33 @@ fn main() {
         assert(store.valid_scopes().contains("screen_view"));
     });
 
+    ts.case("superadmin flag grants every scope and is independent of stored scopes", fn(ctx) {
+        let db = store.open_store(db_path(ctx));
+        let d = store.add_device(db, "dev_sa", "Admin Phone", "android", "dd44", ["files"], null, 1000);
+        assert_eq(store.is_superadmin(d), false);
+        assert_eq(d["superadmin"], 0);
+        assert_eq(store.device_has_scope(d, "power"), false);
+        assert_eq(store.effective_scopes(d).join(","), "files");
+        let sa = store.set_superadmin(db, "dev_sa", true);
+        assert_eq(store.is_superadmin(sa), true);
+        assert_eq(store.device_has_scope(sa, "power"), true);
+        assert_eq(store.effective_scopes(sa).join(","), "files,remote,screen_view,power,admin");
+        // stored scopes are untouched so turning the flag off restores them
+        assert_eq(sa["scopes"], "files");
+        assert_eq(store.session_is_superadmin(map("superadmin", true)), true);
+        assert_eq(store.session_is_superadmin(map("superadmin", 1)), true);
+        assert_eq(store.session_is_superadmin(map("superadmin", false)), false);
+        assert_eq(store.session_is_superadmin(map("scopes", "files,remote,screen_view,power,admin")), false);
+        let off = store.set_superadmin(db, "dev_sa", false);
+        assert_eq(store.is_superadmin(off), false);
+        assert_eq(store.effective_scopes(off).join(","), "files");
+        assert(store.set_superadmin(db, "missing", true) == null);
+        let acc = store.set_access(db, "dev_sa", ["files", "remote"], true);
+        assert_eq(acc["scopes"], "files,remote");
+        assert_eq(acc["superadmin"], 1);
+        db.close();
+    });
+
     ts.case("revoked devices are kept and flagged", fn(ctx) {
         let db = store.open_store(db_path(ctx));
         store.add_device(db, "dev_1", "Pixel 9", "android", "aa11", ["files"], null, 1000);

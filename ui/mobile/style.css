@@ -272,6 +272,17 @@ a { color: var(--accent); text-decoration: none; }
   padding: 8px 6px 2px; font-size: 11px; color: var(--ink-3);
 }
 .sb-dest-note .ic { width: 13px; height: 13px; }
+.sb-maker {
+  display: flex; flex-direction: column; gap: 1px;
+  margin-top: 8px; padding: 7px 8px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--ink-3);
+  font-size: 11px; line-height: 1.35; text-decoration: none;
+}
+.sb-maker b { color: var(--ink); font-weight: 700; }
+.sb-maker small { font-size: 10px; color: var(--ink-3); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.sb-maker:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+.sb-maker:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 #body {
   flex: 1 1 auto;

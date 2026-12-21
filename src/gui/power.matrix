@@ -198,8 +198,13 @@ public fn request(ctx: map, args, now_ms: int) -> map {
     }
     let confirm_active = false;
     if args.has("confirm_active") and args["confirm_active"] == true { confirm_active = true; }
+    // Superadmin devices skip every confirmation prompt: no active-transfer
+    // "continue anyway?" gate and no 10-second cancelable countdown — the
+    // action runs immediately (still audited and reported through power.done).
+    let superadmin = false;
+    if args.has("_superadmin") and args["_superadmin"] == true { superadmin = true; }
     let active = active_transfers(ctx);
-    if (action == "sleep" or action == "restart" or action == "shutdown") and active > 0 and not confirm_active {
+    if not superadmin and (action == "sleep" or action == "restart" or action == "shutdown") and active > 0 and not confirm_active {
         let noun = "transfers are";
         if active == 1 { noun = "transfer is"; }
         return map(
@@ -222,6 +227,36 @@ public fn request(ctx: map, args, now_ms: int) -> map {
     let id = "pw_" + hex_encode(random_bytes(6).unwrap());
     let dev_id = "";
     if args.has("_device_id") and args["_device_id"] != null { dev_id = string(args["_device_id"]); }
+    if superadmin {
+        if ctx.has("power") { ctx["power"] = null; }
+        lock.unlock();
+        if old != null {
+            emit_done(ctx, old, map("id", old["id"], "action", old["action"], "cancelled", true, "confirmed", false, "executed", false, "simulated", false, "detail", "replaced"));
+        }
+        audit(ctx, action, "requested");
+        let r = execute(ctx, action);
+        let d = string(r["detail"]);
+        if r["executed"] == true { d = "executed; " + d; }
+        audit(ctx, action, "superadmin; " + d);
+        emit_done(ctx, map("id", id, "action", action, "device_id", dev_id), map(
+            "id", id, "action", action,
+            "cancelled", false, "confirmed", true,
+            "executed", r["executed"], "simulated", r["simulated"], "detail", r["detail"]
+        ));
+        let sa_warning = "";
+        if action == "lock" { sa_warning = "The screen will lock."; }
+        if action == "sleep" { sa_warning = "This PC will sleep."; }
+        if action == "restart" { sa_warning = "This PC will restart."; }
+        if action == "shutdown" { sa_warning = "This PC will shut down."; }
+        if active > 0 { sa_warning = sa_warning + " " + string(active) + " transfer(s) still running."; }
+        return map(
+            "ok", true, "pending", false, "immediate", true, "superadmin", true,
+            "id", id, "ticket", id, "action", action,
+            "ttl_ms", 0, "seconds", 0, "deadline_ms", now_ms, "cancel_at", now_ms,
+            "needs_force", false, "active_transfers", active, "warning", sa_warning,
+            "executed", r["executed"], "simulated", r["simulated"], "detail", r["detail"]
+        );
+    }
     let pend = map(
         "id", id, "action", action, "device_id", dev_id, "state", "pending",
         "started_at", now_ms, "deadline_ms", now_ms + ttl, "ttl_ms", ttl,

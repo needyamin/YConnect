@@ -131,7 +131,7 @@ fn main() {
         assert(not contract.is_invoke("nope"));
         assert(not contract.is_event("pair.open"));
         assert_eq(json_write(contract.shared_names()), json_write(["app.state"]));
-        assert_eq(len(contract.INVOKES), 31);
+        assert_eq(len(contract.INVOKES), 32);
         assert_eq(len(contract.EVENTS), 18);
     });
 
@@ -866,6 +866,51 @@ fn main() {
         db.close();
     });
 
+    tm.case("device.scopes Superadmin grants every scope, cuts sessions and can be turned off", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "d2b"));
+        seed_device(c, "dev_a", "Pixel 9", ["files"]);
+        c["sessions"]["sess_1"] = map("id", "sess_1", "device_id", "dev_a", "scopes", "files", "kind", "wss", "conn", null, "active", true, "created_at", 0, "last_seen", 0);
+
+        let r = actions.handle_device_scopes(c, map("id", "dev_a", "scopes", ["files"], "superadmin", true));
+        assert(r["ok"], json_write(r));
+        assert_eq(r["superadmin"], true);
+        assert_eq(r["changed"], true);
+        assert_eq(json_write(r["scopes"]), json_write(["files", "remote", "screen_view", "power", "admin"]));
+        assert_eq(r["closed_sessions"], 1);
+        assert(not c["sessions"].has("sess_1"), "session closed on superadmin change");
+        let row = store.get_device(c["db"], "dev_a");
+        assert_eq(row["superadmin"], 1);
+        assert_eq(row["scopes"], "files,remote,screen_view,power,admin");
+
+        // device.list / app.state carry the flag and the effective scopes.
+        let lv = actions.handle_device_list(c)["devices"][0];
+        assert_eq(lv["superadmin"], true);
+        assert_eq(json_write(lv["scopes"]), json_write(["files", "remote", "screen_view", "power", "admin"]));
+
+        // Omitting superadmin keeps the flag (older callers stay compatible).
+        let keep = actions.handle_device_scopes(c, map("id", "dev_a", "scopes", ["files", "remote", "screen_view", "power", "admin"]));
+        assert(keep["ok"]);
+        assert_eq(keep["superadmin"], true);
+        assert_eq(keep["changed"], false);
+        assert_eq(keep["closed_sessions"], 0);
+
+        // Turning it off stores only the requested scopes.
+        let off = actions.handle_device_scopes(c, map("id", "dev_a", "scopes", ["files", "power"], "superadmin", false));
+        assert(off["ok"]);
+        assert_eq(off["superadmin"], false);
+        assert_eq(off["changed"], true);
+        assert_eq(json_write(off["scopes"]), json_write(["files", "power"]));
+        let row2 = store.get_device(c["db"], "dev_a");
+        assert_eq(row2["superadmin"], 0);
+        assert_eq(row2["scopes"], "files,power");
+
+        let bad = actions.handle_device_scopes(c, map("id", "dev_a", "scopes", ["files"], "superadmin", "yes"));
+        assert(not bad["ok"]);
+        assert_eq(bad["error"], "bad_request");
+        let db = c["db"];
+        db.close();
+    });
+
     tm.case("device.revoke removes access immediately and is audited", fn(ctx) {
         let c = actions.make_ctx(path_join(ctx["dir"], "d3"));
         seed_device(c, "dev_a", "Pixel 9", ["files"]);
@@ -974,6 +1019,29 @@ fn main() {
         assert_eq(t0["can_pause"], true);
         assert_eq(t0["can_cancel"], true);
         assert_eq(t0["can_resume"], false);
+        let db = c["db"];
+        db.close();
+    });
+
+    tm.case("app.open_url opens http(s) links only through a fixed argv", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "d6"));
+        let opened = [];
+        c["url_open_exec"] = fn(url) { opened.push(url); return map("ok", true, "detail", "opened"); };
+        let r = actions.handle_open_url(c, map("url", "https://inside.ansnew.com"));
+        assert(r["ok"], json_write(r));
+        assert_eq(r["url"], "https://inside.ansnew.com");
+        assert_eq(json_write(opened), json_write(["https://inside.ansnew.com"]));
+        let http = actions.handle_open_url(c, map("url", " http://inside.ansnew.com/x "));
+        assert(http["ok"]);
+        assert_eq(json_write(opened), json_write(["https://inside.ansnew.com", "http://inside.ansnew.com/x"]));
+        for bad in ["", "javascript:alert(1)", "file:///C:/Windows/win.ini", "cmd.exe /c calc", "https://inside.ansnew.com/a b", "ftp://inside.ansnew.com"] {
+            let x = actions.handle_open_url(c, map("url", bad));
+            assert(not x["ok"], "rejected " + bad);
+            assert_eq(x["error"], "bad_request");
+        }
+        let empty_arg = actions.handle_open_url(c, map());
+        assert(not empty_arg["ok"]);
+        assert_eq(empty_arg["error"], "bad_request");
         let db = c["db"];
         db.close();
     });

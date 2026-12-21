@@ -70,10 +70,14 @@ fn h_system_info(sess, _params, env) {
         let bn = basename(string(env["ctx"]["dest_root"]));
         if bn != "" { dest_name = bn; }
     }
+    let sess_scopes = store.scopes_from_list(sess["scopes"]);
+    let sess_sa = store.session_is_superadmin(sess);
+    if sess_sa { sess_scopes = store.valid_scopes(); }
     return map(
         "name", env["name"], "version", env["version"], "os", os_name(), "proto", 1,
         "device_id", sess["device_id"],
-        "scopes", store.scopes_from_list(sess["scopes"]),
+        "scopes", sess_scopes,
+        "superadmin", sess_sa,
         "pairing_open", pairing_open,
         "dest_name", dest_name,
         "now", unix_time(),
@@ -90,7 +94,7 @@ fn h_device_list(_sess, _params, env) {
     for d in store.list_devices(env["db"]) {
         out.push(map(
             "id", d["id"], "name", d["name"], "platform", d["platform"],
-            "scopes", store.scopes_from_list(d["scopes"]),
+            "scopes", store.effective_scopes(d), "superadmin", store.is_superadmin(d),
             "paired_at", d["paired_at"], "last_seen", d["last_seen"],
             "revoked", d["revoked"], "fp", ids.fingerprint_groups(d["pubkey"])
         ));
@@ -295,6 +299,7 @@ fn h_power_request(sess, params, env) {
     let p = map();
     if params != null and type_of(params) == "map" { p = params; }
     p["_device_id"] = sess["device_id"];
+    p["_superadmin"] = store.session_is_superadmin(sess);
     let r = power.request(ctx, p, unix_ms());
     if r["ok"] {
         r["ticket"] = r["id"];
@@ -411,7 +416,7 @@ public fn dispatch(sess, msg: map, env: map, now_ms: int) -> string {
         return proto.err_res(id, "token_expired", "Session expired — reconnect");
     }
     let need = required_scope(method);
-    if need != "" and not store.has_scope(sess["scopes"], need) {
+    if need != "" and not store.session_is_superadmin(sess) and not store.has_scope(sess["scopes"], need) {
         return proto.err_res(id, "scope_denied", "Grant " + need + " on the PC");
     }
     let params = null;

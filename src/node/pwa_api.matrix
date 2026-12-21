@@ -165,7 +165,7 @@ fn auth_http(ctx: map, req: map, query: map, allow_query: bool) -> map {
     if ctx["db"] == null { return map("ok", false, "status", 503, "error", "internal", "hint", "Store is unavailable"); }
     let d = store.get_device(ctx["db"], device_id);
     if d == null or d["revoked"] == 1 { return map("ok", false, "status", 401, "error", "auth_failed", "hint", "Device revoked"); }
-    if not store.has_scope(d["scopes"], "files") { return map("ok", false, "status", 403, "error", "scope_denied", "hint", "Grant files on the PC"); }
+    if not store.device_has_scope(d, "files") { return map("ok", false, "status", 403, "error", "scope_denied", "hint", "Grant files on the PC"); }
     return map("ok", true, "device_id", device_id, "device", d);
 }
 

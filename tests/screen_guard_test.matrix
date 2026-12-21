@@ -478,6 +478,40 @@ fn main() {
         assert_eq(stop["result"]["cancelled"], 1);
     });
 
+    tr.case("Superadmin starts screen view immediately with no consent prompt", fn(_ctx) {
+        let c = new_rc("data/_t_screen", "superadmin");
+        let env = gateway.make_env(c);
+        // Scopes deliberately narrow: the superadmin marker alone must pass
+        // the router guard and skip the consent prompt.
+        let s_sa = map("id", "s_sa", "device_id", "dev_phone", "scopes", "files", "superadmin", true, "active", true, "last_seen", unix_ms());
+        reg_sess(c, "s_sa");
+        let start = rpc_call(s_sa, env, "1", "screen.start", map());
+        assert_eq(start["result"]["ok"], true, json_write(start));
+        assert_eq(start["result"]["state"], "active");
+        assert_eq(start["result"]["device"], "Pixel 9");
+        assert_eq(len(c["consents"]), 0, "no consent prompt emitted for superadmin");
+        assert_eq(len(c["screen_pending"]), 0, "no pending consent request");
+        assert(c["screen_sessions"].has("s_sa"), "capture session started at once");
+        let st = rpc_call(s_sa, env, "2", "screen.status", map());
+        assert_eq(st["result"]["state"], "active");
+        let stop = rpc_call(s_sa, env, "3", "screen.stop", map());
+        assert_eq(stop["result"]["stopped"], true);
+        let pairs = audit_pairs(c, 8);
+        let saw = false;
+        for p in pairs { if p.contains("allowed (superadmin)") { saw = true; } }
+        assert(saw, "audit records the superadmin auto-allow: " + json_write(pairs));
+        screen.shutdown(c);
+
+        // A non-superadmin session with the same scopes still gets the prompt.
+        let s_plain = map("id", "s_plain", "device_id", "dev_phone", "scopes", "files,remote,screen_view,power", "active", true, "last_seen", unix_ms());
+        let p = rpc_call(s_plain, env, "4", "screen.start", map());
+        assert_eq(p["result"]["ok"], true);
+        assert_eq(p["result"]["state"], "pending");
+        assert_eq(len(c["consents"]), 1, "consent prompt emitted for non-superadmin");
+        assert_eq(len(c["screen_pending"]), 1);
+        screen.shutdown(c);
+    });
+
     tr.case("RPC flow: start pending -> desktop consent allow -> active -> stop", fn(_ctx) {
         let c = new_rc("data/_t_screen", "rpc_flow");
         let env = gateway.make_env(c);

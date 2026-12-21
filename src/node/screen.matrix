@@ -873,6 +873,20 @@ public fn start(ctx: map, sess, _params, now_ms: int) -> map {
     }
     let con = null;
     if ctx["screen_consents"].has(sid) { con = ctx["screen_consents"][sid]; }
+    // Superadmin devices are trusted to start viewing without a prompt on the
+    // PC: auto-approve the consent and start capture right away (no pending
+    // request, no screen.request event). Non-superadmin devices keep the
+    // consent flow below unchanged.
+    if store.session_is_superadmin(sess) {
+        if con == null or con["approved"] != true {
+            let device = device_name_of(ctx, string(sess["device_id"]));
+            ctx["screen_consents"][sid] = map("approved", true, "at", now_ms, "device_id", sess["device_id"]);
+            log_audit(ctx, string(sess["device_id"]), "screen.consent", device + " allowed (superadmin)");
+        }
+        let r = start_locked(ctx, sess, now_ms, caps, "superadmin");
+        lock.unlock();
+        return r;
+    }
     if con != null and con["approved"] == true {
         let r = start_locked(ctx, sess, now_ms, caps, "consent");
         lock.unlock();

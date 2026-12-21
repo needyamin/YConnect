@@ -134,14 +134,22 @@ fn auth_response(ctx: map, ws, kind: string, id, params, nonce: string) {
         return null;
     }
     let now = unix_ms();
-    let sess = sessions.new_session(d["id"], d["scopes"], ws, kind, now);
+    // A superadmin device holds every scope implicitly and carries the marker
+    // on its session so consent/power gates can skip their prompts.
+    let sa = store.is_superadmin(d);
+    let eff = store.effective_scopes(d);
+    let sess = sessions.new_session(d["id"], store.scopes_to_list(eff), ws, kind, now);
+    sess["superadmin"] = sa;
     let evicted = sessions.sessions_add(ctx, sess);
     close_sessions(ctx, evicted, "evicted");
     store.touch_device(ctx["db"], d["id"], now / 1000);
-    store.log_audit(ctx["db"], d["id"], "auth.ok", kind, now / 1000);
+    let audit_kind = kind;
+    if sa { audit_kind = kind + " superadmin"; }
+    store.log_audit(ctx["db"], d["id"], "auth.ok", audit_kind, now / 1000);
     let res = proto.ok_res(id, map(
         "session", sess["id"],
-        "scopes", store.scopes_from_list(d["scopes"]),
+        "scopes", eff,
+        "superadmin", sa,
         "expires_in", sessions.SESSION_IDLE_MS / 1000,
         "http_token", pwa.issue_http_token(ctx, d["id"]),
         "capabilities", map("remote", remote.capabilities(ctx), "screen", screen.capabilities(ctx))

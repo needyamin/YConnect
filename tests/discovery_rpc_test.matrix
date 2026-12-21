@@ -272,6 +272,42 @@ fn main() {
         db.close();
     });
 
+    tr.case("superadmin session bypasses every scope guard and power prompt", fn(ctx) {
+        let c = test_ctx(ctx, "rpc2b", 47901);
+        seed_device(c, "dev_sa", "Admin Phone", ["files"]);
+        store.set_superadmin(c["db"], "dev_sa", true);
+        let now = unix_ms();
+        let sa = sessions.new_session("dev_sa", "", 0, "ws", now);
+        sa["superadmin"] = true;
+        let env = gateway.make_env(c);
+
+        let info = proto.decode_msg(rpc.dispatch(sa, map("id", "1", "method", "system.info"), env, now));
+        assert_eq(info["result"]["superadmin"], true);
+        assert_eq(info["result"]["scopes"], ["files", "remote", "screen_view", "power", "admin"]);
+
+        let list = proto.decode_msg(rpc.dispatch(sa, map("id", "2", "method", "device.list"), env, now));
+        assert_eq(list["result"]["devices"][0]["superadmin"], true);
+
+        let set = proto.decode_msg(rpc.dispatch(sa, map("id", "3", "method", "settings.set", "params", map("key", "trusted_lan", "value", "on")), env, now));
+        assert_eq(set["result"]["ok"], true);
+
+        // Power action runs immediately (simulated) instead of starting a countdown.
+        let pw = proto.decode_msg(rpc.dispatch(sa, map("id", "4", "method", "power.request", "params", map("action", "lock")), env, now));
+        assert_eq(pw["result"]["ok"], true);
+        assert_eq(pw["result"]["pending"], false);
+        assert_eq(pw["result"]["immediate"], true);
+
+        // Same all-scopes set without the superadmin marker keeps the prompts.
+        let plain = sessions.new_session("dev_sa", "files,remote,screen_view,power,admin", 0, "ws", now);
+        let pw2 = proto.decode_msg(rpc.dispatch(plain, map("id", "5", "method", "power.request", "params", map("action", "lock")), env, now));
+        assert_eq(pw2["result"]["ok"], true);
+        assert_eq(pw2["result"]["pending"], true);
+        let cancel = proto.decode_msg(rpc.dispatch(plain, map("id", "6", "method", "power.cancel", "params", map("ticket", pw2["result"]["ticket"])), env, now));
+        assert_eq(cancel["result"]["cancelled"], true);
+        let db = c["db"];
+        db.close();
+    });
+
     tr.case("unknown method is not_found", fn(ctx) {
         let c = test_ctx(ctx, "rpc3", 47902);
         seed_device(c, "dev_a", "Phone A", ["files", "power"]);
@@ -546,6 +582,30 @@ fn main() {
         ws_close(w2);
         try { ws_close(w); } catch (_e) { }
 
+        c["stop"] = true;
+        sleep_ms(700);
+        let db = c["db"];
+        db.close();
+    });
+
+    tg.case("Superadmin device authenticates with every scope and the session marker", fn(ctx) {
+        let c = test_ctx(ctx, "gw_sa", 47964);
+        let dev = seed_device(c, "dev_sa", "Admin Phone", ["files"]);
+        store.set_superadmin(c["db"], "dev_sa", true);
+        assert(gateway.start_plain_gateway(c), "plain gateway starts");
+        let w = ws_connect("ws://127.0.0.1:47964").unwrap();
+        let a = hello_and_auth(w, "dev_sa", dev["_secret"]);
+        assert(a["ok"], "superadmin auth");
+        let auth_res = a["response"]["result"];
+        assert_eq(auth_res["superadmin"], true);
+        assert_eq(auth_res["scopes"], ["files", "remote", "screen_view", "power", "admin"]);
+        let info = rpc_call(w, "2", "system.info", map());
+        assert_eq(info["result"]["superadmin"], true);
+        assert_eq(info["result"]["scopes"], ["files", "remote", "screen_view", "power", "admin"]);
+        // Admin-scoped RPC passes without a separate admin grant.
+        let set = rpc_call(w, "3", "settings.set", map("key", "superadmin_probe", "value", "ok"));
+        assert_eq(set["result"]["ok"], true);
+        ws_close(w);
         c["stop"] = true;
         sleep_ms(700);
         let db = c["db"];

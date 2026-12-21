@@ -7,6 +7,20 @@ power between a Windows PC and a phone on the same network.
 
 ### Features
 
+- **Superadmin devices skip every permission prompt**: Devices → Scopes & key
+  gains a per-device **Superadmin** option. A Superadmin device holds every
+  scope and is not prompted for anything — RPCs pass the scope guard, screen
+  view starts capture immediately (audited as `allowed (superadmin)`), and
+  power actions run at once without the active-transfer confirmation or the
+  10-second countdown (still audited and reported through `power.done`). The
+  flag is stored per device (`devices.superadmin`), carried on the session and
+  reported by `auth.response` / `system.info` / `device.list`; toggling it
+  closes live sessions so the change applies on the next connect. Ordinary
+  devices keep every consent prompt and countdown.
+- **Footer credit**: the desktop sidebar and the mobile PWA sidebar now show
+  "Made & maintained by ANSNEW TECH" linking to https://inside.ansnew.com;
+  the desktop link opens in the default browser through the new `app.open_url`
+  bridge invoke (http/https only, fixed argv).
 - **Screen view shows the mouse cursor — and system audio**: the screen view
   used to be a silent, cursor-less JPEG stream. `tools\capture_worker.ps1`
   now paints the live Windows cursor into every frame (`GetCursorInfo` +

@@ -47,6 +47,52 @@ public fn has_scope(csv: string, scope: string) -> bool {
     return scopes_from_list(csv).contains(scope.trim().lower());
 }
 
+// ---- superadmin ------------------------------------------------------------
+// A device flagged superadmin may perform every action without per-action
+// permission prompts (screen-view consent, power countdown confirmation) and
+// holds every scope implicitly. The flag lives on the device row so it applies
+// on the device's next connect (changing it cuts live sessions, like scopes).
+
+fn flag_on(v) -> bool {
+    if v == null { return false; }
+    if v == true { return true; }
+    let t = type_of(v);
+    if t == "int" or t == "float" { return int(v) == 1; }
+    if t == "string" {
+        let s = string(v).trim().lower();
+        return s == "1" or s == "true" or s == "on" or s == "yes";
+    }
+    return false;
+}
+
+public fn is_superadmin(d) -> bool {
+    if d == null or type_of(d) != "map" { return false; }
+    if not d.has("superadmin") { return false; }
+    return flag_on(d["superadmin"]);
+}
+
+// Superadmin marker carried on a live session record (set by the gateway at
+// auth time; every downstream permission gate reads it from the session).
+public fn session_is_superadmin(sess) -> bool {
+    if sess == null or type_of(sess) != "map" { return false; }
+    if not sess.has("superadmin") { return false; }
+    return flag_on(sess["superadmin"]);
+}
+
+// Scopes a device actually holds: every known scope for a superadmin, else the
+// stored scope set.
+public fn effective_scopes(d) -> list {
+    if is_superadmin(d) { return KNOWN_SCOPES; }
+    if d == null or type_of(d) != "map" { return []; }
+    return scopes_from_list(string(d["scopes"]));
+}
+
+public fn device_has_scope(d, scope: string) -> bool {
+    if d == null or type_of(d) != "map" { return false; }
+    if is_superadmin(d) { return true; }
+    return has_scope(string(d["scopes"]), scope);
+}
+
 // ---- open + migrate --------------------------------------------------------
 
 public fn open_store(path: string) {
@@ -56,12 +102,22 @@ public fn open_store(path: string) {
 }
 
 public fn migrate(db) -> bool {
-    db.exec("CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, pubkey TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT 'files', mac TEXT, paired_at INTEGER NOT NULL, last_seen INTEGER, revoked INTEGER NOT NULL DEFAULT 0)");
+    db.exec("CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, pubkey TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT 'files', mac TEXT, paired_at INTEGER NOT NULL, last_seen INTEGER, revoked INTEGER NOT NULL DEFAULT 0, superadmin INTEGER NOT NULL DEFAULT 0)");
     db.exec("CREATE TABLE IF NOT EXISTS transfers (id TEXT PRIMARY KEY, peer_id TEXT NOT NULL, direction TEXT NOT NULL, state TEXT NOT NULL, dest_root TEXT, manifest TEXT, total INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
     db.exec("CREATE TABLE IF NOT EXISTS files (transfer_id TEXT NOT NULL, idx INTEGER NOT NULL, rel_path TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, root_hash TEXT, state TEXT NOT NULL DEFAULT 'pending', PRIMARY KEY (transfer_id, idx))");
     db.exec("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor TEXT, action TEXT NOT NULL, detail TEXT)");
     db.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     db.exec("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts DESC)");
+    // Existing databases predate the superadmin flag: add the column in place.
+    let has_sa = false;
+    try {
+        for col in db.query("PRAGMA table_info(devices)", []) {
+            if string(col["name"]) == "superadmin" { has_sa = true; }
+        }
+    } catch (_e) { has_sa = true; }
+    if not has_sa {
+        try { db.exec("ALTER TABLE devices ADD COLUMN superadmin INTEGER NOT NULL DEFAULT 0"); } catch (_e) { }
+    }
     return true;
 }
 
@@ -78,12 +134,12 @@ public fn add_device(db, id, name, platform, pubkey, scopes, mac, now) -> map {
     if len(existing) > 0 {
         let row = existing[0];
         if int(row["revoked"]) == 0 { return map("error", "conflict"); }
-        db.run("UPDATE devices SET name = ?, platform = ?, scopes = ?, mac = ?, paired_at = ?, last_seen = NULL, revoked = 0 WHERE id = ?",
+        db.run("UPDATE devices SET name = ?, platform = ?, scopes = ?, mac = ?, paired_at = ?, last_seen = NULL, revoked = 0, superadmin = 0 WHERE id = ?",
             [name, platform, csv, mac_val, now, string(row["id"])]);
         return get_device(db, string(row["id"]));
     }
     try {
-        db.run("INSERT INTO devices (id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0)",
+        db.run("INSERT INTO devices (id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked, superadmin) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, 0)",
             [id, name, platform, pubkey, csv, mac_val, now]);
     } catch (_e) {
         return map("error", "conflict");
@@ -92,7 +148,7 @@ public fn add_device(db, id, name, platform, pubkey, scopes, mac, now) -> map {
 }
 
 public fn get_device(db, id) -> map {
-    let rows = db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked FROM devices WHERE id = ?", [id]);
+    let rows = db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked, superadmin FROM devices WHERE id = ?", [id]);
     if len(rows) == 0 { return null; }
     return rows[0];
 }
@@ -100,13 +156,30 @@ public fn get_device(db, id) -> map {
 // Returns revoked devices too (flagged revoked = 1) for audit; the auth path
 // must check `revoked` and refuse them.
 public fn get_device_by_pub(db, pub) -> map {
-    let rows = db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked FROM devices WHERE pubkey = ?", [pub]);
+    let rows = db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked, superadmin FROM devices WHERE pubkey = ?", [pub]);
     if len(rows) == 0 { return null; }
     return rows[0];
 }
 
 public fn set_scopes(db, id, scopes) -> map {
     let r = db.run("UPDATE devices SET scopes = ? WHERE id = ?", [scopes_to_list(scopes), id]);
+    if r["changes"] == 0 { return null; }
+    return get_device(db, id);
+}
+
+// Replaces scopes and the superadmin flag together (device.scopes handler).
+public fn set_access(db, id, scopes, superadmin) -> map {
+    let sa = 0;
+    if superadmin == true { sa = 1; }
+    let r = db.run("UPDATE devices SET scopes = ?, superadmin = ? WHERE id = ?", [scopes_to_list(scopes), sa, id]);
+    if r["changes"] == 0 { return null; }
+    return get_device(db, id);
+}
+
+public fn set_superadmin(db, id, on) -> map {
+    let sa = 0;
+    if on == true { sa = 1; }
+    let r = db.run("UPDATE devices SET superadmin = ? WHERE id = ?", [sa, id]);
     if r["changes"] == 0 { return null; }
     return get_device(db, id);
 }
@@ -140,7 +213,7 @@ public fn revoke_device(db, id) -> bool {
 }
 
 public fn list_devices(db) -> list {
-    return db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked FROM devices ORDER BY paired_at ASC, id ASC", []);
+    return db.query("SELECT id, name, platform, pubkey, scopes, mac, paired_at, last_seen, revoked, superadmin FROM devices ORDER BY paired_at ASC, id ASC", []);
 }
 
 // ---- transfers -------------------------------------------------------------

@@ -500,6 +500,17 @@ public fn register_bridge(ctx: map) {
         return null;
     });
 
+    // app.open_url {url} — footer credit link: open http(s) URLs in the default
+    // browser instead of navigating the dashboard WebView away.
+    gui_ipc_handle_async("app.open_url", fn(req_id, args) {
+        spawn fn() {
+            let r = actions.handle_open_url(ctx, args);
+            settle(req_id, r);
+            return null;
+        };
+        return null;
+    });
+
     // app.quit runs inline on the window thread (no spawn): gui_close() is
     // only honoured there. The tray Quit watcher goes through this invoke too.
     gui_ipc_handle_async("app.quit", fn(req_id, args) {

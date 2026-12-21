@@ -463,7 +463,8 @@ public fn device_views(ctx: map) -> list {
         out.push(map(
             "id", d["id"], "name", d["name"], "platform", d["platform"],
             "pubkey", d["pubkey"], "fp", ids.fingerprint_groups(d["pubkey"]),
-            "scopes", store.scopes_from_list(d["scopes"]), "scopes_csv", d["scopes"],
+            "scopes", store.effective_scopes(d), "scopes_csv", store.scopes_to_list(store.effective_scopes(d)),
+            "superadmin", store.is_superadmin(d),
             "paired_at", d["paired_at"], "last_seen", d["last_seen"],
             "online", online, "addr", addr
         ));
@@ -505,6 +506,14 @@ public fn handle_device_scopes(ctx: map, args) -> map {
     let d = store.get_device(ctx["db"], id);
     if d == null { return fail("not_found", "No such device"); }
     if d["revoked"] == 1 { return fail("conflict", "That device is revoked"); }
+    let was_sa = store.is_superadmin(d);
+    let sa = was_sa;
+    if args.has("superadmin") {
+        if type_of(args["superadmin"]) != "bool" {
+            return fail("bad_request", "device.scopes superadmin must be true or false");
+        }
+        sa = args["superadmin"] == true;
+    }
     let known = [];
     let unknown = [];
     for raw in args["scopes"] {
@@ -515,19 +524,22 @@ public fn handle_device_scopes(ctx: map, args) -> map {
             unknown.push(name);
         }
     }
+    // Superadmin holds every scope implicitly; keep the stored set aligned so
+    // downgrading later leaves the visible scope checkboxes as they were shown.
+    if sa { known = store.valid_scopes(); }
     let after = store.scopes_to_list(known);
     let cur = d["scopes"];
-    let changed = cur != after;
+    let changed = cur != after or was_sa != sa;
     let closed = 0;
     if changed {
-        store.set_scopes(ctx["db"], id, known);
+        store.set_access(ctx["db"], id, known, sa);
         closed = gateway.close_device_sessions(ctx, id);
-        audit_desktop(ctx, "device.scopes", id + " scopes=" + after + " closed=" + string(closed));
+        audit_desktop(ctx, "device.scopes", id + " scopes=" + after + " superadmin=" + string(sa) + " closed=" + string(closed));
     }
     return map(
         "ok", true, "id", id, "changed", changed,
         "scopes", store.scopes_from_list(after), "scopes_csv", after,
-        "unknown", unknown, "closed_sessions", closed
+        "superadmin", sa, "unknown", unknown, "closed_sessions", closed
     );
 }
 
@@ -732,6 +744,42 @@ public fn handle_app_quit(ctx: map, _args) -> map {
     }
     ctx["stop"] = true;
     return map("ok", true, "quit", true, "headless", true);
+}
+
+// app.open_url {url} -> opens an http(s) link in the default browser.
+// Fixed argv (never a shell string) and http(s) only, so the footer credit
+// link cannot be turned into an arbitrary command or local file open.
+public fn handle_open_url(ctx: map, args) -> map {
+    let url = arg_str(args, "url");
+    if url == "" { return fail("bad_request", "app.open_url needs a url"); }
+    if not url.starts_with("https://") and not url.starts_with("http://") {
+        return fail("bad_request", "app.open_url accepts http(s) links only");
+    }
+    for ch in [" ", "\t", "\n", "\r"] {
+        if url.contains(ch) {
+            return fail("bad_request", "app.open_url link contains whitespace");
+        }
+    }
+    if ctx != null and ctx.has("url_open_exec") and ctx["url_open_exec"] != null {
+        let f = ctx["url_open_exec"];
+        let r = f(url);
+        if r["ok"] == true { return map("ok", true, "url", url, "detail", string(r["detail"])); }
+        return map("ok", false, "error", "internal", "hint", "Could not open the link: " + string(r["detail"]), "url", url);
+    }
+    let os = "";
+    try { os = os_name(); } catch (_e) { os = ""; }
+    let res = null;
+    if os == "windows" {
+        res = spawn_process("rundll32.exe", ["url.dll,FileProtocolHandler", url], map("hidden", true));
+    } elif os == "macos" {
+        res = spawn_process("open", [url], map("hidden", true));
+    } else {
+        res = spawn_process("xdg-open", [url], map("hidden", true));
+    }
+    if res.is_err() {
+        return map("ok", false, "error", "internal", "hint", "Could not open the link: " + string(res.unwrap_err()), "url", url);
+    }
+    return map("ok", true, "url", url, "detail", "opened");
 }
 
 // ---- activity + drives -----------------------------------------------------

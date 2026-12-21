@@ -336,6 +336,54 @@ fn main() {
         db.close();
     });
 
+    tp.case("Superadmin runs power actions immediately without countdown or confirm prompt", fn(ctx) {
+        let c = actions.make_ctx(path_join(ctx["dir"], "g8"));
+        c["power_ttl_ms"] = 4000;
+        c["plans"]["tr_offered"] = map("state", "offered");
+        c["plans"]["tr_paused"] = map("state", "paused");
+        let ran = [];
+        c["power_executor"] = fn(action) { ran.push(action); return "ok"; };
+        let dones = [];
+        c["on_power_done"] = fn(p) { dones.push(p); return null; };
+        let ticks = [];
+        c["on_power_tick"] = fn(p) { ticks.push(p); return null; };
+        let env = map("db", c["db"], "identity", c["identity"], "ctx", c, "name", "T", "version", "0.1.0");
+        let s_sa = sessions.new_session("dev_phone", "files", null, "ws", unix_ms());
+        s_sa["superadmin"] = true;
+
+        // Bypasses the power scope, the active-transfer confirmation and the
+        // 10-second countdown: executed on the spot, no pending view, no ticks.
+        let r = rpc_call(s_sa, env, "1", "power.request", map("action", "restart"));
+        assert(r.has("result"), json_write(r));
+        assert_eq(r["result"]["ok"], true);
+        assert_eq(r["result"]["pending"], false);
+        assert_eq(r["result"]["immediate"], true);
+        assert_eq(r["result"]["executed"], true);
+        assert_eq(json_write(ran), json_write(["restart"]));
+        assert(power.view(c) == null, "no countdown left pending");
+        assert_eq(len(ticks), 0, "no tick events for superadmin");
+        assert_eq(len(dones), 1, "power.done still emitted");
+        assert_eq(dones[0]["action"], "restart");
+        assert_eq(dones[0]["confirmed"], true);
+        let pairs = audit_pairs(c, 5);
+        assert(pairs.contains("power.restart:superadmin; executed; ok"), json_write(pairs));
+        let again = rpc_call(s_sa, env, "2", "power.cancel", map());
+        assert_eq(again["result"]["cancelled"], false, "nothing to cancel");
+
+        // A non-superadmin session on the same node keeps the prompt/countdown.
+        let s_plain = sessions.new_session("dev_phone", "files,power", null, "ws", unix_ms());
+        let blocked = rpc_call(s_plain, env, "3", "power.request", map("action", "restart"));
+        assert_eq(blocked["result"]["ok"], false);
+        assert_eq(blocked["result"]["error"], "conflict");
+        assert_eq(blocked["result"]["need_confirm"], true);
+        let locked = rpc_call(s_plain, env, "4", "power.request", map("action", "lock"));
+        assert_eq(locked["result"]["pending"], true);
+        assert(power.view(c) != null, "countdown pending for non-superadmin");
+        assert(actions.handle_power_cancel(c, map("ticket", locked["result"]["ticket"]))["cancelled"]);
+        let db = c["db"];
+        db.close();
+    });
+
     // ---- wake relay --------------------------------------------------------
 
     let tr = test_suite("wake relay");

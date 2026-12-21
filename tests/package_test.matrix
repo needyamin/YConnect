@@ -1109,6 +1109,14 @@ fn main() -> int {
         // In-app About row.
         let js = read_file("ui/desktop/app.js").unwrap();
         assert(js.contains("'<div class=\"kv\"><span>Publisher</span><b>ANSNEW TECH.</b></div>'"), "About this node shows the Publisher row");
+        // Footer credit: made & maintained by ANSNEW TECH, linked to inside.ansnew.com.
+        for ui_file in ["ui/desktop/index.html", "ui/mobile/index.html"] {
+            let html = read_file(ui_file).unwrap();
+            assert(html.contains("href=\"https://inside.ansnew.com\""), ui_file + " links inside.ansnew.com");
+            assert(html.contains("Made &amp; maintained by <b>ANSNEW TECH</b>"), ui_file + " shows the ANSNEW TECH credit");
+            assert(html.contains("rel=\"noopener noreferrer\""), ui_file + " link is rel-safe");
+        }
+        assert(js.contains("case 'open-url':") && js.contains("invoke('app.open_url'"), "desktop footer link opens through the node bridge");
         // Other platform metadata.
         assert(read_file("tools/package_macos.sh").unwrap().contains("Copyright (c) 2026 ANSNEW TECH. MIT license"), "macOS Info.plist copyright");
         assert(read_file("tools/package_linux.sh").unwrap().contains("Maintainer: ANSNEW TECH. <noreply@users.noreply.github.com>"), "Linux deb Maintainer");
